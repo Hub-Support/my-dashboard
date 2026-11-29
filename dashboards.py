@@ -8,6 +8,7 @@ from zoneinfo import ZoneInfo
 DASHBOARDS = {
     "sdr": {"title": "SDR", "blurb": "Leads per SDR from contacts and companies: status, response time and client tier."},
     "bdm": {"title": "BDM", "blurb": "Deals per BDM: stages, pipelines, lead source, contact owner and client tier."},
+    "mkt": {"title": "Marketing", "blurb": "Inbound and outbound marketing: leads, demos, deals and won by lead source, with spend and cost per lead for inbound."},
     "csm": {"title": "CSM", "blurb": "CSM accounts by owner, stage, client tier and churn reason, with KYB-to-transaction activation and Monthly TPV."},
 }
 
@@ -119,6 +120,67 @@ def filter_sdr(raw, args, today, cfg):
     return rows, filters, cpre, apre
 
 
+def _spend_in(rows, rng, alias=None):
+    """Spend per channel inside a date range; a row that only partly overlaps counts for its share of days.
+    Channel names are matched to HubSpot's Lead source label, value or "label (value)"."""
+    alias = alias or {}
+    out = Counter()
+    for s in rows:
+        s = {**s, "channel": alias.get(s["channel"].strip().lower(), s["channel"].strip())}
+        a, b = date.fromisoformat(s["from"]), date.fromisoformat(s["to"]) + timedelta(days=1)
+        if rng is None:
+            out[s["channel"]] += s["spend"]
+            continue
+        lo, hi = max(a, rng[0]), min(b, rng[1])
+        if hi > lo:
+            out[s["channel"]] += s["spend"] * (hi - lo).days / (b - a).days
+    return out
+
+
+def spend_note(meta):
+    """One line saying where spend comes from, and anything broken."""
+    sheet, ads = meta.get("sheet") or {"status": "off"}, meta.get("ads") or {}
+    parts, errors = [], []
+    for a in ads.values():
+        (parts if a["status"] == "ok" else errors).append(a)
+    if not ads and sheet["status"] == "off":
+        return "Spend isn’t connected yet. Add your ad platforms’ API variables, or a Google Sheet, in Railway.", None
+    bits = [f"{a['label']} (API)" for a in parts]
+    if sheet["status"] == "ok":
+        bits.append("the Google Sheet for other channels" if bits else f"the Google Sheet ({sheet.get('rows', 0):,} rows)")
+    joined = (", ".join(bits[:-1]) + " and " + bits[-1]) if len(bits) > 1 else (bits[0] if bits else "the last figures that were read")
+    text = "Spend from " + joined + "."
+    if sheet["status"] == "error":
+        errors.append({"label": "Google Sheet", "error": sheet.get("error")})
+    if errors:
+        text += " Not updating: " + "; ".join(f"{e['label']}: {e.get('error')}" for e in errors) + " (showing the last spend read)."
+    return text, ("error" if errors else None)
+
+
+def _cpl_section(raw, rows, args, today, cfg, cpre):
+    sheet = raw["meta"].get("sheet") or {"status": "off"}
+    crng = date_range(cpre, today, cfg["week_starts_on"]) if cpre != "any" else None
+    spend = _spend_in(raw.get("spend", []), crng, raw["meta"].get("source_alias"))
+    leads = Counter(r["source"] for r in rows if r["source"])
+    demos = Counter(r["source"] for r in rows if r["source"] and r["group"] == "demo")
+    won = Counter(d["source"] for d in raw.get("bdm", {}).values() if d["won"] and d["source"] and in_range(d["created"], crng))
+    chans = sorted(set(spend) | set(leads), key=lambda c: (-spend.get(c, 0), -leads.get(c, 0), c))
+    cost = lambda sp, n: round(sp / n, 1) if n and sp else None
+    trows = [{"label": c, "spend": round(spend.get(c, 0)), "leads": leads[c], "cpl": cost(spend.get(c, 0), leads[c]),
+              "demos": demos[c], "cpd": cost(spend.get(c, 0), demos[c]), "won": won[c], "cpw": cost(spend.get(c, 0), won[c]),
+              "drill": D(source=c)} for c in chans]
+    if trows:
+        ts, tl, td, tw = sum(spend.values()), sum(leads[c] for c in chans), sum(demos[c] for c in chans), sum(won[c] for c in chans)
+        trows.append({"label": "All channels", "spend": round(ts), "leads": tl, "cpl": cost(ts, tl), "demos": td, "cpd": cost(ts, td),
+                      "won": tw, "cpw": cost(ts, tw), "drill": D(), "_total": True})
+    msg, tone = spend_note(raw["meta"])
+    cols = [["label", "Channel"], ["spend", "Spend", "sar"], ["leads", "Leads", "n", {}], ["cpl", "Cost per lead", "sar"],
+            ["demos", "Demo stage", "n", {"group": "demo"}], ["cpd", "Cost per demo", "sar"], ["won", "Won deals", "n"], ["cpw", "Cost per won deal", "sar"]]
+    return {"id": "cpl", "title": "Cost per lead", "blocks": [
+        {"type": "message", "text": msg, "tone": tone},
+        {"type": "table", "title": "Cost per channel", "columns": cols, "rows": trows}]}
+
+
 def compute_sdr(raw, args, today, cfg):
     meta = raw["meta"]
     rows, filters, cpre, apre = filter_sdr(raw, args, today, cfg)
@@ -159,10 +221,12 @@ def compute_sdr(raw, args, today, cfg):
                 {"type": "table", "title": "Each SDR’s leads", "columns": [["label", "SDR"], ["total", "Leads", "n", {}]] + [[k, l, "n", {"group": k}] for k, l, _ in SDR_GROUPS] + [["resp_h", "Avg response", "hours"]], "rows": team}]},
             {"id": "status", "title": "Lead status", "blocks": [
                 {"type": "bars", "title": "Every lead status", "rows": _bars_drill(Counter(r["status"] for r in rows), "status", "No status")}]},
+            _cpl_section(raw, rows, args, today, cfg, cpre),
         ],
         "notes": ["Leads are contacts whose owner’s main HubSpot team is SDRs, created in the picked create-date range and, if picked, assigned in the assign-date range.",
                   "Untouched: New or no status. In progress: No Answer, Follow Up, First or Second Call Done, Email sent, Unresponsive, Incomplete Contact Details, Exhausted. Demo stage: Ready For Demo, Demo Booked, One or More contact in demo, Stuck in Demo, Demo Won, Onboarding in Progress, Active Customer. Disqualified: every other status.",
-                  "Client tier comes from each contact’s first associated company."],
+                  "Client tier comes from each contact’s first associated company.",
+                  "Cost per lead uses spend from the Google Sheet for the create-date range picked. A week or month that only partly falls in the range counts for its share of days."],
     }
 
 
@@ -424,6 +488,178 @@ def compute_csm(raw, args, today, cfg):
     }
 
 
+
+# ---------------------------------------------------------------- Marketing
+def filter_mkt(raw, args, today, cfg):
+    meta = raw["meta"]
+    cpre, apre, filters = _date_filters(args, "", "this_month")
+    crng = date_range(cpre, today, cfg["week_starts_on"]) if cpre != "any" else None
+    arng = date_range(apre, today, cfg["week_starts_on"]) if apre != "any" else None
+    base = [{**r, "id": k, "group": sdr_group(r["status"])} for k, r in raw.get("mkt", {}).items()
+            if in_range(r["created"], crng) and in_range(r["assigned"], arng)]
+    owners = Counter(r["owner"] for r in base)
+    owner_opts = [_opt("", "All owners")] + sorted((_opt(o or "__none__", _owner_name(meta, o)) for o in owners), key=lambda x: x[1])
+    src_opts = _choices(Counter(r["source"] for r in base), "All lead sources")
+    owner, src = args.get("owner", ""), args.get("source", "")
+    filters += [{"key": "owner", "label": "Contact owner", "options": owner_opts, "value": owner},
+                {"key": "source", "label": "Lead source", "options": src_opts, "value": src}]
+    rows = [r for r in base if _match(r["owner"], owner) and _match(r["source"], src)]
+    return rows, filters, cpre, apre
+
+
+def _mkt_tab(kind, title, raw, rows, crng, cfg, with_spend):
+    meta = raw["meta"]
+    rs = [r for r in rows if r["kind"] == kind]
+    sources = [s for s, k in meta.get("mkt_kind", {}).items() if k == kind]
+    g = Counter(r["group"] for r in rs)
+    deals = [d for d in raw.get("bdm", {}).values() if d["source"] in sources and in_range(d["created"], crng)]
+    won = [d for d in deals if d["won"]]
+    spend = _spend_in(raw.get("spend", []), crng, meta.get("source_alias")) if with_spend else Counter()
+    sp = sum(spend[s] for s in sources)
+    cost = lambda a, n: round(a / n, 1) if n and a else None
+    tiles = [{"label": "Leads", "value": len(rs), "note": f"Contacts from {title.lower()} sources", "tone": "hero", "drill": D(kind=kind)},
+             {"label": "Untouched", "value": g["untouched"], "note": "Status New or empty", "tone": "warn", "drill": D(kind=kind, group="untouched")},
+             {"label": "Demo stage", "value": g["demo"], "note": "Booked, in demo or onboarding", "tone": "ok", "drill": D(kind=kind, group="demo")},
+             {"label": "Disqualified", "value": g["lost"], "note": "NQL, not interested, lost", "drill": D(kind=kind, group="lost")},
+             {"label": "Deals created", "value": len(deals), "note": "BD deals from these sources"},
+             {"label": "Won deals", "value": len(won), "note": "Now in a won stage", "tone": "ok"},
+             {"label": "Lead-to-deal rate", "value": _pct(len(deals), len(rs)), "fmt": "pct", "note": "Deals ÷ leads"}]
+    if with_spend:
+        tiles += [{"label": "Spend", "value": round(sp), "fmt": "sar", "note": "Ad platforms and Google Sheet"},
+                  {"label": "Cost per lead", "value": cost(sp, len(rs)), "fmt": "sar", "note": "Spend ÷ leads"},
+                  {"label": "Cost per won deal", "value": cost(sp, len(won)), "fmt": "sar", "note": "Spend ÷ won deals"}]
+    by_src = defaultdict(list)
+    for r in rs:
+        by_src[r["source"]].append(r)
+    d_src = Counter(d["source"] for d in deals)
+    w_src = Counter(d["source"] for d in won)
+    names = sorted(set(by_src) | set(d_src), key=lambda s: -len(by_src.get(s, [])))
+    trows = []
+    for s in names:
+        lead_n = len(by_src.get(s, []))
+        demo_n = sum(1 for r in by_src.get(s, []) if r["group"] == "demo")
+        row = {"label": s, "leads": lead_n, "demos": demo_n, "deals": d_src[s], "won": w_src[s],
+               "l2d": _pct(demo_n, lead_n), "l2deal": _pct(d_src[s], lead_n), "d2w": _pct(w_src[s], d_src[s]), "drill": D(kind=kind, source=s)}
+        if with_spend:
+            row.update(spend=round(spend[s]), cpl=cost(spend[s], lead_n), cpw=cost(spend[s], w_src[s]))
+        trows.append(row)
+    if trows:
+        tl, td, tdl, tw = len(rs), g["demo"], len(deals), len(won)
+        tot = {"label": "All sources", "leads": tl, "demos": td, "deals": tdl, "won": tw, "l2d": _pct(td, tl), "l2deal": _pct(tdl, tl),
+               "d2w": _pct(tw, tdl), "drill": D(kind=kind), "_total": True}
+        if with_spend:
+            tot.update(spend=round(sp), cpl=cost(sp, tl), cpw=cost(sp, tw))
+        trows.append(tot)
+    cols = [["label", "Lead source"], ["leads", "Leads", "n", {}], ["demos", "Demo stage", "n", {"group": "demo"}], ["deals", "Deals", "n"],
+            ["won", "Won", "n"], ["l2d", "Lead → demo", "pct"], ["l2deal", "Lead → deal", "pct"], ["d2w", "Deal → won", "pct"]]
+    if with_spend:
+        cols += [["spend", "Spend", "sar"], ["cpl", "Cost per lead", "sar"], ["cpw", "Cost per won deal", "sar"]]
+    owners = Counter(r["owner"] for r in rs)
+    blocks = [{"type": "tiles", "title": title, "tiles": tiles}]
+    if with_spend:
+        text, tone = spend_note(meta)
+        blocks.append({"type": "message", "text": text, "tone": tone})
+    blocks += [
+        {"type": "stack", "title": "Leads by source", "legend": SDR_GROUPS, "part_key": "group",
+         "rows": [{"label": s, "parts": [sum(1 for r in by_src[s] if r["group"] == k) for k, *_ in SDR_GROUPS], "total": len(by_src[s]), "drill": D(kind=kind, source=s)}
+                  for s in sorted(by_src, key=lambda x: -len(by_src[x]))]},
+        {"type": "bars", "title": "Lead status", "rows": [{**b, "drill": {**b["drill"], "kind": kind}} for b in _bars_drill(Counter(r["status"] for r in rs), "status", "No status")]},
+        {"type": "bars", "title": "Leads per owner", "rows": [{"label": _owner_name(meta, o), "value": n, "drill": D(kind=kind, owner=o)} for o, n in owners.most_common(20)]},
+        {"type": "table", "title": "Funnel by lead source", "compact": with_spend, "columns": cols, "rows": trows},
+    ]
+    return {"id": kind, "title": title, "blocks": blocks}
+
+
+
+def _mkt_overview(raw, rows, args, crng, cfg):
+    meta = raw["meta"]
+    kind_of = meta.get("mkt_kind", {})
+    other_filters = any(args.get(k) for k in ("owner", "source")) or (args.get("apre") not in (None, "", "any"))
+    unknown = None if other_filters else sum(n for d, n in raw.get("unknown_daily", {}).items() if in_range(d, crng))
+    by_src = defaultdict(list)
+    for r in rows:
+        by_src[r["source"]].append(r)
+    deals = [d for d in raw.get("bdm", {}).values() if d["source"] in kind_of and in_range(d["created"], crng)]
+    d_src, w_src = Counter(d["source"] for d in deals), Counter(d["source"] for d in deals if d["won"])
+    spend = _spend_in(raw.get("spend", []), crng, meta.get("source_alias"))
+    known = len(rows)
+    total = known + (unknown or 0)
+    stats = []
+    for s in set(by_src) | set(d_src):
+        n = len(by_src.get(s, []))
+        stats.append({"source": s, "kind": kind_of.get(s, "outbound"), "leads": n, "demos": sum(1 for r in by_src.get(s, []) if r["group"] == "demo"),
+                      "deals": d_src[s], "won": w_src[s], "l2deal": _pct(d_src[s], n), "spend": spend.get(s, 0),
+                      "cpl": round(spend[s] / n, 1) if n and spend.get(s) else None})
+
+    def best(key, label, note, fmt=None, min_leads=0, low=False):
+        pool = [x for x in stats if x[key] not in (None, 0) and x["leads"] >= min_leads]
+        if not pool:
+            return {"label": label, "value": "—", "note": "Not enough data yet"}
+        top = (min if low else max)(pool, key=lambda x: x[key])
+        val = top[key]
+        shown = fmt_value(val, fmt)
+        return {"label": label, "value": top["source"], "note": note.format(v=shown, n=top["leads"]), "tone": "ok",
+                "drill": D(source=top["source"]), "help": None}
+
+    def fmt_value(v, fmt):
+        if fmt == "pct":
+            return f"{v}%"
+        if fmt == "sar":
+            return f"SAR {v:,.0f}"
+        return f"{v:,}"
+
+    min_n = 30
+    best_tiles = [best("leads", "Most leads", "{v} leads"),
+                  best("won", "Most won deals", "{v} won deals"),
+                  best("l2deal", "Best lead → deal", "{v} of {n} leads became deals", "pct", min_leads=min_n),
+                  best("cpl", "Lowest cost per lead", "{v} per lead", "sar", min_leads=min_n, low=True)]
+    for t, h in zip(best_tiles, ["The channel with the most leads in the dates above.",
+                                 "The channel with the most BD deals now won, created in the dates above.",
+                                 f"Highest deals ÷ leads among channels with at least {min_n} leads.",
+                                 f"Lowest spend ÷ leads among channels with spend and at least {min_n} leads."]):
+        t["help"] = h
+    inbound = sum(1 for r in rows if r["kind"] == "inbound")
+    outbound = known - inbound
+    tiles = [{"label": "All contacts", "value": total if unknown is not None else known, "note": "Every lead source, including unknown" if unknown is not None else "Known lead sources only (filters applied)", "tone": "hero"},
+             {"label": "Inbound", "value": inbound, "note": f"{_pct(inbound, total) or 0}% of contacts" if unknown is not None else "Paid channels and website", "drill": D(kind="inbound")},
+             {"label": "Outbound", "value": outbound, "note": f"{_pct(outbound, total) or 0}% of contacts" if unknown is not None else "Every other lead source", "drill": D(kind="outbound")},
+             {"label": "Unknown lead source", "value": unknown, "note": f"{_pct(unknown, total) or 0}% of contacts have no lead source" if unknown is not None else "Shown only with the create-date filter alone", "tone": "warn"}]
+    stats.sort(key=lambda x: -x["leads"])
+    trows = [{"label": x["source"], "type": x["kind"].title(), "leads": x["leads"], "share": _pct(x["leads"], total), "demos": x["demos"],
+              "deals": x["deals"], "won": x["won"], "l2deal": x["l2deal"], "drill": D(source=x["source"])} for x in stats]
+    if unknown is not None:
+        trows.append({"label": "Unknown lead source", "type": "—", "leads": unknown, "share": _pct(unknown, total), "demos": None, "deals": None, "won": None, "l2deal": None})
+    trows.append({"label": "All contacts", "type": "", "leads": total if unknown is not None else known, "share": 100.0 if total else None,
+                  "demos": sum(x["demos"] for x in stats), "deals": sum(x["deals"] for x in stats), "won": sum(x["won"] for x in stats),
+                  "l2deal": _pct(sum(x["deals"] for x in stats), known), "_total": True, "drill": D()})
+    cols = [["label", "Lead source"], ["type", "Type"], ["leads", "Contacts", "n", {}], ["share", "Share", "pct"], ["demos", "Demo stage", "n", {"group": "demo"}],
+            ["deals", "Deals", "n"], ["won", "Won", "n"], ["l2deal", "Lead → deal", "pct"]]
+    blocks = [{"type": "tiles", "title": "Contacts", "tiles": tiles},
+              {"type": "tiles", "title": "Best channel", "tiles": best_tiles},
+              {"type": "bars", "title": "Contacts by known lead source", "rows": [{"label": x["source"], "value": x["leads"], "drill": D(source=x["source"])} for x in stats]},
+              {"type": "table", "title": "Contacts by channel, including unknown", "columns": cols, "rows": trows}]
+    if unknown is None:
+        blocks.insert(1, {"type": "message", "text": "The unknown-lead-source count follows the create date only, so it’s hidden while an owner, lead source or assign-date filter is picked."})
+    return {"id": "overview", "title": "Overview", "blocks": blocks}
+
+def compute_mkt(raw, args, today, cfg):
+    rows, filters, cpre, apre = filter_mkt(raw, args, today, cfg)
+    crng = date_range(cpre, today, cfg["week_starts_on"]) if cpre != "any" else None
+    inbound = sum(1 for r in rows if r["kind"] == "inbound")
+    outbound = sum(1 for r in rows if r["kind"] == "outbound")
+    mk = raw["meta"].get("mkt_kind", {})
+    return {
+        "filters": filters,
+        "summary": [("n", inbound), ("t", " inbound and "), ("n", outbound), ("t", " outbound leads were created "), ("b", _label(cpre, "created")), ("t", ".")],
+        "sections": [_mkt_overview(raw, rows, args, crng, cfg),
+                     _mkt_tab("inbound", "Inbound marketing", raw, rows, crng, cfg, True),
+                     _mkt_tab("outbound", "Outbound marketing", raw, rows, crng, cfg, False)],
+        "notes": ["Leads are all contacts from these lead sources, whoever owns them, created (and, if picked, assigned) in the dates above.",
+                  "Inbound sources: " + ", ".join(sorted(s for s, k in mk.items() if k == "inbound")) + ". Outbound sources: " + ", ".join(sorted(s for s, k in mk.items() if k == "outbound")) + ".",
+                  "Deals and won deals are BD deals with that lead source, created in the dates above.",
+                  "Spend comes from the Google Sheet’s Spend tab; a week or month that only partly falls in the dates counts for its share of days."],
+    }
+
 # ---------------------------------------------------------------- shared
 def _label(preset, verb):
     return dict(PRESETS).get(preset, "at any time")
@@ -433,12 +669,13 @@ def _bars(counter):
     return [{"label": k, "value": v} for k, v in counter.most_common()]
 
 
-COMPUTE = {"sdr": compute_sdr, "bdm": compute_bdm, "csm": compute_csm}
-FILTER = {"sdr": filter_sdr, "bdm": filter_bdm, "csm": filter_csm}
+COMPUTE = {"sdr": compute_sdr, "bdm": compute_bdm, "csm": compute_csm, "mkt": compute_mkt}
+FILTER = {"sdr": filter_sdr, "bdm": filter_bdm, "csm": filter_csm, "mkt": filter_mkt}
 DRILL_FIELDS = {
     "sdr": {"owner", "group", "tier", "source", "status"},
     "bdm": {"owner", "outcome", "tier", "source", "stage_id", "contact_owner", "pipeline"},
     "csm": {"owner", "group", "tier", "stage", "churn", "activated", "active_client", "cap_tier"},
+    "mkt": {"owner", "group", "source", "status", "kind"},
 }
 PAGE = 50
 
@@ -458,6 +695,8 @@ def drill(dash, raw, args, spec, page, cfg):
         item = {"id": r["id"], "created": r.get("created"), "owner": _owner_name(meta, r.get("owner"))}
         if dash == "sdr":
             item.update(status=r["status"] or "No status", source=r["source"] or "No source", tier=r["tier"] or "No tier")
+        elif dash == "mkt":
+            item.update(status=r["status"] or "No status", source=r["source"], kind=r["kind"].title())
         elif dash == "bdm":
             item.update(stage=stages.get(r["stage_id"], {}).get("label", "No stage") if r["stage_id"] else "No stage",
                         pipeline=r["pipeline"] or "—", source=r["source"] or "No source", tier=r["tier"] or "No tier",
@@ -499,6 +738,13 @@ HELP = {
         "SMB leads": "Leads whose first associated company is Client Tier SMB.",
         "No tier": "Leads with no company, or a company with no Client Tier.",
         "SDR": "The contact owner.",
+        "Channel": "The lead source, matched by name to the Channel column of the Spend tab.",
+        "Spend": "Marketing spend in the picked create-date range, SAR: daily spend from the connected ad platforms, plus the Google Sheet for other channels.",
+        "Cost per lead": "Spend ÷ leads from that channel created in the range.",
+        "Demo stage": "Leads from that channel now in a demo-stage Lead Status.",
+        "Cost per demo": "Spend ÷ demo-stage leads from that channel.",
+        "Won deals": "BD deals created in the range with that lead source, now in a won stage.",
+        "Cost per won deal": "Spend ÷ won deals from that channel.",
     },
     "bdm": {
         "Deals created": "Deals owned by the BD team, created (and, if picked, assigned) in the dates above.",
@@ -516,6 +762,31 @@ HELP = {
         "Pipeline": "The deal’s pipeline.",
         "Deal stage": "The deal’s current stage.",
         "Total": "All deals in that stage.",
+    },
+    "mkt": {
+        "Leads": "All contacts from this tab’s lead sources, whoever owns them, created (and, if picked, assigned) in the dates above.",
+        "Untouched": "Leads whose Lead Status is New, or empty.",
+        "Demo stage": "Leads now in a demo-stage Lead Status (Ready For Demo, Demo Booked, in demo, Demo Won, Onboarding, Active Customer).",
+        "Disqualified": "Leads in any other closed-out Lead Status, such as NQL, Not Interested, Wrong Number, Close Lost.",
+        "Deals created": "BD deals created in the dates above whose lead source is one of this tab’s sources.",
+        "Deals": "BD deals created in the dates above with that lead source.",
+        "Won deals": "Those deals now in a won stage.",
+        "Won": "Those deals now in a won stage.",
+        "Lead-to-deal rate": "Deals created ÷ leads, for the same dates.",
+        "Lead → demo": "Demo-stage leads ÷ leads.",
+        "Lead → deal": "Deals ÷ leads.",
+        "Deal → won": "Won deals ÷ deals.",
+        "Spend": "Marketing spend in the picked create-date range, SAR: daily spend from the connected ad platforms, plus the Google Sheet for other channels.",
+        "Cost per lead": "Spend ÷ leads.",
+        "Cost per won deal": "Spend ÷ won deals.",
+        "Lead source": "The contact’s Lead source in HubSpot.",
+        "All contacts": "Every contact created in the dates above: inbound, outbound and unknown lead source.",
+        "Inbound": "Contacts from paid channels and the website (Contact Us).",
+        "Outbound": "Contacts from every other known lead source.",
+        "Unknown lead source": "Contacts with an empty Lead source, created in the dates above.",
+        "Contacts": "Contacts from that lead source created in the dates above.",
+        "Share": "That lead source’s contacts ÷ all contacts, including unknown.",
+        "Type": "Inbound or outbound.",
     },
     "csm": {
         "Accounts": "CSM records owned by the CSM team, created (and, if picked, assigned) in the dates above.",

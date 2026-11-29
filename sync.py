@@ -16,6 +16,8 @@ import traceback
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
+import ad_spend
+import google_sheet
 from hubspot_client import HubSpot, HubSpotError
 from settings import DATA, hubspot_token, load_config
 
@@ -25,6 +27,7 @@ CACHE_VERSION = 1
 
 SDR_PROPS = ["createdate", "hubspot_owner_assigneddate", "hubspot_owner_id", "hs_lead_status", "lead_source", "hs_time_to_first_engagement"]
 BDM_PROPS = ["createdate", "hubspot_owner_assigneddate", "hubspot_owner_id", "lead_source", "contcat_owner", "dealstage", "pipeline", "client_tier", "closedate", "amount"]
+MKT_PROPS = ["createdate", "hubspot_owner_assigneddate", "hubspot_owner_id", "hs_lead_status", "lead_source"]
 CSM_PROPS = ["hs_createdate", "hubspot_owner_assigneddate", "hubspot_owner_id", "csm_stage", "client_tier", "churn_reason", "monthly_tpv", "active_cards",
              "client_status", "first_transaction_date", "last_transaction_date", "capital_sar"]
 
@@ -122,7 +125,7 @@ class Store:
         tz = ZoneInfo(cfg["timezone"])
         try:
             hs = HubSpot(hubspot_token())
-            scope = [cfg["history_start"], cfg["teams"], cfg["csm_object"], sorted(cfg["dashboards"]), "csm-activation-v3"]
+            scope = [cfg["history_start"], cfg["teams"], cfg["csm_object"], sorted(cfg["dashboards"]), "csm-activation-v3", cfg.get("marketing"), "mkt-unknown-v1"]
             full = full or not self.raw or self.raw.get("scope") != scope
             started = now_ms()
             self.set(status="syncing", error=None, message="Reading owners, pipelines and picklists")
@@ -132,12 +135,12 @@ class Store:
                 since = {"sdr": day_ms(cfg["history_start"], tz)}
                 since["bdm"] = since["csm"] = since["sdr"]
                 dates = {"sdr": "createdate", "bdm": "createdate", "csm": "hs_createdate"}
-                data = {"sdr": {}, "bdm": {}, "csm": {}, "company_tier": {}}
+                data = {"sdr": {}, "bdm": {}, "csm": {}, "mkt": {}, "company_tier": {}, "unknown_daily": {}}
             else:
                 cutoff = self.synced_at() - 10 * 60_000
                 since = {"sdr": cutoff, "bdm": cutoff, "csm": cutoff}
                 dates = {"sdr": "lastmodifieddate", "bdm": "hs_lastmodifieddate", "csm": "hs_lastmodifieddate"}
-                data = {k: dict(self.raw.get(k, {})) for k in ("sdr", "bdm", "csm", "company_tier")}
+                data = {k: dict(self.raw.get(k, {})) for k in ("sdr", "bdm", "csm", "mkt", "company_tier", "unknown_daily")}
 
             team = cfg["teams"]
             want = set(cfg["dashboards"])
@@ -156,6 +159,16 @@ class Store:
                     comp = (links.get(cid) or [None])[0]
                     data["sdr"][cid]["tier"] = data["company_tier"].get(comp) if comp else None
 
+            if "mkt" in want:
+                values = sorted(meta["mkt_values"])
+                if values:
+                    self.set(message="Pulling marketing leads")
+                    mdate = "createdate" if full else "lastmodifieddate"
+                    got = hs.search("contacts", [{"propertyName": "lead_source", "operator": "IN", "values": values}], MKT_PROPS, mdate, since["sdr"])
+                    self._mkt(got, data, meta, tz, cfg)
+                self.set(message="Counting contacts with no lead source")
+                self._unknown(hs, data, tz, cfg, full)
+
             if "bdm" in want:
                 self.set(message="Pulling BDM deals")
                 got = hs.search("deals", [{"propertyName": "hubspot_team_id", "operator": "EQ", "value": team["bdm"]}], BDM_PROPS, dates["bdm"], since["bdm"])
@@ -166,9 +179,11 @@ class Store:
                 got = hs.search(cfg["csm_object"], [{"propertyName": "hubspot_team_id", "operator": "EQ", "value": team["csm"]}], CSM_PROPS, dates["csm"], since["csm"])
                 self._csm(got, data, meta, tz, cfg)
 
+            spend, sheet, ads, ad_days = self._spend(full, cfg, tz, meta)
+            meta["sheet"], meta["ads"] = sheet, ads
             with self.lock:
                 self.raw = {"version": CACHE_VERSION, "synced_at": started, "full_at": started if full else self.raw.get("full_at", 0),
-                            "scope": scope, "meta": meta, **data}
+                            "scope": scope, "meta": meta, **data, "spend": spend, "ad_spend": ad_days}
                 self._save()
             self.set(status="ready", message="")
             log.info("%s pull done: %s SDR leads, %s deals, %s CSM accounts", "Full" if full else "Change-only",
@@ -182,6 +197,49 @@ class Store:
             self.failed_at = time.time()
             self.set(status="error", error=f"{type(e).__name__}: the pull stopped; see the server log.", message="")
 
+    def _spend(self, full, cfg, tz, meta):
+        """Spend rows for cost per lead: daily spend from the ad platforms' APIs, plus the Google Sheet for every channel
+        no API covers. Neither source can stop the HubSpot pull; on a failure the last good figures are kept."""
+        prev = self.raw or {}
+        # 1) ad platform APIs: all history on a full pull, the last 30 days otherwise (platforms revise recent days)
+        ad_days = {k: dict(v) for k, v in prev.get("ad_spend", {}).items()}
+        ads = {}
+        if ad_spend.enabled():
+            self.set(message="Reading spend from the ad platforms")
+            today = datetime.now(tz).date()
+            start = datetime.fromisoformat(cfg["history_start"]).date() if full or not ad_days else today - timedelta(days=30)
+            fresh, ads = ad_spend.pull(start, today)
+            for chan, days in fresh.items():
+                kept = {d: v for d, v in ad_days.get(chan, {}).items() if d < start.isoformat()}
+                ad_days[chan] = {**kept, **days}
+            live = {s["channel"] for s in ads.values()}
+            ad_days = {c: v for c, v in ad_days.items() if c in live}
+        else:
+            ad_days = {}
+        # 2) Google Sheet
+        sheet_rows = [r for r in prev.get("spend", []) if r.get("via") != "api"]
+        sheet = {"status": "off"}
+        if google_sheet.configured():
+            self.set(message="Reading marketing spend from Google Sheets")
+            try:
+                sheet_rows, skipped = google_sheet.read_spend()
+                sheet = {"status": "ok", "rows": len(sheet_rows), "skipped": skipped, "read_at": now_ms()}
+            except google_sheet.SheetError as e:
+                log.error("Google Sheet: %s", e)
+                sheet = {"status": "error", "error": str(e), "read_at": now_ms()}
+            except Exception as e:
+                log.error("Google Sheet: %s", type(e).__name__)
+                sheet = {"status": "error", "error": "Couldn’t reach Google Sheets; see the server log.", "read_at": now_ms()}
+        else:
+            sheet_rows = []
+        # 3) an API-connected channel ignores its sheet rows, so nothing is counted twice
+        alias = meta.get("source_alias", {})
+        canon = lambda c: alias.get(c.strip().lower(), c.strip())
+        api_chans = {canon(c) for c in ad_days}
+        rows = [{**r, "via": "sheet"} for r in sheet_rows if canon(r["channel"]) not in api_chans]
+        rows += [{"from": d, "to": d, "channel": c, "spend": v, "via": "api"} for c, days in ad_days.items() for d, v in days.items()]
+        return rows, sheet, ads, ad_days
+
     # ------------------------------------------------------------------ shaping
     def _meta(self, hs, cfg):
         owners = hs.owners()
@@ -193,6 +251,24 @@ class Store:
             elif sid in lost:
                 s.update(closed=True, won=False)
         csm_type, csm_name = hs.custom_schema(cfg["csm_object"]) if "csm" in cfg["dashboards"] else ("", "")
+        need_contacts = "sdr" in cfg["dashboards"] or "mkt" in cfg["dashboards"]
+        c_status = hs.property_options("contacts", "hs_lead_status") if need_contacts else {}
+        c_source = hs.property_options("contacts", "lead_source") if need_contacts else {}
+        mkt_values, mkt_kind = [], {}
+        lists = cfg.get("marketing") or {}
+        for kind in ("inbound", "outbound"):
+            for name in lists.get(kind, []):
+                n = name.strip().lower()
+                for value, label in c_source.items():
+                    if label not in mkt_kind and n in (value.lower(), label.lower(), f"{label} ({value})".lower()):
+                        mkt_values.append(value)
+                        mkt_kind[label] = kind
+        for kind in ("inbound", "outbound"):  # "*": every lead source not already placed
+            if "*" in lists.get(kind, []):
+                for value, label in c_source.items():
+                    if label not in mkt_kind:
+                        mkt_values.append(value)
+                        mkt_kind[label] = kind
         return {
             "portal": hs.portal_id() or str(cfg.get("portal_id") or ""),
             "csm_type": csm_type or cfg.get("csm_type_id", ""),
@@ -200,9 +276,12 @@ class Store:
             "owners": {k: v["name"] for k, v in owners.items()},
             "stages": stages,
             "pipelines": pipes,
-            "contact_status": hs.property_options("contacts", "hs_lead_status") if "sdr" in cfg["dashboards"] else {},
-            "contact_source": hs.property_options("contacts", "lead_source") if "sdr" in cfg["dashboards"] else {},
-            "deal_source": hs.property_options("deals", "lead_source") if "bdm" in cfg["dashboards"] else {},
+            "contact_status": c_status,
+            "contact_source": c_source,
+            "mkt_values": mkt_values,
+            "mkt_kind": mkt_kind,
+            "source_alias": {a.lower(): label for value, label in c_source.items() for a in (value, label, f"{label} ({value})")},
+            "deal_source": hs.property_options("deals", "lead_source") if "bdm" in cfg["dashboards"] or "mkt" in cfg["dashboards"] else {},
             "csm_stage": hs.property_options(cfg["csm_object"], "csm_stage") if "csm" in cfg["dashboards"] else {},
             "csm_churn": hs.property_options(cfg["csm_object"], "churn_reason") if "csm" in cfg["dashboards"] else {},
         }
@@ -232,6 +311,38 @@ class Store:
             }
             changed.append(cid)
         return changed
+
+    def _unknown(self, hs, data, tz, cfg, full):
+        """Contacts with an empty Lead source, counted per created day (counts only, no records downloaded).
+        Every day since history_start on a full pull; the last 3 days otherwise."""
+        today = datetime.now(tz).date()
+        first = datetime.fromisoformat(cfg["history_start"]).date() if full or not data["unknown_daily"] else today - timedelta(days=2)
+        d = first
+        while d <= today:
+            a = int(datetime(d.year, d.month, d.day, tzinfo=tz).timestamp() * 1000)
+            b = a + 86_400_000
+            data["unknown_daily"][d.isoformat()] = hs.count("contacts", [
+                {"propertyName": "lead_source", "operator": "NOT_HAS_PROPERTY"},
+                {"propertyName": "createdate", "operator": "GTE", "value": str(a)},
+                {"propertyName": "createdate", "operator": "LT", "value": str(b)}])
+            d += timedelta(days=1)
+
+    def _mkt(self, got, data, meta, tz, cfg):
+        for c in got:
+            p = c.get("properties") or {}
+            created = local_day(p.get("createdate"), tz)
+            source = self._label(meta["contact_source"], p.get("lead_source"))
+            if not created or created < cfg["history_start"] or source not in meta["mkt_kind"]:
+                data["mkt"].pop(str(c["id"]), None)
+                continue
+            data["mkt"][str(c["id"])] = {
+                "created": created,
+                "assigned": local_day(p.get("hubspot_owner_assigneddate"), tz),
+                "owner": p.get("hubspot_owner_id") or None,
+                "status": self._label(meta["contact_status"], p.get("hs_lead_status")),
+                "source": source,
+                "kind": meta["mkt_kind"][source],
+            }
 
     def _bdm(self, got, data, meta, tz, cfg):
         for d in got:

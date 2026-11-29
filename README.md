@@ -122,6 +122,30 @@ Per service, in Railway:
 
 Railway also gives each service a public `*.up.railway.app` address that Cloudflare doesn't cover. In `cloudflare` mode the app checks the signed Cloudflare Access token on every request (signature, audience, issuer, expiry) and refuses anything without one, so that address shows only "Open this dashboard from its company link". Don't run on Railway or any public host in `header` mode.
 
+## Marketing spend from a Google Sheet (cost per lead)
+
+The SDR dashboard’s **Cost per lead** tab reads spend from one tab of a Google Sheet, read-only, at every pull.
+
+1. Google Cloud: create a project, enable the Google Sheets API, create a service account and a JSON key.
+2. Share the sheet with the service account’s email as Viewer.
+3. Railway variables: `GOOGLE_SA_JSON` (the whole JSON key, sealed), `GOOGLE_SHEET_ID` (from the sheet’s address), optionally `GOOGLE_SHEET_TAB` (default `Spend`).
+
+The tab’s first row names the columns: **Channel** and **Spend**, plus either **From** and **To** dates, or a single **Date**, **Week** (its first day) or **Month** (e.g. `2026-11`). Channel names must match HubSpot’s Lead source values exactly. A sheet problem never stops the HubSpot pull; the last good spend is kept and the tab shows the error.
+
+## Ad spend straight from the ad platforms (read-only)
+
+Each platform switches on when its Railway variables are set. Seal every token and secret. Spend is fetched daily: all history on the nightly rebuild, the last 30 days on each hourly pull. A channel connected by API ignores its rows in the Google Sheet, so nothing is counted twice. **Admin panel → Marketing spend** shows each source’s status.
+
+| Platform | Variables | Where to get them |
+| --- | --- | --- |
+| Meta | `META_ACCESS_TOKEN`, `META_AD_ACCOUNT_IDS` | Business Settings → Users → System users: add a system user, assign the ad account (view performance), Generate token with `ads_read`. Account ID from Ads Manager (`act_…`). |
+| Google Ads | `GOOGLE_ADS_DEVELOPER_TOKEN`, `GOOGLE_ADS_CLIENT_ID`, `GOOGLE_ADS_CLIENT_SECRET`, `GOOGLE_ADS_REFRESH_TOKEN`, `GOOGLE_ADS_CUSTOMER_IDS`, optional `GOOGLE_ADS_LOGIN_CUSTOMER_ID` | Developer token: Google Ads manager account → Tools → API Center. OAuth client: Google Cloud → APIs & Services → Credentials (enable the Google Ads API). Refresh token: authorise that client once with the `https://www.googleapis.com/auth/adwords` scope. Customer ID: top of Google Ads. |
+| LinkedIn | `LINKEDIN_AD_ACCOUNT_IDS` and `LINKEDIN_ACCESS_TOKEN`, or `LINKEDIN_CLIENT_ID` + `LINKEDIN_CLIENT_SECRET` + `LINKEDIN_REFRESH_TOKEN` | LinkedIn developer app with the Advertising API product and `r_ads_reporting`. Access tokens last 60 days; a refresh token keeps it working for a year. Account ID from Campaign Manager. |
+| TikTok | `TIKTOK_ACCESS_TOKEN`, `TIKTOK_ADVERTISER_IDS` | TikTok for Business developer app with Reporting permission; authorise the advertiser to get a long-lived access token. Advertiser ID from TikTok Ads Manager. |
+| Snapchat | `SNAPCHAT_CLIENT_ID`, `SNAPCHAT_CLIENT_SECRET`, `SNAPCHAT_REFRESH_TOKEN`, `SNAPCHAT_AD_ACCOUNT_IDS` | Snap Business Manager → Business Details → OAuth app; authorise once with the `snapchat-marketing-api` scope to get a refresh token. Ad account ID from Ads Manager. |
+
+Currency: set `<PLATFORM>_CURRENCY` (`META`, `GOOGLE_ADS`, `LINKEDIN`, `TIKTOK`, `SNAPCHAT`) if an account doesn’t bill in SAR; USD converts at `FX_USD_SAR` (default 3.75), other currencies need `FX_<CUR>_SAR`. Spend lands under the lead sources Facebook, Google Ads, LinkedIn, TikTok and Snapchat; change one with `<PLATFORM>_CHANNEL`. Several accounts per platform: comma-separate the IDs.
+
 ## Settings (`config.json`)
 
 | Setting | What it does |

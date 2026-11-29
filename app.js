@@ -90,6 +90,7 @@
       let grid = null;
       for (const b of s.blocks) {
         if (b.type === 'tiles') { grid = null; sec.append(el('h2', 'blocktitle', b.title), tiles(b.tiles)); continue; }
+        if (b.type === 'message') { grid = null; sec.append(el('p', 'msg' + (b.tone ? ' ' + b.tone : ''), b.text)); continue; }
         const card = b.type === 'table' ? table(b) : b.type === 'stack' ? stack(b) : b.type === 'pie' ? pie(b) : bars(b);
         if (b.type === 'table') { grid = null; sec.append(card); continue; }
         const kind = b.type === 'pie' ? 'grid pies' : 'grid';
@@ -263,6 +264,7 @@
 
   // ---------- list panel
   const COLS = {
+    mkt: [['created', 'Created'], ['owner', 'Owner'], ['kind', 'Type'], ['source', 'Lead source'], ['status', 'Lead status']],
     sdr: [['created', 'Created'], ['owner', 'SDR'], ['status', 'Lead status'], ['source', 'Lead source'], ['tier', 'Tier']],
     bdm: [['created', 'Created'], ['owner', 'BDM'], ['stage', 'Stage'], ['pipeline', 'Pipeline'], ['source', 'Lead source'], ['tier', 'Tier'], ['amount', 'Amount', 'sar']],
     csm: [['owner', 'CSM'], ['stage', 'Stage'], ['tier', 'Tier'], ['client_status', 'Client status'], ['first_tx', 'First transaction'], ['last_tx', 'Last transaction'], ['capital', 'CR capital', 'sar'], ['tpv', 'Monthly TPV', 'sar']],

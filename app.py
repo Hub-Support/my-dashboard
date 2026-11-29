@@ -47,7 +47,7 @@ def asset_version():
 _names = {}
 _names_lock = threading.Lock()
 _hs = None
-OBJECT_TYPE = {"sdr": ("contacts", "0-1"), "bdm": ("deals", "0-3")}
+OBJECT_TYPE = {"sdr": ("contacts", "0-1"), "mkt": ("contacts", "0-1"), "bdm": ("deals", "0-3")}
 
 
 def record_names(dash, ids, meta, cfg):
@@ -56,7 +56,7 @@ def record_names(dash, ids, meta, cfg):
         obj, props = cfg["csm_object"], [meta.get("csm_name_prop") or "company_name", "verified_company_name"]
     else:
         obj = OBJECT_TYPE[dash][0]
-        props = ["firstname", "lastname"] if dash == "sdr" else ["dealname"]
+        props = ["firstname", "lastname"] if dash in ("sdr", "mkt") else ["dealname"]
     now = time.time()
     with _names_lock:
         missing = [i for i in ids if (obj, i) not in _names or now - _names[(obj, i)][1] > 3600]
@@ -71,7 +71,7 @@ def record_names(dash, ids, meta, cfg):
         with _names_lock:
             for rec in got:
                 p = rec.get("properties") or {}
-                if dash == "sdr":
+                if dash in ("sdr", "mkt"):
                     name = " ".join(x for x in (p.get("firstname"), p.get("lastname")) if x)
                 else:
                     name = next((p.get(k) for k in props if p.get(k)), "")
@@ -281,7 +281,7 @@ def create_app(start_sync=True):
         args = {k: v for k, v in request.args.items() if k not in ("d", "page") and len(v) <= 200}
         out = drill(dash, raw, args, {str(k): str(v) for k, v in spec.items()}, page, g.cfg)
         names = record_names(dash, [i["id"] for i in out["items"]], raw["meta"], g.cfg)
-        fallback = {"sdr": "Contact", "bdm": "Deal", "csm": "Account"}[dash]
+        fallback = {"sdr": "Contact", "mkt": "Contact", "bdm": "Deal", "csm": "Account"}[dash]
         for i in out["items"]:
             i["name"] = names.get(i["id"]) or f"{fallback} {i['id']}"
             i["url"] = record_url(dash, i["id"], raw["meta"], g.cfg)
@@ -315,7 +315,9 @@ def create_app(start_sync=True):
     @app.get("/admin")
     @admin_required
     def admin():
-        return render_template("admin.html", users=sorted(auth.all_users().items()), log=auth.recent_audit(), status=store.status())
+        meta = (store.raw or {}).get("meta", {})
+        return render_template("admin.html", users=sorted(auth.all_users().items()), log=auth.recent_audit(), status=store.status(),
+                               ads=meta.get("ads") or {}, sheet=meta.get("sheet") or {"status": "off"})
 
     @app.post("/admin/users")
     @admin_required

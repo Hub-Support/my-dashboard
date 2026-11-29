@@ -17,6 +17,20 @@
     </div>
   </section>
 
+  <section class="card">
+    <h2>Marketing spend</h2>
+    <div class="tablewrap"><table class="table">
+      <thead><tr><th>Source</th><th>Lead source</th><th>Status</th><th class="n">Spend read (SAR)</th></tr></thead>
+      <tbody>
+      {% for key, a in ads.items() %}
+        <tr><td>{{ a.label }} (API)</td><td>{{ a.channel }}</td><td>{% if a.status == 'ok' %}Working · {{ a.days }} days{% else %}<span class="danger-text">{{ a.error }}</span>{% endif %}</td><td class="n">{{ '{:,}'.format(a.total) if a.total is defined else '—' }}</td></tr>
+      {% endfor %}
+        <tr><td>Google Sheet</td><td>Channels without an API</td><td>{% if sheet.status == 'ok' %}Working · {{ sheet.rows }} rows{% elif sheet.status == 'error' %}<span class="danger-text">{{ sheet.error }}</span>{% else %}Not connected{% endif %}</td><td class="n">—</td></tr>
+      {% if not ads %}<tr><td colspan="4" class="muted">No ad platform connected yet. Add its variables in Railway; see the README.</td></tr>{% endif %}
+      </tbody>
+    </table></div>
+  </section>
+
   {% if not user_list %}
   <section class="card">
     <h2>People and access</h2>

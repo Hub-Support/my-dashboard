@@ -141,6 +141,12 @@ class HubSpot:
                 return out
             last = str(got[-1]["id"])
 
+    def count(self, obj, filters):
+        """How many records match the filters (one search call, nothing downloaded)."""
+        j = self.call("POST", f"/crm/v3/objects/{obj}/search",
+                      body={"filterGroups": [{"filters": filters}], "properties": ["hs_object_id"], "limit": 1})
+        return int(j.get("total", 0))
+
     def batch_read(self, obj, ids, props):
         ids, out = list(ids), []
         for i in range(0, len(ids), 100):
