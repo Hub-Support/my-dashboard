@@ -25,7 +25,8 @@ CACHE_VERSION = 1
 
 SDR_PROPS = ["createdate", "hubspot_owner_assigneddate", "hubspot_owner_id", "hs_lead_status", "lead_source", "hs_time_to_first_engagement"]
 BDM_PROPS = ["createdate", "hubspot_owner_assigneddate", "hubspot_owner_id", "lead_source", "contcat_owner", "dealstage", "pipeline", "client_tier", "closedate", "amount"]
-CSM_PROPS = ["hs_createdate", "hubspot_owner_assigneddate", "hubspot_owner_id", "csm_stage", "client_tier", "churn_reason", "monthly_tpv", "active_cards"]
+CSM_PROPS = ["hs_createdate", "hubspot_owner_assigneddate", "hubspot_owner_id", "csm_stage", "client_tier", "churn_reason", "monthly_tpv", "active_cards",
+             "client_status", "first_transaction_date", "last_transaction_date"]
 
 
 def now_ms():
@@ -121,7 +122,7 @@ class Store:
         tz = ZoneInfo(cfg["timezone"])
         try:
             hs = HubSpot(hubspot_token())
-            scope = [cfg["history_start"], cfg["teams"], cfg["csm_object"], sorted(cfg["dashboards"])]
+            scope = [cfg["history_start"], cfg["teams"], cfg["csm_object"], sorted(cfg["dashboards"]), "csm-activation-v2"]
             full = full or not self.raw or self.raw.get("scope") != scope
             started = now_ms()
             self.set(status="syncing", error=None, message="Reading owners, pipelines and picklists")
@@ -270,6 +271,9 @@ class Store:
                 "churn": self._label(meta["csm_churn"], p.get("churn_reason")),
                 "tpv": num(p.get("monthly_tpv")),
                 "cards": int(num(p.get("active_cards"))),
+                "client_status": (p.get("client_status") or "").strip() or None,
+                "first_tx": local_day(p.get("first_transaction_date"), tz),
+                "last_tx": local_day(p.get("last_transaction_date"), tz),
             }
 
 

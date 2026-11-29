@@ -8,7 +8,7 @@ from zoneinfo import ZoneInfo
 DASHBOARDS = {
     "sdr": {"title": "SDR", "blurb": "Leads per SDR from contacts and companies: status, response time and client tier."},
     "bdm": {"title": "BDM", "blurb": "Deals per BDM: stages, pipelines, lead source, contact owner and client tier."},
-    "csm": {"title": "CSM", "blurb": "CSM accounts by owner, stage, client tier and churn reason, with Monthly TPV and active cards."},
+    "csm": {"title": "CSM", "blurb": "CSM accounts by owner, stage, client tier and churn reason, with KYB-to-transaction activation and Monthly TPV."},
 }
 
 PRESETS = [("today", "today"), ("yesterday", "yesterday"), ("this_week", "this week"), ("last_week", "last week"),
@@ -302,8 +302,13 @@ def filter_csm(raw, args, today, cfg):
     cpre, apre, filters = _date_filters(args, "", "any")
     crng = date_range(cpre, today, cfg["week_starts_on"]) if cpre != "any" else None
     arng = date_range(apre, today, cfg["week_starts_on"]) if apre != "any" else None
-    base = [{**r, "id": k, "group": csm_group(r["stage"]), "activated": "yes" if r["cards"] > 0 else "no"}
-            for k, r in raw["csm"].items() if in_range(r["created"], crng) and in_range(r["assigned"], arng)]
+    base = []
+    for k, r in raw["csm"].items():
+        if not (in_range(r["created"], crng) and in_range(r["assigned"], arng)):
+            continue
+        active = (r.get("client_status") or "").upper() == "ACTIVE"
+        base.append({**r, "id": k, "group": csm_group(r["stage"]), "active_client": "yes" if active else "no",
+                     "activated": "yes" if active and (r.get("first_tx") or r.get("last_tx")) else "no"})
 
     owners = Counter(r["owner"] for r in base)
     stage_counts = Counter(r["stage"] for r in base)
@@ -329,22 +334,43 @@ def compute_csm(raw, args, today, cfg):
     rows, filters, cpre, apre = filter_csm(raw, args, today, cfg)
     g = Counter(r["group"] for r in rows)
     tiers = Counter(r["tier"] for r in rows)
+    kyb_n = sum(1 for r in rows if r["active_client"] == "yes")
+    act_n = sum(1 for r in rows if r["activated"] == "yes")
     per = defaultdict(list)
     for r in rows:
         per[r["owner"]].append(r)
     team = []
     for o, rs in per.items():
         gg = Counter(r["group"] for r in rs)
+        kyb = sum(1 for r in rs if r["active_client"] == "yes")
         act = sum(1 for r in rs if r["activated"] == "yes")
-        team.append({"label": _owner_name(meta, o), "total": len(rs), "activated": act, "activation": _pct(act, len(rs)),
+        team.append({"label": _owner_name(meta, o), "total": len(rs), "kyb": kyb, "activated": act, "activation": _pct(act, kyb),
                      **{k: gg[k] for k, *_ in CSM_GROUPS},
-                     "tpv": round(sum(r["tpv"] for r in rs)), "cards": sum(r["cards"] for r in rs), "drill": D(owner=o)})
+                     "tpv": round(sum(r["tpv"] for r in rs)), "drill": D(owner=o)})
     team.sort(key=lambda x: -x["total"])
     by_stage = defaultdict(Counter)
     for r in rows:
         by_stage[r["stage"]][r["tier"]] += 1
     stage_rows = sorted(({"label": s or "No stage", "parts": [c["KA"], c["SMB"], c[None]], "total": sum(c.values()), "drill": D(stage=s)} for s, c in by_stage.items()),
                         key=lambda x: CSM_ORDER.index(x["label"]) if x["label"] in CSM_ORDER else 99)
+    # Full breakdown: every CSM by every stage, with activation.
+    present = Counter(r["stage"] for r in rows)
+    stage_cols = [s for s in CSM_ORDER if present.get(s)] + sorted(s for s in present if s and s not in CSM_ORDER) + ([None] if present.get(None) else [])
+    key = {st: f"st{i}" for i, st in enumerate(stage_cols)}
+
+    def brow(label, rs, drill):
+        c = Counter(r["stage"] for r in rs)
+        k = sum(1 for r in rs if r["active_client"] == "yes")
+        a = sum(1 for r in rs if r["activated"] == "yes")
+        return {"label": label, **{key[st]: c[st] for st in stage_cols}, "total": len(rs), "kyb": k, "activated": a, "activation": _pct(a, k), "drill": drill}
+
+    breakdown = sorted((brow(_owner_name(meta, o), rs, D(owner=o)) for o, rs in per.items()), key=lambda x: x["label"])
+    if breakdown:
+        breakdown.append({**brow("All CSMs", rows, D()), "_total": True})
+    breakdown_cols = ([["label", "CSM"], ["activation", "Activation rate", "pct"], ["kyb", "Active clients", "n", {"active_client": "yes"}],
+                       ["activated", "Transacting", "n", {"activated": "yes"}], ["total", "Accounts", "n", {}]]
+                      + [[key[st], st or "No stage", "n", {"stage": st if st else "__none__"}] for st in stage_cols])
+
     churn = defaultdict(lambda: {"KA": 0, "SMB": 0, "none": 0, "total": 0, "tpv": 0.0})
     for r in rows:
         c = churn[r["churn"]]
@@ -366,9 +392,9 @@ def compute_csm(raw, args, today, cfg):
                     {"label": "Churn risk", "value": g["risk"], "note": "3+ or 14+ days", "tone": "warn", "drill": D(group="risk")},
                     {"label": "Churned or lost", "value": g["lost"], "note": "Churned 30+ days or Customer Lost", "tone": "bad", "drill": D(group="lost")},
                     {"label": "Monthly TPV", "value": round(sum(r["tpv"] for r in rows)), "fmt": "sar", "note": "SAR, sum of Monthly TPV", "tone": "ok"},
-                    {"label": "Active cards", "value": sum(r["cards"] for r in rows), "note": "Sum of Active Cards"},
-                    {"label": "Activated accounts", "value": sum(1 for r in rows if r["activated"] == "yes"), "note": "At least one active card", "tone": "ok", "drill": D(activated="yes")},
-                    {"label": "Activation rate", "value": _pct(sum(1 for r in rows if r["activated"] == "yes"), len(rows)), "fmt": "pct", "note": "Activated out of all accounts"}]},
+                    {"label": "Active clients", "value": kyb_n, "note": "Client status is Active", "drill": D(active_client="yes")},
+                    {"label": "Transacting", "value": act_n, "note": "Active clients with a first or last transaction date", "tone": "ok", "drill": D(activated="yes")},
+                    {"label": "Activation rate", "value": _pct(act_n, kyb_n), "fmt": "pct", "note": "Transacting ÷ active clients"}]},
                 {"type": "tiles", "title": "Client tier", "tiles": [
                     {"label": "KA", "value": tiers["KA"], "note": "Client Tier KA", "drill": D(tier="KA")},
                     {"label": "SMB", "value": tiers["SMB"], "note": "Client Tier SMB", "drill": D(tier="SMB")},
@@ -381,14 +407,16 @@ def compute_csm(raw, args, today, cfg):
             {"id": "team", "title": "By CSM", "blocks": [
                 {"type": "stack", "title": "Accounts per CSM", "legend": CSM_GROUPS, "part_key": "group",
                  "rows": [{"label": t["label"], "parts": [t[k] for k, *_ in CSM_GROUPS], "total": t["total"], "drill": t["drill"]} for t in team]},
-                {"type": "table", "title": "Each CSM’s accounts", "columns": [["label", "CSM"], ["total", "Accounts", "n", {}], ["activated", "Activated", "n", {"activated": "yes"}], ["activation", "Activation rate", "pct"]] + [[k, l, "n", {"group": k}] for k, l, _ in CSM_GROUPS] + [["tpv", "Monthly TPV", "sar"], ["cards", "Active cards", "n"]], "rows": team}]},
+                {"type": "table", "title": "Each CSM’s accounts", "columns": [["label", "CSM"], ["total", "Accounts", "n", {}], ["kyb", "Active clients", "n", {"active_client": "yes"}], ["activated", "Transacting", "n", {"activated": "yes"}], ["activation", "Activation rate", "pct"]] + [[k, l, "n", {"group": k}] for k, l, _ in CSM_GROUPS] + [["tpv", "Monthly TPV", "sar"]], "rows": team}]},
+            {"id": "breakdown", "title": "Breakdown", "blocks": [
+                {"type": "table", "title": "Every CSM by stage, with activation", "compact": True, "columns": breakdown_cols, "rows": breakdown}]},
             {"id": "churn", "title": "Churn reasons", "blocks": [
                 {"type": "table", "title": "Every churn reason by client tier", "columns": [["label", "Churn reason"], ["KA", "KA", "n", {"tier": "KA"}], ["SMB", "SMB", "n", {"tier": "SMB"}], ["none", "No tier", "n", {"tier": "__none__"}], ["total", "Accounts", "n", {}], ["tpv", "Monthly TPV", "sar"]], "rows": churn_rows}]},
         ],
         "notes": ["Accounts are records of the CSMs object whose owner’s main HubSpot team is CSMs, created in the picked create-date range and, if picked, assigned in the assign-date range.",
                   "Onboarding: KYB Approved, First Card Ordered, Wallet Funded. Churn risk: the 3+ and 14+ day stages. Churned or lost: Churned (30+ Days) and Customer Lost.",
                   "Monthly TPV and Active Cards are summed from each record’s own fields.",
-                  "Activation rate: accounts with at least one active card, out of all accounts in view."],
+                  "Activation rate: accounts with Client status Active that have a first or last transaction date, out of all accounts with Client status Active."],
     }
 
 
@@ -406,7 +434,7 @@ FILTER = {"sdr": filter_sdr, "bdm": filter_bdm, "csm": filter_csm}
 DRILL_FIELDS = {
     "sdr": {"owner", "group", "tier", "source", "status"},
     "bdm": {"owner", "outcome", "tier", "source", "stage_id", "contact_owner", "pipeline"},
-    "csm": {"owner", "group", "tier", "stage", "churn", "activated"},
+    "csm": {"owner", "group", "tier", "stage", "churn", "activated", "active_client"},
 }
 PAGE = 50
 
@@ -431,7 +459,8 @@ def drill(dash, raw, args, spec, page, cfg):
                         pipeline=r["pipeline"] or "—", source=r["source"] or "No source", tier=r["tier"] or "No tier",
                         amount=round(r["amount"]) if cfg["include_amounts"] else None)
         else:
-            item.update(stage=r["stage"] or "No stage", tier=r["tier"] or "No tier", churn=r["churn"] or "—", tpv=round(r["tpv"]))
+            item.update(stage=r["stage"] or "No stage", tier=r["tier"] or "No tier", client_status=(r.get("client_status") or "—").title(),
+                        first_tx=r.get("first_tx") or "—", last_tx=r.get("last_tx") or "—", tpv=round(r["tpv"]))
         out.append(item)
     return {"total": len(rows), "page": page, "pages": (len(rows) + PAGE - 1) // PAGE, "items": out}
 

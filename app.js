@@ -234,13 +234,13 @@
   function table(b) {
     const card = el('div', 'card');
     card.append(el('h3', null, b.title));
-    const wrap = el('div', 'tablewrap'); const t = el('table', 'table');
+    const wrap = el('div', 'tablewrap'); const t = el('table', b.compact ? 'table compact' : 'table');
     const hr = el('tr');
     for (const [, label, kind] of b.columns) hr.append(el('th', kind ? 'n' : null, label));
     const thead = el('thead'); thead.append(hr);
     const tbody = el('tbody');
     for (const r of b.rows) {
-      const tr = el('tr');
+      const tr = el('tr', r._total ? 'tot' : null);
       for (const [key, label, kind, extra] of b.columns) {
         const td = el('td', kind ? 'n' : null);
         if (extra && r.drill) td.append(num('span', null, r[key], kind, { ...r.drill, ...extra }, `${r.label} · ${label}`));
@@ -258,7 +258,7 @@
   const COLS = {
     sdr: [['created', 'Created'], ['owner', 'SDR'], ['status', 'Lead status'], ['source', 'Lead source'], ['tier', 'Tier']],
     bdm: [['created', 'Created'], ['owner', 'BDM'], ['stage', 'Stage'], ['pipeline', 'Pipeline'], ['source', 'Lead source'], ['tier', 'Tier'], ['amount', 'Amount', 'sar']],
-    csm: [['created', 'Created'], ['owner', 'CSM'], ['stage', 'Stage'], ['tier', 'Tier'], ['churn', 'Churn reason'], ['tpv', 'Monthly TPV', 'sar']],
+    csm: [['owner', 'CSM'], ['stage', 'Stage'], ['tier', 'Tier'], ['client_status', 'Client status'], ['first_tx', 'First transaction'], ['last_tx', 'Last transaction'], ['tpv', 'Monthly TPV', 'sar']],
   };
   let panel = null;
   let lastFocus = null;

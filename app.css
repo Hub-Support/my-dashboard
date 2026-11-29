@@ -182,3 +182,12 @@ input[type=email], input[type=password], input[type=text], select.plain { font: 
 
 .grid.pies { grid-template-columns: repeat(auto-fit, minmax(min(480px, 100%), 1fr)); }
 .pie-legend { width: 100%; }
+
+.table tr.tot td { font-weight: 600; border-top: 2px solid var(--line); background: var(--paper); }
+.table th { white-space: normal; min-width: 64px; vertical-align: bottom; }
+
+.table.compact { font-size: 13px; }
+.table.compact th, .table.compact td { padding: 8px 6px; }
+.table.compact th { min-width: 0; font-size: 12px; }
+.table.compact th:first-child, .table.compact td:first-child { position: sticky; left: 0; background: var(--panel); }
+.table.compact tr.tot td:first-child { background: var(--paper); }
