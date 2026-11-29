@@ -509,9 +509,18 @@ def _unknown_rows(rows):
     return [r for r in rows if r["kind"] == "unknown"]
 
 
+def _with_blank(bars, label, drill, count=None):
+    """Make sure a 'No …' row is in a bar list (always shown, even when it’s 0 or outside the top rows)."""
+    found = [b for b in bars if b["label"] == label]
+    rest = [b for b in bars if b["label"] != label][:19]
+    value = count if count is not None else (found[0]["value"] if found else 0)
+    return rest + [{"label": label, "value": value, "drill": drill if value else None}]
+
+
 def _mkt_tab(kind, title, raw, rows, crng, cfg, with_spend, args=None):
     meta = raw["meta"]
-    unknown = len(_unknown_rows(rows))
+    unknown_rs = _unknown_rows(rows)
+    unknown = len(unknown_rs)
     rs = [r for r in rows if r["kind"] == kind]
     sources = [s for s, k in meta.get("mkt_kind", {}).items() if k == kind]
     g = Counter(r["group"] for r in rs)
@@ -569,9 +578,11 @@ def _mkt_tab(kind, title, raw, rows, crng, cfg, with_spend, args=None):
     blocks += [
         {"type": "stack", "title": "Leads by source", "legend": SDR_GROUPS, "part_key": "group",
          "rows": [{"label": s, "parts": [sum(1 for r in by_src[s] if r["group"] == k) for k, *_ in SDR_GROUPS], "total": len(by_src[s]), "drill": D(kind=kind, source=s)}
-                  for s in sorted(by_src, key=lambda x: -len(by_src[x]))]},
-        {"type": "bars", "title": "Lead status", "rows": [{**b, "drill": {**b["drill"], "kind": kind}} for b in _bars_drill(Counter(r["status"] for r in rs), "status", "No status")]},
-        {"type": "bars", "title": "Leads per owner", "rows": [{"label": _owner_name(meta, o), "value": n, "drill": D(kind=kind, owner=o)} for o, n in owners.most_common(20)]},
+                  for s in sorted(by_src, key=lambda x: -len(by_src[x]))]
+                 + ([{"label": "No lead source", "parts": [sum(1 for r in unknown_rs if r["group"] == k) for k, *_ in SDR_GROUPS], "total": len(unknown_rs), "drill": D(kind="unknown")}] if unknown_rs else [])},
+        {"type": "bars", "title": "Lead status", "rows": _with_blank([{**b, "drill": {**b["drill"], "kind": kind}} for b in _bars_drill(Counter(r["status"] for r in rs), "status", "No status")], "No status", D(kind=kind, status=None))},
+        {"type": "bars", "title": "Leads per owner", "rows": _with_blank([{"label": _owner_name(meta, o), "value": n, "drill": D(kind=kind, owner=o)} for o, n in owners.most_common(19) if o],
+                                                                        "No owner", D(kind=kind, owner=None), owners.get(None, 0))},
         {"type": "table", "title": "Funnel by lead source", "compact": with_spend, "columns": cols, "rows": trows},
     ]
     return {"id": kind, "title": title, "blocks": blocks}
@@ -645,7 +656,8 @@ def _mkt_overview(raw, rows, args, crng, cfg):
             ["deals", "Deals", "n"], ["won", "Won", "n"], ["l2deal", "Lead → deal", "pct"]]
     blocks = [{"type": "tiles", "title": "Contacts", "tiles": tiles},
               {"type": "tiles", "title": "Best channel", "tiles": best_tiles},
-              {"type": "bars", "title": "Contacts by known lead source", "rows": [{"label": x["source"], "value": x["leads"], "drill": D(source=x["source"])} for x in stats]},
+              {"type": "bars", "title": "Contacts by lead source", "rows": [{"label": x["source"], "value": x["leads"], "drill": D(source=x["source"])} for x in stats]
+               + [{"label": "No lead source", "value": unknown, "drill": D(kind="unknown") if unknown else None}]},
               {"type": "table", "title": "Contacts by channel, including unknown", "columns": cols, "rows": trows}]
     return {"id": "overview", "title": "Overview", "blocks": blocks}
 
@@ -690,8 +702,7 @@ def compute_mkt(raw, args, today, cfg):
                     ("t", " unknown-source contacts were created "), ("b", _label(cpre, "created")), ("t", ".")],
         "sections": [_mkt_overview(raw, rows, args, crng, cfg),
                      _mkt_tab("inbound", "Inbound marketing", raw, rows, crng, cfg, True, args),
-                     _mkt_tab("outbound", "Outbound marketing", raw, rows, crng, cfg, False, args),
-                     _mkt_unknown_tab(raw, rows)],
+                     _mkt_tab("outbound", "Outbound marketing", raw, rows, crng, cfg, False, args)],
         "notes": ["Leads are all contacts from these lead sources, whoever owns them, created (and, if picked, assigned) in the dates above.",
                   "Inbound sources: " + ", ".join(sorted(s for s, k in mk.items() if k == "inbound")) + ". Outbound sources: " + ", ".join(sorted(s for s, k in mk.items() if k == "outbound")) + ".",
                   "Deals and won deals are BD deals with that lead source, created in the dates above.",

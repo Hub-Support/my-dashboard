@@ -218,7 +218,7 @@
     const card = el('div', 'card');
     card.append(el('h3', null, b.title));
     const list = el('div', 'hbars');
-    const rows = b.rows.slice(0, 20);
+    const rows = b.rows.slice(0, 30);
     const max = Math.max(1, ...rows.map((r) => r.value));
     for (const r of rows) {
       const row = el('div', 'hrow');
