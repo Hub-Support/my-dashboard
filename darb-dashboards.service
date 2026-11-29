@@ -1,0 +1,25 @@
+# /etc/systemd/system/darb-dashboards.service
+# Secrets live in /etc/darb-dashboards.env (chmod 600, owned by root):
+#   HUBSPOT_TOKEN=...
+#   FLASK_SECRET_KEY=...
+[Unit]
+Description=Darb sales dashboards
+After=network-online.target
+
+[Service]
+User=darb
+Group=darb
+WorkingDirectory=/opt/darb-dashboards
+EnvironmentFile=/etc/darb-dashboards.env
+Environment=DARB_DATA_DIR=/var/lib/darb-dashboards
+ExecStart=/opt/darb-dashboards/.venv/bin/gunicorn -w 1 --threads 4 -b 127.0.0.1:5005 --access-logfile - 'app:create_app()'
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/darb-dashboards
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

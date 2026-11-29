@@ -1,0 +1,309 @@
+"""Pulls the three datasets from HubSpot into data/cache.json and keeps them fresh.
+
+What is kept per record: record ID, owner IDs, dates (as local days), picklist labels and two numbers.
+No names, emails, phone numbers or company names are stored. Owner names come from the owners list.
+
+A change-only sync runs every `sync_minutes` (at `sync_offset_minutes` past), a full rebuild daily at
+`full_rebuild_at`. During a pull the previous data keeps being served. If no pull has succeeded for
+`max_cache_age_hours`, the cache is deleted instead of served.
+"""
+import json
+import logging
+import os
+import threading
+import time
+import traceback
+from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
+
+from hubspot_client import HubSpot, HubSpotError
+from settings import DATA, hubspot_token, load_config
+
+log = logging.getLogger("darb.sync")
+CACHE = DATA / "cache.json"
+CACHE_VERSION = 1
+
+SDR_PROPS = ["createdate", "hubspot_owner_assigneddate", "hubspot_owner_id", "hs_lead_status", "lead_source", "hs_time_to_first_engagement"]
+BDM_PROPS = ["createdate", "hubspot_owner_assigneddate", "hubspot_owner_id", "lead_source", "contcat_owner", "dealstage", "pipeline", "client_tier", "closedate", "amount"]
+CSM_PROPS = ["hs_createdate", "hubspot_owner_assigneddate", "hubspot_owner_id", "csm_stage", "client_tier", "churn_reason", "monthly_tpv", "active_cards"]
+
+
+def now_ms():
+    return int(time.time() * 1000)
+
+
+def day_ms(iso_day, tz):
+    return int(datetime.fromisoformat(iso_day).replace(tzinfo=tz).timestamp() * 1000)
+
+
+def local_day(value, tz):
+    """HubSpot date/datetime (ISO string or epoch ms) -> 'YYYY-MM-DD' in the dashboard's time zone, or None."""
+    if not value:
+        return None
+    try:
+        if str(value).isdigit():
+            dt = datetime.fromtimestamp(int(value) / 1000, tz=timezone.utc)
+        else:
+            dt = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+            if dt.tzinfo is None:
+                return dt.date().isoformat()
+        return dt.astimezone(tz).date().isoformat()
+    except (ValueError, OSError):
+        return None
+
+
+def num(v):
+    try:
+        return float(v)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+class Store:
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.thread = None
+        self.raw = None
+        self.state = {"status": "idle", "message": "", "error": None}
+        self._load()
+
+    # ------------------------------------------------------------------ cache file
+    def _load(self):
+        if not CACHE.exists():
+            return
+        try:
+            raw = json.loads(CACHE.read_text(encoding="utf-8"))
+            if raw.get("version") == CACHE_VERSION:
+                self.raw = raw
+        except (OSError, json.JSONDecodeError):
+            log.warning("Cache file unreadable; it will be rebuilt.")
+
+    def _save(self):
+        tmp = CACHE.with_suffix(".tmp")
+        tmp.write_text(json.dumps(self.raw, separators=(",", ":")), encoding="utf-8")
+        os.chmod(tmp, 0o600)
+        tmp.replace(CACHE)
+
+    def wipe(self):
+        with self.lock:
+            self.raw = None
+            CACHE.unlink(missing_ok=True)
+
+    def synced_at(self):
+        return (self.raw or {}).get("synced_at", 0)
+
+    def busy(self):
+        return bool(self.thread and self.thread.is_alive())
+
+    def expire_stale(self, cfg):
+        if self.raw and now_ms() - self.synced_at() > cfg["max_cache_age_hours"] * 3_600_000:
+            log.error("No successful pull for %s hours; deleting the cache.", cfg["max_cache_age_hours"])
+            self.wipe()
+
+    def set(self, **kw):
+        self.state.update(kw)
+
+    def status(self):
+        return {**self.state, "synced_at": self.synced_at(), "full_at": (self.raw or {}).get("full_at", 0), "busy": self.busy()}
+
+    # ------------------------------------------------------------------ pulls
+    def start(self, full=False):
+        with self.lock:
+            if self.busy():
+                return False
+            self.thread = threading.Thread(target=self._run, args=(full,), daemon=True)
+            self.thread.start()
+            return True
+
+    def _run(self, full):
+        cfg = load_config()
+        tz = ZoneInfo(cfg["timezone"])
+        try:
+            hs = HubSpot(hubspot_token())
+            scope = [cfg["history_start"], cfg["teams"], cfg["csm_object"], sorted(cfg["dashboards"])]
+            full = full or not self.raw or self.raw.get("scope") != scope
+            started = now_ms()
+            self.set(status="syncing", error=None, message="Reading owners, pipelines and picklists")
+            meta = self._meta(hs, cfg)
+
+            if full:
+                since = {"sdr": day_ms(cfg["history_start"], tz)}
+                since["bdm"] = since["csm"] = since["sdr"]
+                dates = {"sdr": "createdate", "bdm": "createdate", "csm": "hs_createdate"}
+                data = {"sdr": {}, "bdm": {}, "csm": {}, "company_tier": {}}
+            else:
+                cutoff = self.synced_at() - 10 * 60_000
+                since = {"sdr": cutoff, "bdm": cutoff, "csm": cutoff}
+                dates = {"sdr": "lastmodifieddate", "bdm": "hs_lastmodifieddate", "csm": "hs_lastmodifieddate"}
+                data = {k: dict(self.raw.get(k, {})) for k in ("sdr", "bdm", "csm", "company_tier")}
+
+            team = cfg["teams"]
+            want = set(cfg["dashboards"])
+            changed = []
+            if "sdr" in want:
+                self.set(message="Pulling SDR leads")
+                got = hs.search("contacts", [{"propertyName": "hubspot_team_id", "operator": "EQ", "value": team["sdr"]}], SDR_PROPS, dates["sdr"], since["sdr"])
+                changed = self._sdr(got, data, meta, tz, cfg)
+            if changed:
+                self.set(message=f"Linking {len(changed):,} leads to their companies")
+                links = hs.associations("contacts", "companies", changed)
+                need = {cids[0] for cids in links.values() if cids} - set(data["company_tier"]) if full else {cids[0] for cids in links.values() if cids}
+                for c in hs.batch_read("companies", need, ["client_tier"]):
+                    data["company_tier"][str(c["id"])] = (c.get("properties") or {}).get("client_tier") or None
+                for cid in changed:
+                    comp = (links.get(cid) or [None])[0]
+                    data["sdr"][cid]["tier"] = data["company_tier"].get(comp) if comp else None
+
+            if "bdm" in want:
+                self.set(message="Pulling BDM deals")
+                got = hs.search("deals", [{"propertyName": "hubspot_team_id", "operator": "EQ", "value": team["bdm"]}], BDM_PROPS, dates["bdm"], since["bdm"])
+                self._bdm(got, data, meta, tz, cfg)
+
+            if "csm" in want:
+                self.set(message="Pulling CSM accounts")
+                got = hs.search(cfg["csm_object"], [{"propertyName": "hubspot_team_id", "operator": "EQ", "value": team["csm"]}], CSM_PROPS, dates["csm"], since["csm"])
+                self._csm(got, data, meta, tz, cfg)
+
+            with self.lock:
+                self.raw = {"version": CACHE_VERSION, "synced_at": started, "full_at": started if full else self.raw.get("full_at", 0),
+                            "scope": scope, "meta": meta, **data}
+                self._save()
+            self.set(status="ready", message="")
+            log.info("%s pull done: %s SDR leads, %s deals, %s CSM accounts", "Full" if full else "Change-only",
+                     len(data["sdr"]), len(data["bdm"]), len(data["csm"]))
+        except HubSpotError as e:
+            log.error("Pull failed: %s", e)
+            self.set(status="error", error=str(e), message="")
+        except Exception as e:  # keep serving the previous data and show the problem
+            log.error("Pull failed: %s\n%s", type(e).__name__, traceback.format_exc(limit=3))
+            self.set(status="error", error=f"{type(e).__name__}: the pull stopped; see the server log.", message="")
+
+    # ------------------------------------------------------------------ shaping
+    def _meta(self, hs, cfg):
+        owners = hs.owners()
+        stages, pipes = hs.pipelines("deals") if "bdm" in cfg["dashboards"] else ({}, {})
+        won, lost = set(cfg.get("won_stage_ids") or []), set(cfg.get("lost_stage_ids") or [])
+        for sid, s in stages.items():
+            if sid in won:
+                s.update(closed=True, won=True)
+            elif sid in lost:
+                s.update(closed=True, won=False)
+        return {
+            "owners": {k: v["name"] for k, v in owners.items()},
+            "stages": stages,
+            "pipelines": pipes,
+            "contact_status": hs.property_options("contacts", "hs_lead_status") if "sdr" in cfg["dashboards"] else {},
+            "contact_source": hs.property_options("contacts", "lead_source") if "sdr" in cfg["dashboards"] else {},
+            "deal_source": hs.property_options("deals", "lead_source") if "bdm" in cfg["dashboards"] else {},
+            "csm_stage": hs.property_options(cfg["csm_object"], "csm_stage") if "csm" in cfg["dashboards"] else {},
+            "csm_churn": hs.property_options(cfg["csm_object"], "churn_reason") if "csm" in cfg["dashboards"] else {},
+        }
+
+    @staticmethod
+    def _label(options, value):
+        if value in (None, ""):
+            return None
+        return options.get(value, value)
+
+    def _sdr(self, got, data, meta, tz, cfg):
+        changed = []
+        for c in got:
+            p = c.get("properties") or {}
+            cid = str(c["id"])
+            created = local_day(p.get("createdate"), tz)
+            if not created or created < cfg["history_start"]:
+                continue
+            data["sdr"][cid] = {
+                "created": created,
+                "assigned": local_day(p.get("hubspot_owner_assigneddate"), tz),
+                "owner": p.get("hubspot_owner_id") or None,
+                "status": self._label(meta["contact_status"], p.get("hs_lead_status")),
+                "source": self._label(meta["contact_source"], p.get("lead_source")),
+                "resp_ms": int(num(p.get("hs_time_to_first_engagement"))) or None,
+                "tier": data["sdr"].get(cid, {}).get("tier"),
+            }
+            changed.append(cid)
+        return changed
+
+    def _bdm(self, got, data, meta, tz, cfg):
+        for d in got:
+            p = d.get("properties") or {}
+            created = local_day(p.get("createdate"), tz)
+            if not created or created < cfg["history_start"]:
+                continue
+            stage = meta["stages"].get(p.get("dealstage") or "", {})
+            co = p.get("contcat_owner") or None
+            data["bdm"][str(d["id"])] = {
+                "created": created,
+                "assigned": local_day(p.get("hubspot_owner_assigneddate"), tz),
+                "closed_on": local_day(p.get("closedate"), tz),
+                "owner": p.get("hubspot_owner_id") or None,
+                "contact_owner": meta["owners"].get(co, co) if co else None,
+                "source": self._label(meta["deal_source"], p.get("lead_source")),
+                "stage_id": p.get("dealstage") or None,
+                "pipeline": meta["pipelines"].get(p.get("pipeline") or "", p.get("pipeline")),
+                "tier": p.get("client_tier") or None,
+                "amount": num(p.get("amount")) if cfg["include_amounts"] else 0,
+                "won": bool(stage.get("won")),
+                "lost": bool(stage.get("closed")) and not stage.get("won"),
+            }
+
+    def _csm(self, got, data, meta, tz, cfg):
+        for r in got:
+            p = r.get("properties") or {}
+            created = local_day(p.get("hs_createdate"), tz)
+            if not created or created < cfg["history_start"]:
+                continue
+            data["csm"][str(r["id"])] = {
+                "created": created,
+                "assigned": local_day(p.get("hubspot_owner_assigneddate"), tz),
+                "owner": p.get("hubspot_owner_id") or None,
+                "stage": self._label(meta["csm_stage"], p.get("csm_stage")),
+                "tier": p.get("client_tier") or None,
+                "churn": self._label(meta["csm_churn"], p.get("churn_reason")),
+                "tpv": num(p.get("monthly_tpv")),
+                "cards": int(num(p.get("active_cards"))),
+            }
+
+
+class Scheduler:
+    """Change-only pull every sync_minutes (on a fixed grid from midnight + offset), full rebuild daily."""
+
+    def __init__(self, store):
+        self.store = store
+        self.stop = threading.Event()
+
+    def start(self):
+        threading.Thread(target=self._loop, daemon=True).start()
+
+    def _loop(self):
+        cfg = load_config()
+        tz = ZoneInfo(cfg["timezone"])
+        if not self.store.raw:
+            self.store.start(full=True)
+        next_change = self._next(datetime.now(tz), cfg)
+        while not self.stop.wait(30):
+            cfg = load_config()
+            now = datetime.now(tz)
+            self.store.expire_stale(cfg)
+            if self._full_due(now, cfg):
+                self.store.start(full=True)
+            elif now >= next_change:
+                self.store.start(full=False)
+                next_change = self._next(now, cfg)
+
+    @staticmethod
+    def _next(now, cfg):
+        step = timedelta(minutes=max(5, int(cfg["sync_minutes"])))
+        t = now.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(minutes=int(cfg["sync_offset_minutes"]))
+        while t <= now:
+            t += step
+        return t
+
+    def _full_due(self, now, cfg):
+        h, m = (int(x) for x in cfg["full_rebuild_at"].split(":"))
+        slot = now.replace(hour=h, minute=m, second=0, microsecond=0)
+        if now < slot:
+            slot -= timedelta(days=1)
+        last_full = (self.store.raw or {}).get("full_at", 0)
+        return last_full < slot.timestamp() * 1000 and not self.store.busy()
