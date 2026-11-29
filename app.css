@@ -191,3 +191,9 @@ input[type=email], input[type=password], input[type=text], select.plain { font: 
 .table.compact th { min-width: 0; font-size: 12px; }
 .table.compact th:first-child, .table.compact td:first-child { position: sticky; left: 0; background: var(--panel); }
 .table.compact tr.tot td:first-child { background: var(--paper); }
+
+/* ---------- hover definitions ---------- */
+.hint { cursor: help; text-decoration: underline dotted; text-decoration-color: var(--silver-2); text-underline-offset: 3px; }
+.hint:focus-visible { outline: 2px solid var(--slate); outline-offset: 2px; }
+.tip { position: fixed; z-index: 60; max-width: 340px; background: var(--ink); color: var(--paper); font-size: 13px; line-height: 1.45;
+  padding: 10px 12px; border-radius: 10px; box-shadow: 0 6px 18px rgba(0,0,0,.25); pointer-events: none; }

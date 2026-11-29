@@ -362,14 +362,16 @@ def compute_csm(raw, args, today, cfg):
         c = Counter(r["stage"] for r in rs)
         k = sum(1 for r in rs if r["active_client"] == "yes")
         a = sum(1 for r in rs if r["activated"] == "yes")
-        return {"label": label, **{key[st]: c[st] for st in stage_cols}, "total": len(rs), "kyb": k, "activated": a, "activation": _pct(a, k), "drill": drill}
+        return {"label": label, **{key[st]: c[st] for st in stage_cols}, "total": len(rs), "kyb": k, "activated": a, "activation": _pct(a, k),
+                "tpv": round(sum(r["tpv"] for r in rs)), "drill": drill}
 
     breakdown = sorted((brow(_owner_name(meta, o), rs, D(owner=o)) for o, rs in per.items()), key=lambda x: x["label"])
     if breakdown:
         breakdown.append({**brow("All CSMs", rows, D()), "_total": True})
-    breakdown_cols = ([["label", "CSM"], ["activation", "Activation rate", "pct"], ["kyb", "Active clients", "n", {"active_client": "yes"}],
-                       ["activated", "Transacting", "n", {"activated": "yes"}], ["total", "Accounts", "n", {}]]
-                      + [[key[st], st or "No stage", "n", {"stage": st if st else "__none__"}] for st in stage_cols])
+    breakdown_cols = ([["label", "CSM"], ["activation", "Activation rate", "pct"], ["activated", "Transacting", "n", {"activated": "yes"}],
+                       ["total", "Accounts", "n", {}]]
+                      + [[key[st], st or "No stage", "n", {"stage": st if st else "__none__"}] for st in stage_cols]
+                      + [["tpv", "Monthly TPV", "sar"]])
 
     churn = defaultdict(lambda: {"KA": 0, "SMB": 0, "none": 0, "total": 0, "tpv": 0.0})
     for r in rows:
@@ -392,9 +394,8 @@ def compute_csm(raw, args, today, cfg):
                     {"label": "Churn risk", "value": g["risk"], "note": "3+ or 14+ days", "tone": "warn", "drill": D(group="risk")},
                     {"label": "Churned or lost", "value": g["lost"], "note": "Churned 30+ days or Customer Lost", "tone": "bad", "drill": D(group="lost")},
                     {"label": "Monthly TPV", "value": round(sum(r["tpv"] for r in rows)), "fmt": "sar", "note": "SAR, sum of Monthly TPV", "tone": "ok"},
-                    {"label": "Active clients", "value": kyb_n, "note": "Client status is Active", "drill": D(active_client="yes")},
-                    {"label": "Transacting", "value": act_n, "note": "Active clients with a first or last transaction date", "tone": "ok", "drill": D(activated="yes")},
-                    {"label": "Activation rate", "value": _pct(act_n, kyb_n), "fmt": "pct", "note": "Transacting ÷ active clients"}]},
+                    {"label": "Transacting", "value": act_n, "note": "Client status Active, with a first or last transaction date", "tone": "ok", "drill": D(activated="yes")},
+                    {"label": "Activation rate", "value": _pct(act_n, kyb_n), "fmt": "pct", "note": "Transacting ÷ accounts with Client status Active"}]},
                 {"type": "tiles", "title": "Client tier", "tiles": [
                     {"label": "KA", "value": tiers["KA"], "note": "Client Tier KA", "drill": D(tier="KA")},
                     {"label": "SMB", "value": tiers["SMB"], "note": "Client Tier SMB", "drill": D(tier="SMB")},
@@ -406,8 +407,7 @@ def compute_csm(raw, args, today, cfg):
             ]},
             {"id": "team", "title": "By CSM", "blocks": [
                 {"type": "stack", "title": "Accounts per CSM", "legend": CSM_GROUPS, "part_key": "group",
-                 "rows": [{"label": t["label"], "parts": [t[k] for k, *_ in CSM_GROUPS], "total": t["total"], "drill": t["drill"]} for t in team]},
-                {"type": "table", "title": "Each CSM’s accounts", "columns": [["label", "CSM"], ["total", "Accounts", "n", {}], ["kyb", "Active clients", "n", {"active_client": "yes"}], ["activated", "Transacting", "n", {"activated": "yes"}], ["activation", "Activation rate", "pct"]] + [[k, l, "n", {"group": k}] for k, l, _ in CSM_GROUPS] + [["tpv", "Monthly TPV", "sar"]], "rows": team}]},
+                 "rows": [{"label": t["label"], "parts": [t[k] for k, *_ in CSM_GROUPS], "total": t["total"], "drill": t["drill"]} for t in team]}]},
             {"id": "breakdown", "title": "Breakdown", "blocks": [
                 {"type": "table", "title": "Every CSM by stage, with activation", "compact": True, "columns": breakdown_cols, "rows": breakdown}]},
             {"id": "churn", "title": "Churn reasons", "blocks": [
@@ -465,9 +465,84 @@ def drill(dash, raw, args, spec, page, cfg):
     return {"total": len(rows), "page": page, "pages": (len(rows) + PAGE - 1) // PAGE, "items": out}
 
 
+TIER_HELP = {
+    "KA": "Client Tier KA: monthly spend above 200K SAR or capital above 15M SAR.",
+    "SMB": "Client Tier SMB: every company that isn’t KA.",
+    "No tier": "Client Tier is empty, or there is no company.",
+}
+STAGE_HELP = {
+    "KYB Approved": "Accounts currently in the CSM stage KYB Approved.",
+    "First Card Ordered": "Accounts currently in the CSM stage First Card Ordered.",
+    "Wallet Funded": "Accounts currently in the CSM stage Wallet Funded.",
+    "Active/Healthy": "Accounts currently in the CSM stage Active/Healthy.",
+    "Churn Risk (3+ Days)": "Accounts currently in the CSM stage Churn Risk (3+ Days).",
+    "Churn Risk (14+ Days)": "Accounts currently in the CSM stage Churn Risk (14+ Days).",
+    "Churned (30+ Days)": "Accounts currently in the CSM stage Churned (30+ Days).",
+    "Customer Lost": "Accounts currently in the CSM stage Customer Lost.",
+    "No stage": "Accounts with no CSM stage set.",
+}
+HELP = {
+    "sdr": {
+        "Leads": "Contacts owned by the SDR team, created (and, if picked, assigned) in the dates above.",
+        "Untouched": "Leads whose Lead Status is New, or empty.",
+        "In progress": "No Answer, Follow Up, First or Second Call Done, Email sent, Unresponsive, Incomplete Contact Details, Exhausted.",
+        "Demo stage": "Ready For Demo, Demo Booked, One or More contact in demo, Stuck in Demo, Demo Won, Onboarding in Progress, Active Customer.",
+        "Disqualified": "Every other Lead Status, such as NQL, Not Interested, Wrong Number, Close Lost, Demo Lost.",
+        "Avg response time": "HubSpot’s Lead response time (time to first engagement), averaged over leads that have one.",
+        "Avg response": "HubSpot’s Lead response time (time to first engagement), averaged over leads that have one.",
+        "KA leads": "Leads whose first associated company is Client Tier KA.",
+        "SMB leads": "Leads whose first associated company is Client Tier SMB.",
+        "No tier": "Leads with no company, or a company with no Client Tier.",
+        "SDR": "The contact owner.",
+    },
+    "bdm": {
+        "Deals created": "Deals owned by the BD team, created (and, if picked, assigned) in the dates above.",
+        "Deals": "Deals owned by the BD team in the dates above.",
+        "Open": "Deals not in a won or lost stage yet.",
+        "Won": "Deals in a stage HubSpot marks as closed won.",
+        "Lost": "Deals in a stage HubSpot marks as closed but not won.",
+        "Win rate": "Won ÷ (won + lost). Open deals don’t count.",
+        "Won amount": "Sum of deal amounts in won stages, SAR.",
+        "Open amount": "Sum of deal amounts not won or lost yet, SAR.",
+        "KA deals": "Deals whose Client Tier is KA.",
+        "SMB deals": "Deals whose Client Tier is SMB.",
+        "No tier": "Deals with no Client Tier.",
+        "BDM": "The deal owner.",
+        "Pipeline": "The deal’s pipeline.",
+        "Deal stage": "The deal’s current stage.",
+        "Total": "All deals in that stage.",
+    },
+    "csm": {
+        "Accounts": "CSM records owned by the CSM team, created (and, if picked, assigned) in the dates above.",
+        "Onboarding": "Accounts in the stages KYB Approved, First Card Ordered or Wallet Funded.",
+        "Active/Healthy": "Accounts currently in the CSM stage Active/Healthy.",
+        "Churn risk": "Accounts in Churn Risk (3+ Days) or Churn Risk (14+ Days).",
+        "Churned or lost": "Accounts in Churned (30+ Days) or Customer Lost.",
+        "Monthly TPV": "Sum of the accounts’ Monthly TPV field, SAR.",
+        "Transacting": "Accounts with Client status Active that have a First or Last Transaction date.",
+        "Activation rate": "Transacting ÷ accounts whose KYB Status (Client status) is Active.",
+        "CSM": "The account owner.",
+        "Churn reason": "The account’s Churn Reason field.",
+    },
+}
+
+
+def _add_help(dash, out):
+    """Puts each tile’s and column’s definition next to it, for the hover tooltips."""
+    words = {**STAGE_HELP, **TIER_HELP, **HELP.get(dash, {})}
+    for sec in out["sections"]:
+        for b in sec["blocks"]:
+            if b["type"] == "tiles":
+                for t in b["tiles"]:
+                    t.setdefault("help", words.get(t["label"]))
+            elif b["type"] == "table":
+                b["help"] = {c[0]: words.get(c[1]) for c in b["columns"] if words.get(c[1])}
+
+
 def compute(dash, raw, args, cfg):
     today = datetime.now(ZoneInfo(cfg["timezone"])).date()
     out = COMPUTE[dash](raw, args, today, cfg)
+    _add_help(dash, out)
     out["summary"] = [{"kind": k, "text": v} for k, v in out["summary"]]
     out["title"] = DASHBOARDS[dash]["title"]
     out["amounts"] = cfg["include_amounts"]

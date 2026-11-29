@@ -111,7 +111,9 @@
     const g = el('div', 'tiles');
     for (const t of list) {
       const c = el('div', 'tile' + (t.tone ? ' ' + t.tone : ''));
-      c.append(el('span', null, t.label), num('b', null, t.value, t.fmt, t.drill, t.label));
+      const lab = el('span', t.help ? 'hint' : null, t.label);
+      if (t.help) { lab.dataset.tip = t.help; lab.tabIndex = 0; }
+      c.append(lab, num('b', null, t.value, t.fmt, t.drill, t.label));
       if (t.note) c.append(el('small', null, t.note));
       g.append(c);
     }
@@ -236,7 +238,12 @@
     card.append(el('h3', null, b.title));
     const wrap = el('div', 'tablewrap'); const t = el('table', b.compact ? 'table compact' : 'table');
     const hr = el('tr');
-    for (const [, label, kind] of b.columns) hr.append(el('th', kind ? 'n' : null, label));
+    for (const [key, label, kind] of b.columns) {
+      const th = el('th', kind ? 'n' : null);
+      const tip = (b.help || {})[key];
+      if (tip) { const sp = el('span', 'hint', label); sp.dataset.tip = tip; sp.tabIndex = 0; th.append(sp); } else th.textContent = label;
+      hr.append(th);
+    }
     const thead = el('thead'); thead.append(hr);
     const tbody = el('tbody');
     for (const r of b.rows) {
@@ -331,6 +338,22 @@
     const h = Math.round(m / 60);
     return h < 48 ? `${h} h ago` : new Date(ms).toLocaleString();
   }
+
+  // ---------- hover definitions
+  const tipBox = el('div', 'tip'); tipBox.hidden = true; tipBox.setAttribute('role', 'tooltip'); document.body.append(tipBox);
+  const showTip = (t) => {
+    tipBox.textContent = t.dataset.tip; tipBox.hidden = false;
+    const r = t.getBoundingClientRect(); const w = tipBox.offsetWidth; const h = tipBox.offsetHeight;
+    let left = Math.min(Math.max(8, r.left + r.width / 2 - w / 2), window.innerWidth - w - 8);
+    let top = r.top - h - 8; if (top < 8) top = r.bottom + 8;
+    tipBox.style.left = left + 'px'; tipBox.style.top = top + 'px';
+  };
+  const hideTip = () => { tipBox.hidden = true; };
+  document.addEventListener('mouseover', (e) => { const t = e.target.closest && e.target.closest('[data-tip]'); if (t) showTip(t); });
+  document.addEventListener('mouseout', (e) => { const t = e.target.closest && e.target.closest('[data-tip]'); if (t) hideTip(); });
+  document.addEventListener('focusin', (e) => { if (e.target.dataset && e.target.dataset.tip) showTip(e.target); });
+  document.addEventListener('focusout', hideTip);
+  window.addEventListener('scroll', hideTip, true);
 
   load();
 })();
