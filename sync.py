@@ -33,6 +33,12 @@ CSM_PROPS = ["hs_createdate", "hubspot_owner_assigneddate", "hubspot_owner_id", 
              "client_status", "first_transaction_date", "last_transaction_date", "capital_sar"]
 
 
+def data_scope(cfg):
+    """What the stored data was pulled for. When an update changes this, the next pull is a full one."""
+    return [cfg["history_start"], cfg["teams"], cfg["csm_object"], sorted(cfg["dashboards"]), "csm-activation-v3", cfg.get("marketing"),
+            "mkt-unknown-v2", "mkt-sms-v1"]
+
+
 def now_ms():
     return int(time.time() * 1000)
 
@@ -126,8 +132,8 @@ class Store:
         tz = ZoneInfo(cfg["timezone"])
         try:
             hs = HubSpot(hubspot_token())
-            scope = [cfg["history_start"], cfg["teams"], cfg["csm_object"], sorted(cfg["dashboards"]), "csm-activation-v3", cfg.get("marketing"), "mkt-unknown-v2", "mkt-sms-v1"]
-            full = full or not self.raw or self.raw.get("scope") != scope
+            scope = data_scope(cfg)
+            full = full or not self.raw or self.raw.get("scope") != json.loads(json.dumps(scope))
             started = now_ms()
             self.set(status="syncing", error=None, message="Reading owners, pipelines and picklists")
             meta = self._meta(hs, cfg)
@@ -409,7 +415,8 @@ class Scheduler:
     def _loop(self):
         cfg = load_config()
         tz = ZoneInfo(cfg["timezone"])
-        if not self.store.raw:
+        if not self.store.raw or self.store.raw.get("scope") != json.loads(json.dumps(data_scope(cfg))):
+            log.info("Stored data is missing or was pulled for an older version; starting a full pull now.")
             self.store.start(full=True)
         next_change = self._next(datetime.now(tz), cfg)
         while not self.stop.wait(30):

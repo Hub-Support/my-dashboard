@@ -45,7 +45,9 @@
   function render(d) {
     // filters
     const box = $('filters');
-    box.replaceChildren(...d.filters.map((f) => {
+    const ids0 = d.sections.map((s) => s.id);
+    const current = ids0.includes(section) ? section : ids0[0];
+    box.replaceChildren(...d.filters.filter((f) => !f.tabs || f.tabs.includes(current)).map((f) => {
       const lab = el('label');
       lab.append(el('span', 'sr', f.label));
       const sel = el('select');
@@ -312,7 +314,7 @@
     panel.body.append(t);
     let page = 0;
     const loadPage = async () => {
-      const q = new URLSearchParams(params); q.set('d', JSON.stringify(spec)); q.set('page', page);
+      const q = new URLSearchParams(params); q.set('d', JSON.stringify(spec)); q.set('page', page); q.set('_tab', section);
       const res = await fetch(`/api/drill/${encodeURIComponent(dash)}?${q}`, { credentials: 'same-origin' });
       const data = await res.json().catch(() => ({ error: 'The list didn’t load.' }));
       if (!res.ok) { panel.sub.textContent = data.error || 'The list didn’t load.'; return; }

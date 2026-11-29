@@ -123,11 +123,13 @@ def filter_sdr(raw, args, today, cfg):
     click = args.get("smsclick", "") if args.get("smsclick", "") in {o[0] for o in click_opts} else ""
     filters += [{"key": "owner", "label": "Contact owner", "options": owner_opts, "value": owner},
                 {"key": "source", "label": "Lead source", "options": src_opts, "value": src},
-                {"key": "sms", "label": "SMS campaign", "options": sms_opts, "value": sms},
-                {"key": "smsclick", "label": "Last SMS click date", "options": click_opts, "value": click}]
+                {"key": "sms", "label": "SMS campaign", "options": sms_opts, "value": sms, "tabs": ["sms"]},
+                {"key": "smsclick", "label": "Last SMS click date", "options": click_opts, "value": click, "tabs": ["sms"]}]
     krng = date_range(click, today, cfg["week_starts_on"]) if click in dict(PRESETS) else None
 
     def sms_ok(r):
+        if not apply_sms:
+            return True
         if sms == "__any__" and not r["sms_base"]:
             return False
         if sms and sms != "__any__" and not _match(r["sms_base"], sms):
@@ -512,7 +514,11 @@ def compute_csm(raw, args, today, cfg):
 
 
 # ---------------------------------------------------------------- Marketing
-def filter_mkt(raw, args, today, cfg):
+def filter_mkt(raw, args, today, cfg, apply_sms=None):
+    """apply_sms: whether the SMS filters (which belong to the Outbound report) narrow the rows. By default only for lists
+    opened from the Outbound report."""
+    if apply_sms is None:
+        apply_sms = args.get("_tab") == "sms"
     meta = raw["meta"]
     cpre, apre, filters = _date_filters(args, "", "this_month")
     crng = date_range(cpre, today, cfg["week_starts_on"]) if cpre != "any" else None
@@ -533,11 +539,13 @@ def filter_mkt(raw, args, today, cfg):
     click = args.get("smsclick", "") if args.get("smsclick", "") in {o[0] for o in click_opts} else ""
     filters += [{"key": "owner", "label": "Contact owner", "options": owner_opts, "value": owner},
                 {"key": "source", "label": "Lead source", "options": src_opts, "value": src},
-                {"key": "sms", "label": "SMS campaign", "options": sms_opts, "value": sms},
-                {"key": "smsclick", "label": "Last SMS click date", "options": click_opts, "value": click}]
+                {"key": "sms", "label": "SMS campaign", "options": sms_opts, "value": sms, "tabs": ["sms"]},
+                {"key": "smsclick", "label": "Last SMS click date", "options": click_opts, "value": click, "tabs": ["sms"]}]
     krng = date_range(click, today, cfg["week_starts_on"]) if click in dict(PRESETS) else None
 
     def sms_ok(r):
+        if not apply_sms:
+            return True
         if sms == "__any__" and not r["sms_base"]:
             return False
         if sms and sms != "__any__" and not _match(r["sms_base"], sms):
@@ -643,8 +651,6 @@ def _mkt_tab(kind, title, raw, rows, crng, cfg, with_spend, args=None):
                                                                         "No owner", D(kind=kind, owner=None), owners.get(None, 0))},
         {"type": "table", "title": "Funnel by lead source", "compact": with_spend, "columns": cols, "rows": trows},
     ]
-    if kind == "outbound":
-        blocks += _sms_blocks(raw, rows)
     return {"id": kind, "title": title, "blocks": blocks}
 
 
@@ -788,7 +794,8 @@ def _mkt_unknown_tab(raw, rows):
 
 
 def compute_mkt(raw, args, today, cfg):
-    rows, filters, cpre, apre = filter_mkt(raw, args, today, cfg)
+    rows, filters, cpre, apre = filter_mkt(raw, args, today, cfg, apply_sms=False)
+    sms_rows, *_ = filter_mkt(raw, args, today, cfg, apply_sms=True)
     crng = date_range(cpre, today, cfg["week_starts_on"]) if cpre != "any" else None
     inbound = sum(1 for r in rows if r["kind"] == "inbound")
     outbound = sum(1 for r in rows if r["kind"] == "outbound")
@@ -799,7 +806,8 @@ def compute_mkt(raw, args, today, cfg):
                     ("t", " unknown-source contacts were created "), ("b", _label(cpre, "created")), ("t", ".")],
         "sections": [_mkt_overview(raw, rows, args, crng, cfg),
                      _mkt_tab("inbound", "Inbound marketing", raw, rows, crng, cfg, True, args),
-                     _mkt_tab("outbound", "Outbound marketing", raw, rows, crng, cfg, False, args)],
+                     _mkt_tab("outbound", "Outbound marketing", raw, rows, crng, cfg, False, args),
+                     {"id": "sms", "title": "SMS campaigns", "blocks": _sms_blocks(raw, sms_rows)}],
         "notes": ["Leads are all contacts from these lead sources, whoever owns them, created (and, if picked, assigned) in the dates above.",
                   "Inbound sources: " + ", ".join(sorted(s for s, k in mk.items() if k == "inbound")) + ". Outbound sources: " + ", ".join(sorted(s for s, k in mk.items() if k == "outbound")) + ".",
                   "Deals and won deals are BD deals with that lead source, created in the dates above.",
