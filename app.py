@@ -27,9 +27,21 @@ from sync import Scheduler, Store
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 
 # Page and style files are found in templates/ and static/, or loose next to app.py (for uploads where the folders got lost).
-TEMPLATE_DIRS = [str(BASE / "templates"), str(BASE / "templates "), str(BASE)]
+TEMPLATE_DIRS = [str(BASE), str(BASE / "templates"), str(BASE / "templates ")]  # top-level copies win
 STATIC_FILES = {"app.css", "app.js", "admin.js"}
 STATIC_DIRS = [BASE / "static", BASE / "static ", BASE]
+
+
+def asset_version():
+    """A short fingerprint of app.css, app.js and admin.js, so browsers fetch new copies after every update."""
+    import hashlib
+    h = hashlib.sha1()
+    for name in sorted(STATIC_FILES):
+        for d in STATIC_DIRS:
+            if (d / name).is_file():
+                h.update((d / name).read_bytes())
+                break
+    return h.hexdigest()[:10]
 
 # Record names are read live from HubSpot when someone opens a list, kept in memory for an hour, never written to disk.
 _names = {}
@@ -89,6 +101,7 @@ def create_app(start_sync=True):
                       PERMANENT_SESSION_LIFETIME=timedelta(hours=int(cfg["session_hours"])))
     store = Store()
     app.extensions["store"] = store
+    asset_v = asset_version()
     if start_sync:
         Scheduler(store).start()
 
@@ -145,7 +158,7 @@ def create_app(start_sync=True):
         allowed = [k for k in g.cfg["dashboards"] if auth.can_open(g.user, k)]
         return {"user": g.user, "email": g.email, "csrf": session["csrf"], "dashboards": DASHBOARDS, "allowed": allowed,
                 "auth_mode": g.cfg["auth_mode"], "user_list": g.cfg["auth_mode"] != "cloudflare" or g.cfg.get("use_user_list"),
-                "deployed": g.cfg["dashboards"]}
+                "deployed": g.cfg["dashboards"], "v": asset_v}
 
     def login_required(fn):
         @wraps(fn)
@@ -201,7 +214,7 @@ def create_app(start_sync=True):
             abort(404)
         for d in STATIC_DIRS:
             if (d / filename).is_file():
-                resp = send_from_directory(d, filename, max_age=3600)
+                resp = send_from_directory(d, filename, max_age=31536000 if request.args.get("v") else 0)
                 return resp
         abort(404)
 

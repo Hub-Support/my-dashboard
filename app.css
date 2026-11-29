@@ -179,3 +179,6 @@ input[type=email], input[type=password], input[type=text], select.plain { font: 
 .defs dt { font-weight: 600; }
 .defs dd { margin: 0; color: var(--muted); }
 @media (max-width: 640px) { .defs dl { grid-template-columns: 1fr; } .defs dd { margin-bottom: 8px; } }
+
+.grid.pies { grid-template-columns: repeat(auto-fit, minmax(min(480px, 100%), 1fr)); }
+.pie-legend { width: 100%; }

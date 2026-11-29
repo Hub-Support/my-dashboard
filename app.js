@@ -92,7 +92,8 @@
         if (b.type === 'tiles') { grid = null; sec.append(el('h2', 'blocktitle', b.title), tiles(b.tiles)); continue; }
         const card = b.type === 'table' ? table(b) : b.type === 'stack' ? stack(b) : b.type === 'pie' ? pie(b) : bars(b);
         if (b.type === 'table') { grid = null; sec.append(card); continue; }
-        if (!grid) { grid = el('div', 'grid'); sec.append(grid); }
+        const kind = b.type === 'pie' ? 'grid pies' : 'grid';
+        if (!grid || grid.className !== kind) { grid = el('div', kind); sec.append(grid); }
         grid.append(card);
       }
       return sec;
