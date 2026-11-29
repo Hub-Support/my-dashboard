@@ -6,6 +6,7 @@
   python manage.py disable-user someone@darbpay.com    (keeps the record, blocks access)
   python manage.py remove-user someone@darbpay.com
   python manage.py pull --full        (one pull now, without starting the web app)
+  python manage.py diagnose           (tests the HubSpot searches step by step and prints what fails)
 """
 import argparse
 import getpass
@@ -29,6 +30,7 @@ def main():
     d.add_argument("email")
     r = sub.add_parser("remove-user", help="Delete someone")
     r.add_argument("email")
+    sub.add_parser("diagnose", help="Test the HubSpot searches step by step")
     p = sub.add_parser("pull", help="Run one pull from HubSpot now")
     p.add_argument("--full", action="store_true")
     args = ap.parse_args()
@@ -63,12 +65,55 @@ def main():
             auth.save(email, u.get("name"), u.get("role", "viewer"), u.get("dashboards", []), active=False)
             auth.audit("cli", "disable_user", email)
             print(f"Disabled {email}.")
+    elif args.cmd == "diagnose":
+        diagnose()
     elif args.cmd == "pull":
         from sync import Store
         s = Store()
         s.start(full=args.full)
         s.thread.join()
         print(s.status())
+
+
+def diagnose():
+    """Runs small versions of the SDR search and prints HubSpot's full answer for each. Prints no key."""
+    import json
+    import requests
+    from settings import hubspot_token, load_config
+    from sync import SDR_PROPS, day_ms
+    from zoneinfo import ZoneInfo
+    import hubspot_client
+
+    cfg = load_config()
+    print("Deployment dashboards:", cfg["dashboards"], "| SDR team:", cfg["teams"]["sdr"], "| history from:", cfg["history_start"])
+    print("Search code version:", "record-ID walk" if "record-ID order" in open(hubspot_client.__file__).read() else "OLD time-window version: upload the new hubspot_client.py")
+    since = day_ms(cfg["history_start"], ZoneInfo(cfg["timezone"]))
+    s = requests.Session()
+    s.headers.update({"Authorization": f"Bearer {hubspot_token()}", "Content-Type": "application/json"})
+    team = {"propertyName": "hubspot_team_id", "operator": "EQ", "value": cfg["teams"]["sdr"]}
+    date = {"propertyName": "createdate", "operator": "GTE", "value": str(since)}
+    tests = [
+        ("1 team only", {"filterGroups": [{"filters": [team]}], "limit": 1}),
+        ("2 team + date", {"filterGroups": [{"filters": [team, date]}], "limit": 1}),
+        ("3 + sort by ID", {"filterGroups": [{"filters": [team, date]}], "sorts": [{"propertyName": "hs_object_id", "direction": "ASCENDING"}], "limit": 1}),
+        ("4 + the app's properties", {"filterGroups": [{"filters": [team, date]}], "sorts": [{"propertyName": "hs_object_id", "direction": "ASCENDING"}], "properties": SDR_PROPS, "limit": 1}),
+        ("5 + 200 per page", {"filterGroups": [{"filters": [team, date]}], "sorts": [{"propertyName": "hs_object_id", "direction": "ASCENDING"}], "properties": SDR_PROPS, "limit": 200}),
+        ("6 + after an ID", {"filterGroups": [{"filters": [team, date, {"propertyName": "hs_object_id", "operator": "GT", "value": "1"}]}], "sorts": [{"propertyName": "hs_object_id", "direction": "ASCENDING"}], "properties": SDR_PROPS, "limit": 200}),
+    ]
+    for name, body in tests:
+        r = s.post(hubspot_client.API + "/crm/v3/objects/contacts/search", json=body, timeout=60)
+        try:
+            j = r.json()
+        except ValueError:
+            j = {"raw": r.text[:300]}
+        if r.ok:
+            print(f"OK   {name}: total {j.get('total')}, got {len(j.get('results', []))}")
+        else:
+            j.pop("correlationId", None)
+            print(f"FAIL {name}: HTTP {r.status_code}")
+            print("     HubSpot says:", json.dumps(j)[:1200])
+            print("     Sent filters:", json.dumps(body.get("filterGroups")), "sorts:", json.dumps(body.get("sorts")), "limit:", body.get("limit"))
+            break
 
 
 if __name__ == "__main__":
