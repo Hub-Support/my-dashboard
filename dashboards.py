@@ -490,6 +490,10 @@ def compute_csm(raw, args, today, cfg):
 
 
 # ---------------------------------------------------------------- Marketing
+DLV_ORDER = ["Delivered", "Undelivered", "Submitted", "Unknown", "No status"]
+DLV_TONE = {"Delivered": "ok", "Undelivered": "bad", "Submitted": "slate", "Unknown": "silver", "No status": "muted"}
+
+
 def filter_sms(raw, args, today, cfg):
     """The SMS campaigns report: every contact with SMS activity, filtered only by the SMS filters."""
     base = []
@@ -500,7 +504,7 @@ def filter_sms(raw, args, today, cfg):
         if not (eng or r.get("sms_sent")):
             continue
         base.append({**r, "id": k, "group": sdr_group(r["status"]), "sms_eng": eng, "sms_eng_base": sorted({sms_base(e) for e in eng}),
-                     "sms_file": list(r.get("sms_file") or []), "sms_clicked": "yes" if r.get("sms_click") else "no",
+                     "sms_file": list(r.get("sms_file") or []), "sms_dlv": r.get("sms_dlv") or "No status", "sms_clicked": "yes" if r.get("sms_click") else "no",
                      "sms_opened": "yes" if r.get("sms_open") else "no"})
     date_opts = [_opt("", "All SMS sent dates")] + [_opt(k, f"Last SMS sent {v}") for k, v in PRESETS] + [_opt("never", "No SMS sent date")]
     when = args.get("smsdate", "") if args.get("smsdate", "") in {o[0] for o in date_opts} else ""
@@ -510,9 +514,13 @@ def filter_sms(raw, args, today, cfg):
     file_counts = Counter(f for r in base for f in r["sms_file"])
     file_opts = [_opt("", "All audience files")] + [_opt(f, f) for f in sorted(file_counts)] + [_opt("__none__", "No audience file recorded")]
     eng, fil = args.get("smseng", ""), args.get("smsfile", "")
+    dlv_counts = Counter(r["sms_dlv"] for r in base)
+    dlv_opts = [_opt("", "All delivery statuses")] + [_opt(x, x) for x in sorted(dlv_counts, key=lambda x: (DLV_ORDER.index(x) if x in DLV_ORDER else 9, x))]
+    dlv = args.get("smsdlv", "")
     filters = [{"key": "smsdate", "label": "Last SMS sent date", "options": date_opts, "value": when, "tabs": ["sms"]},
                {"key": "smseng", "label": "SMS campaign engagement", "options": eng_opts, "value": eng, "tabs": ["sms"]},
-               {"key": "smsfile", "label": "SMS audience file", "options": file_opts, "value": fil, "tabs": ["sms"]}]
+               {"key": "smsfile", "label": "SMS audience file", "options": file_opts, "value": fil, "tabs": ["sms"]},
+               {"key": "smsdlv", "label": "SMS delivery status", "options": dlv_opts, "value": dlv, "tabs": ["sms"]}]
 
     def ok(r):
         if when == "never" and r.get("sms_sent"):
@@ -524,6 +532,8 @@ def filter_sms(raw, args, today, cfg):
         if fil == "__none__" and r["sms_file"]:
             return False
         if fil and fil != "__none__" and fil not in r["sms_file"]:
+            return False
+        if dlv and r["sms_dlv"] != dlv:
             return False
         return True
 
@@ -672,44 +682,49 @@ def _mkt_tab(kind, title, raw, rows, crng, cfg, with_spend, args=None):
 
 
 def _sms_blocks(raw, rs):
-    """SMS campaigns by engagement: a contact counts under every campaign (and variant) it engaged with."""
+    """SMS campaigns by engagement, with every Last SMS Delivery Status. A contact counts under every campaign it engaged with."""
     if not rs:
         return [{"type": "message", "text": "No contacts match these SMS filters. Pick All in the SMS filters to see every campaign."}]
+    statuses = [x for x in DLV_ORDER if any(r["sms_dlv"] == x for r in rs)] + sorted({r["sms_dlv"] for r in rs} - set(DLV_ORDER))
+    key = {x: "d_" + "".join(ch for ch in x.lower() if ch.isalnum()) for x in statuses}
     by = defaultdict(list)
     for r in rs:
         for e in r["sms_eng"]:
             by[e].append(r)
 
+    def rate(items):
+        dl = sum(1 for r in items if r["sms_dlv"] == "Delivered")
+        und = sum(1 for r in items if r["sms_dlv"] == "Undelivered")
+        return _pct(dl, dl + und)
+
     def line(label, variant, items, drill):
-        n = len(items)
-        c = sum(1 for r in items if r.get("sms_click"))
-        o = sum(1 for r in items if r.get("sms_open"))
+        c = Counter(r["sms_dlv"] for r in items)
         dm = sum(1 for r in items if r["group"] == "demo")
-        return {"label": label, "variant": variant, "contacts": n, "opened": o, "open_rate": _pct(o, n), "clicked": c, "click_rate": _pct(c, n),
-                "demos": dm, "l2d": _pct(dm, n), "drill": drill}
+        return {"label": label, "variant": variant, "contacts": len(items), **{key[x]: c[x] for x in statuses}, "rate": rate(items),
+                "demos": dm, "l2d": _pct(dm, len(items)), "drill": drill}
 
     names = sorted(by, key=lambda x: (sms_base(x), x))
     trows = [line(sms_base(n), sms_variant(n), by[n], D(sms_eng=n)) for n in names]
     trows.append({**line("All SMS contacts", "", rs, D()), "_total": True})
-    camps = defaultdict(set)
+    camps = defaultdict(list)
     for r in rs:
         for b in r["sms_eng_base"]:
-            camps[b].add(r["id"])
-    idx = {r["id"]: r for r in rs}
-    bars = sorted(((b, sum(1 for i in ids if idx[i].get("sms_click")), len(ids)) for b, ids in camps.items()), key=lambda x: -x[2])
-    total, clicked, opened = len(rs), sum(1 for r in rs if r.get("sms_click")), sum(1 for r in rs if r.get("sms_open"))
-    tiles = [{"label": "SMS contacts", "value": total, "note": "Contacts with SMS activity", "tone": "hero", "drill": D()},
-             {"label": "Opened", "value": opened, "note": "Have a last SMS open date", "drill": D(sms_opened="yes")},
-             {"label": "Clicked", "value": clicked, "note": "Have a last SMS click date", "tone": "ok", "drill": D(sms_clicked="yes")},
-             {"label": "Click rate", "value": _pct(clicked, total), "fmt": "pct", "note": "Clicked ÷ SMS contacts"},
-             {"label": "Demo stage", "value": sum(1 for r in rs if r["group"] == "demo"), "note": "Now in a demo-stage Lead Status", "tone": "ok", "drill": D(group="demo")}]
+            camps[b].append(r)
+    total = Counter(r["sms_dlv"] for r in rs)
+    tiles = [{"label": "SMS contacts", "value": len(rs), "note": "Contacts with SMS activity", "tone": "hero", "drill": D()}]
+    tiles += [{"label": x, "value": total[x], "note": f"{_pct(total[x], len(rs)) or 0}% of SMS contacts", "tone": DLV_TONE.get(x) if DLV_TONE.get(x) in ("ok", "bad", "warn") else None,
+               "drill": D(sms_dlv=x)} for x in statuses]
+    tiles += [{"label": "Delivery rate", "value": rate(rs), "fmt": "pct", "note": "Delivered ÷ (delivered + undelivered)"},
+              {"label": "Demo stage", "value": sum(1 for r in rs if r["group"] == "demo"), "note": "Now in a demo-stage Lead Status", "tone": "ok", "drill": D(group="demo")}]
+    cols = ([["label", "Campaign"], ["variant", "Variant"], ["contacts", "Contacts", "n", {}]]
+            + [[key[x], x, "n", {"sms_dlv": x}] for x in statuses]
+            + [["rate", "Delivery rate", "pct"], ["demos", "Demo stage", "n", {"group": "demo"}], ["l2d", "Lead → demo", "pct"]])
     return [
         {"type": "tiles", "title": "SMS campaigns", "tiles": tiles},
-        {"type": "stack", "title": "SMS contacts by campaign", "legend": [("yes", "Clicked", "ok"), ("no", "Not clicked", "silver")], "part_key": "sms_clicked",
-         "rows": [{"label": b, "parts": [c, n - c], "total": n, "drill": D(sms_eng_base=b)} for b, c, n in bars]},
-        {"type": "table", "title": "SMS report by campaign", "columns": [["label", "Campaign"], ["variant", "Variant"], ["contacts", "Contacts", "n", {}],
-         ["opened", "Opened", "n", {"sms_opened": "yes"}], ["open_rate", "Open rate", "pct"], ["clicked", "Clicked", "n", {"sms_clicked": "yes"}],
-         ["click_rate", "Click rate", "pct"], ["demos", "Demo stage", "n", {"group": "demo"}], ["l2d", "Lead → demo", "pct"]], "rows": trows},
+        {"type": "stack", "title": "SMS contacts by campaign and delivery status", "legend": [(x, x, DLV_TONE.get(x, "slate")) for x in statuses], "part_key": "sms_dlv",
+         "rows": [{"label": b, "parts": [sum(1 for r in items if r["sms_dlv"] == x) for x in statuses], "total": len(items), "drill": D(sms_eng_base=b)}
+                  for b, items in sorted(camps.items(), key=lambda kv: -len(kv[1]))]},
+        {"type": "table", "title": "SMS report by campaign", "compact": len(statuses) > 4, "columns": cols, "rows": trows},
     ]
 
 
@@ -852,7 +867,7 @@ DRILL_FIELDS = {
     "sdr": {"owner", "group", "tier", "source", "status"},
     "bdm": {"owner", "outcome", "tier", "source", "stage_id", "contact_owner", "pipeline"},
     "csm": {"owner", "group", "tier", "stage", "churn", "activated", "active_client", "cap_tier"},
-    "mkt": {"owner", "group", "source", "status", "kind", "sms_eng", "sms_eng_base", "sms_clicked", "sms_opened"},
+    "mkt": {"owner", "group", "source", "status", "kind", "sms_eng", "sms_eng_base", "sms_clicked", "sms_opened", "sms_dlv"},
 }
 PAGE = 50
 
@@ -878,7 +893,8 @@ def drill(dash, raw, args, spec, page, cfg):
             item.update(status=r["status"] or "No status", source=r["source"] or "No source", tier=r["tier"] or "No tier")
         elif dash == "mkt":
             item.update(status=r["status"] or "No status", source=r["source"] or "No lead source", kind=r["kind"].title(),
-                        sms=r.get("sms") or "—", sms_click=r.get("sms_click") or "—", sms_sent=r.get("sms_sent") or "—")
+                        sms=r.get("sms") or "—", sms_click=r.get("sms_click") or "—", sms_sent=r.get("sms_sent") or "—",
+                        sms_dlv=r.get("sms_dlv") or "No status")
         elif dash == "bdm":
             item.update(stage=stages.get(r["stage_id"], {}).get("label", "No stage") if r["stage_id"] else "No stage",
                         pipeline=r["pipeline"] or "—", source=r["source"] or "No source", tier=r["tier"] or "No tier",
@@ -974,6 +990,12 @@ HELP = {
         "Type": "Inbound or outbound.",
         "SMS contacts": "Contacts with SMS activity (an SMS Campaign Engagement, Last SMS Campaign or Last SMS Sent Date) that match the SMS filters.",
         "Clicked": "Contacts with a Last Marketing SMS Click date. HubSpot keeps only the latest click, so it isn’t tied to one campaign.",
+        "Delivered": "Contacts whose Last SMS Delivery Status is Delivered (the provider confirmed delivery of their latest SMS).",
+        "Undelivered": "Contacts whose Last SMS Delivery Status is Undelivered.",
+        "Submitted": "Contacts whose latest SMS was submitted to the provider without a final status yet.",
+        "Unknown": "Contacts whose Last SMS Delivery Status is Unknown (the provider didn’t report back).",
+        "No status": "Contacts with SMS activity but no Last SMS Delivery Status.",
+        "Delivery rate": "Delivered ÷ (delivered + undelivered): confirmed outcomes only, leaving out unknown and submitted.",
         "Click rate": "Clicked ÷ contacts.",
         "Opened": "Contacts with a Last Marketing SMS open date (the latest open, not tied to one campaign).",
         "Open rate": "Opened ÷ contacts.",
