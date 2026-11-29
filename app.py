@@ -1,0 +1,262 @@
+"""Darb sales dashboards: SDR, BDM and CSM, read live from a local cache of HubSpot data.
+
+Run for development:   HUBSPOT_TOKEN=... FLASK_SECRET_KEY=... python app.py
+Run in production:     gunicorn -w 1 --threads 4 -b 127.0.0.1:5005 'app:create_app()'
+(one worker only: the sync scheduler lives in the app process)
+"""
+import logging
+import secrets
+from datetime import timedelta
+from functools import wraps
+from urllib.parse import urlparse
+
+from flask import Flask, abort, flash, g, jsonify, redirect, render_template, request, session, url_for
+
+import auth
+import cf_access
+from dashboards import DASHBOARDS, compute
+from settings import load_config, secret_key
+from sync import Scheduler, Store
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+
+CSP = ("default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; "
+       "frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'")
+
+
+def create_app(start_sync=True):
+    cfg = load_config()
+    app = Flask(__name__)
+    app.config.update(SECRET_KEY=secret_key(), SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE="Strict",
+                      SESSION_COOKIE_SECURE=cfg.get("secure_cookies", True),
+                      PERMANENT_SESSION_LIFETIME=timedelta(hours=int(cfg["session_hours"])))
+    store = Store()
+    app.extensions["store"] = store
+    if start_sync:
+        Scheduler(store).start()
+
+    # ------------------------------------------------------------------ request guards
+    @app.before_request
+    def load_user():
+        cfg_now = load_config()
+        g.cfg = cfg_now
+        g.user, g.email = None, None
+        if request.endpoint in ("healthz", "static"):
+            return None
+        if cfg_now["auth_mode"] == "cloudflare":
+            token = request.headers.get("Cf-Access-Jwt-Assertion") or request.cookies.get("CF_Authorization")
+            email = cf_access.verified_email(token, cfg_now["cf_team_domain"], cfg_now["cf_aud"])
+            if not email:
+                return render_template("denied.html", reason="cloudflare"), 403
+            if cfg_now.get("use_user_list"):
+                user = auth.get(email)
+            else:
+                admin = email in cfg_now.get("admins", [])
+                user = {"name": email.split("@")[0], "role": "admin" if admin else "viewer", "dashboards": list(cfg_now["dashboards"])}
+            if user:
+                g.user, g.email = user, email
+        elif cfg_now["auth_mode"] == "header":
+            email = auth.norm(request.headers.get(cfg_now["sso_header"], ""))
+            user = auth.get(email) if email else None
+            if user:
+                g.user, g.email = user, email
+        elif session.get("email"):
+            user = auth.get(session["email"])
+            if user:
+                g.user, g.email = user, session["email"]
+            else:
+                session.clear()
+        if request.method == "POST":
+            same_origin_or_403()
+            if request.endpoint != "login" and request.headers.get("X-CSRF-Token", request.form.get("csrf")) != session.get("csrf"):
+                abort(403)
+
+    @app.after_request
+    def headers(resp):
+        resp.headers["Content-Security-Policy"] = CSP
+        resp.headers["X-Content-Type-Options"] = "nosniff"
+        resp.headers["Referrer-Policy"] = "same-origin"
+        resp.headers["X-Frame-Options"] = "DENY"
+        if request.path.startswith("/api/"):
+            resp.headers["Cache-Control"] = "no-store"
+        return resp
+
+    @app.context_processor
+    def inject():
+        if "csrf" not in session:
+            session["csrf"] = secrets.token_urlsafe(32)
+        allowed = [k for k in g.cfg["dashboards"] if auth.can_open(g.user, k)]
+        return {"user": g.user, "email": g.email, "csrf": session["csrf"], "dashboards": DASHBOARDS, "allowed": allowed,
+                "auth_mode": g.cfg["auth_mode"], "user_list": g.cfg["auth_mode"] != "cloudflare" or g.cfg.get("use_user_list"),
+                "deployed": g.cfg["dashboards"]}
+
+    def login_required(fn):
+        @wraps(fn)
+        def wrapper(*a, **kw):
+            if not g.user:
+                if request.path.startswith("/api/"):
+                    return jsonify(error="Sign in again."), 401
+                if g.cfg["auth_mode"] in ("header", "cloudflare"):
+                    return render_template("denied.html"), 403
+                return redirect(url_for("login", next=request.path))
+            return fn(*a, **kw)
+        return wrapper
+
+    def admin_required(fn):
+        @wraps(fn)
+        @login_required
+        def wrapper(*a, **kw):
+            if g.user.get("role") != "admin":
+                abort(403)
+            return fn(*a, **kw)
+        return wrapper
+
+    # ------------------------------------------------------------------ sign in
+    @app.route("/login", methods=["GET", "POST"])
+    def login():
+        if g.cfg["auth_mode"] != "password":
+            return redirect(url_for("home"))
+        error = None
+        if request.method == "POST":
+            user, error = auth.check_password(request.form.get("email"), request.form.get("password"), request.remote_addr or "?")
+            if user:
+                email = auth.norm(request.form.get("email"))
+                session.clear()
+                session.permanent = True
+                session["email"] = email
+                session["csrf"] = secrets.token_urlsafe(32)
+                auth.audit(email, "sign_in")
+                nxt = request.args.get("next", "")
+                return redirect(nxt if nxt.startswith("/") and not nxt.startswith("//") else url_for("home"))
+        return render_template("login.html", error=error), (401 if error else 200)
+
+    @app.post("/logout")
+    def logout():
+        if g.email:
+            auth.audit(g.email, "sign_out")
+        session.clear()
+        return redirect(url_for("login"))
+
+    # ------------------------------------------------------------------ pages
+    @app.get("/healthz")
+    def healthz():
+        return "ok", 200, {"Content-Type": "text/plain"}
+
+    @app.get("/")
+    @login_required
+    def home():
+        allowed = [k for k in g.cfg["dashboards"] if auth.can_open(g.user, k)]
+        if len(allowed) == 1 and g.user.get("role") != "admin":
+            return redirect(url_for("dashboard", dash=allowed[0]))
+        return render_template("home.html")
+
+    @app.get("/d/<dash>")
+    @login_required
+    def dashboard(dash):
+        if dash not in g.cfg["dashboards"]:
+            abort(404)
+        if not auth.can_open(g.user, dash):
+            abort(403)
+        auth.audit(g.email, "open_dashboard", dash)
+        return render_template("dashboard.html", dash=dash, meta=DASHBOARDS[dash])
+
+    # ------------------------------------------------------------------ API
+    @app.get("/api/data/<dash>")
+    @login_required
+    def data(dash):
+        if dash not in g.cfg["dashboards"]:
+            abort(404)
+        if not auth.can_open(g.user, dash):
+            return jsonify(error="You don’t have access to this dashboard."), 403
+        raw = store.raw
+        if not raw:
+            return jsonify(error="No data yet. The first pull from HubSpot is running.", status=store.status()), 503
+        args = {k: v for k, v in request.args.items() if len(v) <= 200}
+        out = compute(dash, raw, args, g.cfg)
+        out["status"] = store.status()
+        return jsonify(out)
+
+    @app.get("/api/status")
+    @login_required
+    def status():
+        return jsonify(store.status())
+
+    @app.post("/api/refresh")
+    @admin_required
+    def refresh():
+        started = store.start(full=False)
+        auth.audit(g.email, "refresh", "started" if started else "already running")
+        return jsonify(started=started, status=store.status())
+
+    @app.post("/api/clear-cache")
+    @admin_required
+    def clear_cache():
+        if store.busy():
+            return jsonify(error="A pull is running. Wait for it to finish before clearing the cache."), 409
+        store.wipe()
+        store.start(full=True)
+        auth.audit(g.email, "clear_cache")
+        return jsonify(started=True, status=store.status())
+
+    # ------------------------------------------------------------------ admin
+    @app.get("/admin")
+    @admin_required
+    def admin():
+        return render_template("admin.html", users=sorted(auth.all_users().items()), log=auth.recent_audit(), status=store.status())
+
+    @app.post("/admin/users")
+    @admin_required
+    def admin_save_user():
+        if not (g.cfg["auth_mode"] != "cloudflare" or g.cfg.get("use_user_list")):
+            abort(404)
+        email = auth.norm(request.form.get("email"))
+        role = request.form.get("role", "viewer")
+        active = request.form.get("active") == "on"
+        if auth.get(email) and auth.get(email).get("role") == "admin" and (role != "admin" or not active) and auth.admins_left(email) == 0:
+            flash("Keep at least one active admin.", "error")
+            return redirect(url_for("admin"))
+        try:
+            auth.save(email, request.form.get("name"), role, [d for d in request.form.getlist("dashboards") if d in DASHBOARDS],
+                      password=request.form.get("password") or None, active=active)
+        except ValueError as e:
+            flash(str(e), "error")
+            return redirect(url_for("admin"))
+        auth.audit(g.email, "save_user", f"{email} role={role} dashboards={','.join(request.form.getlist('dashboards'))} active={active}")
+        flash(f"Saved {email}.", "ok")
+        return redirect(url_for("admin"))
+
+    @app.post("/admin/users/delete")
+    @admin_required
+    def admin_delete_user():
+        if not (g.cfg["auth_mode"] != "cloudflare" or g.cfg.get("use_user_list")):
+            abort(404)
+        email = auth.norm(request.form.get("email"))
+        if email == g.email:
+            flash("You can’t remove your own account.", "error")
+        elif auth.get(email) and auth.get(email).get("role") == "admin" and auth.admins_left(email) == 0:
+            flash("Keep at least one active admin.", "error")
+        else:
+            auth.delete(email)
+            auth.audit(g.email, "delete_user", email)
+            flash(f"Removed {email}.", "ok")
+        return redirect(url_for("admin"))
+
+    @app.errorhandler(403)
+    def forbidden(_):
+        if request.path.startswith("/api/"):
+            return jsonify(error="Not allowed."), 403
+        return render_template("denied.html"), 403
+
+    return app
+
+
+def same_origin_or_403():
+    """Refuse POSTs whose Origin (or Referer) is another site."""
+    src = request.headers.get("Origin") or request.headers.get("Referer")
+    if not src or urlparse(src).netloc != request.host:
+        abort(403)
+
+
+if __name__ == "__main__":
+    c = load_config()
+    create_app().run(host=c["bind"], port=int(c["port"]), debug=False)

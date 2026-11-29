@@ -1,0 +1,37 @@
+{
+  "_comment": "Copy to config.json and change what you need. Keys starting with _ are ignored. Restart the app after a change.",
+  "bind": "127.0.0.1",
+  "port": 5005,
+  "timezone": "Asia/Riyadh",
+  "week_starts_on": "sunday",
+
+  "sync_minutes": 60,
+  "sync_offset_minutes": 10,
+  "full_rebuild_at": "02:00",
+  "max_cache_age_hours": 36,
+  "history_start": "2026-01-01",
+
+  "_teams": "HubSpot team IDs. Only records whose owner's main team is this team are pulled.",
+  "teams": { "sdr": "70042510", "bdm": "70045867", "csm": "85444158" },
+  "csm_object": "p49180381_csms",
+
+  "include_amounts": true,
+  "_stages": "Optional: deal stage IDs to count as won or lost when the pipeline settings don't mark them closed.",
+  "won_stage_ids": [],
+  "lost_stage_ids": [],
+
+  "_dashboards": "Which dashboards this deployment serves and pulls data for: any of sdr, bdm, csm. On Railway set DARB_DASHBOARD instead (one dashboard per service).",
+  "dashboards": ["sdr", "bdm", "csm"],
+
+  "_auth": "password: users sign in with email and password. header: trust the email a login proxy (Cloudflare Access, SSO) puts in sso_header. Use header only when the app listens on 127.0.0.1 behind that proxy.",
+  "_cloudflare": "cloudflare: every request must carry a valid Cloudflare Access token for this application (checked against cf_team_domain and cf_aud). Required whenever the app has a public address, as on Railway or Render. Access is then decided by the Cloudflare policy; set use_user_list true to also require each email in data/users.json.",
+  "auth_mode": "password",
+  "cf_team_domain": "",
+  "cf_aud": "",
+  "admins": [],
+  "use_user_list": false,
+  "sso_header": "Cf-Access-Authenticated-User-Email",
+  "session_hours": 12,
+  "_cookies": "Keep true in production (HTTPS). Set false only to try the app over plain http on your own machine.",
+  "secure_cookies": true
+}
