@@ -47,7 +47,7 @@
     const box = $('filters');
     const ids0 = d.sections.map((s) => s.id);
     const current = ids0.includes(section) ? section : ids0[0];
-    box.replaceChildren(...d.filters.filter((f) => !f.tabs || f.tabs.includes(current)).map((f) => {
+    box.replaceChildren(...d.filters.filter((f) => (!f.tabs || f.tabs.includes(current)) && !(f.hide_tabs || []).includes(current)).map((f) => {
       const lab = el('label');
       lab.append(el('span', 'sr', f.label));
       const sel = el('select');
@@ -65,7 +65,8 @@
     }));
 
     // summary
-    $('summary').replaceChildren(...d.summary.map((s) => (s.kind === 't' ? document.createTextNode(s.text) : el('b', null, s.kind === 'n' ? fmt(s.text) : s.text))));
+    const sumParts = (d.summary_by_tab && d.summary_by_tab[current]) || d.summary;
+    $('summary').replaceChildren(...sumParts.map((s) => (s.kind === 't' ? document.createTextNode(s.text) : el('b', null, s.kind === 'n' ? fmt(s.text) : s.text))));
 
     // sync line
     const st = d.status || {};
@@ -266,7 +267,7 @@
 
   // ---------- list panel
   const COLS = {
-    mkt: [['created', 'Created'], ['owner', 'Owner'], ['kind', 'Type'], ['source', 'Lead source'], ['status', 'Lead status'], ['sms', 'Last SMS campaign'], ['sms_click', 'Last SMS click']],
+    mkt: [['created', 'Created'], ['owner', 'Owner'], ['kind', 'Type'], ['source', 'Lead source'], ['status', 'Lead status'], ['sms', 'Last SMS campaign'], ['sms_sent', 'Last SMS sent'], ['sms_click', 'Last SMS click']],
     sdr: [['created', 'Created'], ['owner', 'SDR'], ['status', 'Lead status'], ['source', 'Lead source'], ['tier', 'Tier']],
     bdm: [['created', 'Created'], ['owner', 'BDM'], ['stage', 'Stage'], ['pipeline', 'Pipeline'], ['source', 'Lead source'], ['tier', 'Tier'], ['amount', 'Amount', 'sar']],
     csm: [['owner', 'CSM'], ['stage', 'Stage'], ['tier', 'Tier'], ['client_status', 'Client status'], ['first_tx', 'First transaction'], ['last_tx', 'Last transaction'], ['capital', 'CR capital', 'sar'], ['tpv', 'Monthly TPV', 'sar']],

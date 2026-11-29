@@ -28,7 +28,8 @@ CACHE_VERSION = 1
 SDR_PROPS = ["createdate", "hubspot_owner_assigneddate", "hubspot_owner_id", "hs_lead_status", "lead_source", "hs_time_to_first_engagement"]
 BDM_PROPS = ["createdate", "hubspot_owner_assigneddate", "hubspot_owner_id", "lead_source", "contcat_owner", "dealstage", "pipeline", "client_tier", "closedate", "amount"]
 MKT_PROPS = ["createdate", "hubspot_owner_assigneddate", "hubspot_owner_id", "hs_lead_status", "lead_source",
-             "last_sms_campaign", "last_marketing_sms_click_date__time", "last_marketing_sms_open_date__time"]
+             "last_sms_campaign", "last_marketing_sms_click_date__time", "last_marketing_sms_open_date__time",
+             "last_sms_sent_date", "sms_campaign_engagement", "sms_original_audience_file"]
 CSM_PROPS = ["hs_createdate", "hubspot_owner_assigneddate", "hubspot_owner_id", "csm_stage", "client_tier", "churn_reason", "monthly_tpv", "active_cards",
              "client_status", "first_transaction_date", "last_transaction_date", "capital_sar"]
 
@@ -36,7 +37,7 @@ CSM_PROPS = ["hs_createdate", "hubspot_owner_assigneddate", "hubspot_owner_id", 
 def data_scope(cfg):
     """What the stored data was pulled for. When an update changes this, the next pull is a full one."""
     return [cfg["history_start"], cfg["teams"], cfg["csm_object"], sorted(cfg["dashboards"]), "csm-activation-v3", cfg.get("marketing"),
-            "mkt-unknown-v2", "mkt-sms-v1"]
+            "mkt-unknown-v2", "mkt-sms-v2"]
 
 
 def now_ms():
@@ -290,11 +291,20 @@ class Store:
             "mkt_values": mkt_values,
             "mkt_kind": mkt_kind,
             "sms_campaign": hs.property_options("contacts", "last_sms_campaign") if "mkt" in cfg["dashboards"] else {},
+            "sms_engagement": hs.property_options("contacts", "sms_campaign_engagement") if "mkt" in cfg["dashboards"] else {},
+            "sms_file": hs.property_options("contacts", "sms_original_audience_file") if "mkt" in cfg["dashboards"] else {},
             "source_alias": {a.lower(): label for value, label in c_source.items() for a in (value, label, f"{label} ({value})")},
             "deal_source": hs.property_options("deals", "lead_source") if "bdm" in cfg["dashboards"] or "mkt" in cfg["dashboards"] else {},
             "csm_stage": hs.property_options(cfg["csm_object"], "csm_stage") if "csm" in cfg["dashboards"] else {},
             "csm_churn": hs.property_options(cfg["csm_object"], "churn_reason") if "csm" in cfg["dashboards"] else {},
         }
+
+    @staticmethod
+    def _multi(options, value):
+        """A multi-select value (“a;b;c”) -> list of labels."""
+        if not value:
+            return []
+        return [options.get(v.strip(), v.strip()) for v in str(value).split(";") if v.strip()]
 
     @staticmethod
     def _label(options, value):
@@ -355,6 +365,9 @@ class Store:
                 "sms": self._label(meta.get("sms_campaign", {}), p.get("last_sms_campaign")),
                 "sms_click": local_day(p.get("last_marketing_sms_click_date__time"), tz),
                 "sms_open": local_day(p.get("last_marketing_sms_open_date__time"), tz),
+                "sms_sent": local_day(p.get("last_sms_sent_date"), tz),
+                "sms_eng": self._multi(meta.get("sms_engagement", {}), p.get("sms_campaign_engagement")),
+                "sms_file": self._multi(meta.get("sms_file", {}), p.get("sms_original_audience_file")),
             }
 
     def _bdm(self, got, data, meta, tz, cfg):
