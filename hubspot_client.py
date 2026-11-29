@@ -141,6 +141,15 @@ class HubSpot:
                 return out
             last = str(got[-1]["id"])
 
+    def search_page(self, obj, filters, props, sort_prop, limit, offset):
+        """One page of matching records, newest first, plus the total. offset must stay under 10,000."""
+        body = {"filterGroups": [{"filters": filters}], "properties": props, "limit": limit,
+                "sorts": [{"propertyName": sort_prop, "direction": "DESCENDING"}]}
+        if offset:
+            body["after"] = str(offset)
+        j = self.call("POST", f"/crm/v3/objects/{obj}/search", body=body)
+        return j.get("results", []), int(j.get("total", 0))
+
     def count(self, obj, filters):
         """How many records match the filters (one search call, nothing downloaded)."""
         j = self.call("POST", f"/crm/v3/objects/{obj}/search",

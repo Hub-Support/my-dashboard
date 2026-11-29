@@ -125,7 +125,7 @@ class Store:
         tz = ZoneInfo(cfg["timezone"])
         try:
             hs = HubSpot(hubspot_token())
-            scope = [cfg["history_start"], cfg["teams"], cfg["csm_object"], sorted(cfg["dashboards"]), "csm-activation-v3", cfg.get("marketing"), "mkt-unknown-v1"]
+            scope = [cfg["history_start"], cfg["teams"], cfg["csm_object"], sorted(cfg["dashboards"]), "csm-activation-v3", cfg.get("marketing"), "mkt-unknown-v2"]
             full = full or not self.raw or self.raw.get("scope") != scope
             started = now_ms()
             self.set(status="syncing", error=None, message="Reading owners, pipelines and picklists")
@@ -166,8 +166,10 @@ class Store:
                     mdate = "createdate" if full else "lastmodifieddate"
                     got = hs.search("contacts", [{"propertyName": "lead_source", "operator": "IN", "values": values}], MKT_PROPS, mdate, since["sdr"])
                     self._mkt(got, data, meta, tz, cfg)
-                self.set(message="Counting contacts with no lead source")
-                self._unknown(hs, data, tz, cfg, full)
+                self.set(message="Pulling contacts with no lead source")
+                mdate = "createdate" if full else "lastmodifieddate"
+                got = hs.search("contacts", [{"propertyName": "lead_source", "operator": "NOT_HAS_PROPERTY"}], MKT_PROPS, mdate, since["sdr"])
+                self._mkt(got, data, meta, tz, cfg)
 
             if "bdm" in want:
                 self.set(message="Pulling BDM deals")
@@ -332,7 +334,7 @@ class Store:
             p = c.get("properties") or {}
             created = local_day(p.get("createdate"), tz)
             source = self._label(meta["contact_source"], p.get("lead_source"))
-            if not created or created < cfg["history_start"] or source not in meta["mkt_kind"]:
+            if not created or created < cfg["history_start"] or (source is not None and source not in meta["mkt_kind"]):
                 data["mkt"].pop(str(c["id"]), None)
                 continue
             data["mkt"][str(c["id"])] = {
@@ -341,7 +343,7 @@ class Store:
                 "owner": p.get("hubspot_owner_id") or None,
                 "status": self._label(meta["contact_status"], p.get("hs_lead_status")),
                 "source": source,
-                "kind": meta["mkt_kind"][source],
+                "kind": meta["mkt_kind"][source] if source else "unknown",
             }
 
     def _bdm(self, got, data, meta, tz, cfg):

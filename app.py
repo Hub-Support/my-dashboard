@@ -20,7 +20,7 @@ import time
 import auth
 import cf_access
 from hubspot_client import HubSpot, HubSpotError
-from dashboards import DASHBOARDS, compute, drill
+from dashboards import DASHBOARDS, PAGE, compute, date_range, drill
 from settings import BASE, hubspot_token, load_config, secret_key
 from sync import Scheduler, Store
 
@@ -80,6 +80,44 @@ def record_names(dash, ids, meta, cfg):
                 _names.clear()
     with _names_lock:
         return {i: (_names.get((obj, i)) or ("", 0))[0] for i in ids}
+
+
+def unknown_list(raw, args, page, cfg):
+    """Contacts with no lead source in the create-date range, read live from HubSpot one page at a time."""
+    global _hs
+    from datetime import datetime as _dt
+    from zoneinfo import ZoneInfo
+    tz = ZoneInfo(cfg["timezone"])
+    cpre = args.get("cpre") or "this_month"
+    rng = date_range(cpre, _dt.now(tz).date(), cfg["week_starts_on"]) if cpre != "any" else None
+    filters = [{"propertyName": "lead_source", "operator": "NOT_HAS_PROPERTY"}]
+    start = rng[0] if rng else _dt.fromisoformat(cfg["history_start"]).date()
+    filters.append({"propertyName": "createdate", "operator": "GTE", "value": str(int(_dt(start.year, start.month, start.day, tzinfo=tz).timestamp() * 1000))})
+    if rng:
+        filters.append({"propertyName": "createdate", "operator": "LT", "value": str(int(_dt(rng[1].year, rng[1].month, rng[1].day, tzinfo=tz).timestamp() * 1000))})
+    offset = max(0, page) * PAGE
+    if offset >= 10_000:
+        return jsonify(error="HubSpot lists at most the newest 10,000 of these. Narrow the dates to see older ones."), 400
+    try:
+        if _hs is None:
+            _hs = HubSpot(hubspot_token())
+        got, total = _hs.search_page("contacts", filters, ["firstname", "lastname", "createdate", "hubspot_owner_id", "hs_lead_status"],
+                                     "createdate", PAGE, offset)
+    except (HubSpotError, SystemExit) as e:
+        return jsonify(error=f"HubSpot didn’t answer: {e}"), 502
+    meta = raw["meta"]
+    items = []
+    for rec in got:
+        p = rec.get("properties") or {}
+        name = " ".join(x for x in (p.get("firstname"), p.get("lastname")) if x).strip()
+        owner = p.get("hubspot_owner_id")
+        created = (p.get("createdate") or "")[:10] or None
+        status = p.get("hs_lead_status")
+        items.append({"id": str(rec["id"]), "name": name or f"Contact {rec['id']}", "url": record_url("mkt", str(rec["id"]), meta, cfg),
+                      "created": created, "owner": meta["owners"].get(owner, "Former owner") if owner else "No owner",
+                      "kind": "Unknown", "source": "No lead source", "status": meta.get("contact_status", {}).get(status, status) if status else "No status"})
+    shown_total = min(total, 10_000)
+    return {"total": total, "page": page, "pages": (shown_total + PAGE - 1) // PAGE, "items": items}
 
 
 def record_url(dash, rid, meta, cfg):
@@ -279,6 +317,13 @@ def create_app(start_sync=True):
         if not isinstance(spec, dict):
             return jsonify(error="That list link is broken."), 400
         args = {k: v for k, v in request.args.items() if k not in ("d", "page") and len(v) <= 200}
+        if dash == "mkt" and str(spec.get("unknown")) == "yes":
+            out = unknown_list(raw, args, page, g.cfg)
+            if isinstance(out, tuple):
+                return out
+            if page == 0:
+                auth.audit(g.email, "open_list", "mkt unknown lead source")
+            return jsonify(out)
         out = drill(dash, raw, args, {str(k): str(v) for k, v in spec.items()}, page, g.cfg)
         names = record_names(dash, [i["id"] for i in out["items"]], raw["meta"], g.cfg)
         fallback = {"sdr": "Contact", "mkt": "Contact", "bdm": "Deal", "csm": "Account"}[dash]

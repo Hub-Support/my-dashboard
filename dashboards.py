@@ -497,7 +497,7 @@ def filter_mkt(raw, args, today, cfg):
             if in_range(r["created"], crng) and in_range(r["assigned"], arng)]
     owners = Counter(r["owner"] for r in base)
     owner_opts = [_opt("", "All owners")] + sorted((_opt(o or "__none__", _owner_name(meta, o)) for o in owners), key=lambda x: x[1])
-    src_opts = _choices(Counter(r["source"] for r in base), "All lead sources")
+    src_opts = _choices(Counter(r["source"] for r in base), "All lead sources", "No lead source")
     owner, src = args.get("owner", ""), args.get("source", "")
     filters += [{"key": "owner", "label": "Contact owner", "options": owner_opts, "value": owner},
                 {"key": "source", "label": "Lead source", "options": src_opts, "value": src}]
@@ -505,8 +505,13 @@ def filter_mkt(raw, args, today, cfg):
     return rows, filters, cpre, apre
 
 
-def _mkt_tab(kind, title, raw, rows, crng, cfg, with_spend):
+def _unknown_rows(rows):
+    return [r for r in rows if r["kind"] == "unknown"]
+
+
+def _mkt_tab(kind, title, raw, rows, crng, cfg, with_spend, args=None):
     meta = raw["meta"]
+    unknown = len(_unknown_rows(rows))
     rs = [r for r in rows if r["kind"] == kind]
     sources = [s for s, k in meta.get("mkt_kind", {}).items() if k == kind]
     g = Counter(r["group"] for r in rs)
@@ -522,6 +527,7 @@ def _mkt_tab(kind, title, raw, rows, crng, cfg, with_spend):
              {"label": "Deals created", "value": len(deals), "note": "BD deals from these sources"},
              {"label": "Won deals", "value": len(won), "note": "Now in a won stage", "tone": "ok"},
              {"label": "Lead-to-deal rate", "value": _pct(len(deals), len(rs)), "fmt": "pct", "note": "Deals ÷ leads"}]
+    tiles.append({"label": "Unknown lead source", "value": unknown, "tone": "warn", "note": "No lead source; not counted above", "drill": D(kind="unknown")})
     if with_spend:
         tiles += [{"label": "Spend", "value": round(sp), "fmt": "sar", "note": "Ad platforms and Google Sheet"},
                   {"label": "Cost per lead", "value": cost(sp, len(rs)), "fmt": "sar", "note": "Spend ÷ leads"},
@@ -548,6 +554,9 @@ def _mkt_tab(kind, title, raw, rows, crng, cfg, with_spend):
         if with_spend:
             tot.update(spend=round(sp), cpl=cost(sp, tl), cpw=cost(sp, tw))
         trows.append(tot)
+    if unknown:
+        trows.append({"label": "Unknown lead source (not counted above)", "leads": unknown, "demos": None, "deals": None, "won": None,
+                      "l2d": None, "l2deal": None, "d2w": None, "drill": D(kind="unknown")})
     cols = [["label", "Lead source"], ["leads", "Leads", "n", {}], ["demos", "Demo stage", "n", {"group": "demo"}], ["deals", "Deals", "n"],
             ["won", "Won", "n"], ["l2d", "Lead → demo", "pct"], ["l2deal", "Lead → deal", "pct"], ["d2w", "Deal → won", "pct"]]
     if with_spend:
@@ -572,8 +581,9 @@ def _mkt_tab(kind, title, raw, rows, crng, cfg, with_spend):
 def _mkt_overview(raw, rows, args, crng, cfg):
     meta = raw["meta"]
     kind_of = meta.get("mkt_kind", {})
-    other_filters = any(args.get(k) for k in ("owner", "source")) or (args.get("apre") not in (None, "", "any"))
-    unknown = None if other_filters else sum(n for d, n in raw.get("unknown_daily", {}).items() if in_range(d, crng))
+    unknown_rows = _unknown_rows(rows)
+    unknown = len(unknown_rows)
+    rows = [r for r in rows if r["kind"] != "unknown"]
     by_src = defaultdict(list)
     for r in rows:
         by_src[r["source"]].append(r)
@@ -618,16 +628,17 @@ def _mkt_overview(raw, rows, args, crng, cfg):
         t["help"] = h
     inbound = sum(1 for r in rows if r["kind"] == "inbound")
     outbound = known - inbound
-    tiles = [{"label": "All contacts", "value": total if unknown is not None else known, "note": "Every lead source, including unknown" if unknown is not None else "Known lead sources only (filters applied)", "tone": "hero"},
-             {"label": "Inbound", "value": inbound, "note": f"{_pct(inbound, total) or 0}% of contacts" if unknown is not None else "Paid channels and website", "drill": D(kind="inbound")},
-             {"label": "Outbound", "value": outbound, "note": f"{_pct(outbound, total) or 0}% of contacts" if unknown is not None else "Every other lead source", "drill": D(kind="outbound")},
-             {"label": "Unknown lead source", "value": unknown, "note": f"{_pct(unknown, total) or 0}% of contacts have no lead source" if unknown is not None else "Shown only with the create-date filter alone", "tone": "warn"}]
+    tiles = [{"label": "All contacts", "value": total, "note": "Every lead source, including unknown", "tone": "hero"},
+             {"label": "Inbound", "value": inbound, "note": f"{_pct(inbound, total) or 0}% of contacts", "drill": D(kind="inbound")},
+             {"label": "Outbound", "value": outbound, "note": f"{_pct(outbound, total) or 0}% of contacts", "drill": D(kind="outbound")},
+             {"label": "Unknown lead source", "value": unknown, "note": f"{_pct(unknown, total) or 0}% of contacts have no lead source", "tone": "warn", "drill": D(kind="unknown")}]
     stats.sort(key=lambda x: -x["leads"])
     trows = [{"label": x["source"], "type": x["kind"].title(), "leads": x["leads"], "share": _pct(x["leads"], total), "demos": x["demos"],
               "deals": x["deals"], "won": x["won"], "l2deal": x["l2deal"], "drill": D(source=x["source"])} for x in stats]
-    if unknown is not None:
-        trows.append({"label": "Unknown lead source", "type": "—", "leads": unknown, "share": _pct(unknown, total), "demos": None, "deals": None, "won": None, "l2deal": None})
-    trows.append({"label": "All contacts", "type": "", "leads": total if unknown is not None else known, "share": 100.0 if total else None,
+    if unknown:
+        trows.append({"label": "Unknown lead source", "type": "—", "leads": unknown, "share": _pct(unknown, total), "demos": sum(1 for r in unknown_rows if r["group"] == "demo"),
+                      "deals": None, "won": None, "l2deal": None, "drill": D(kind="unknown")})
+    trows.append({"label": "All contacts", "type": "", "leads": total, "share": 100.0 if total else None,
                   "demos": sum(x["demos"] for x in stats), "deals": sum(x["deals"] for x in stats), "won": sum(x["won"] for x in stats),
                   "l2deal": _pct(sum(x["deals"] for x in stats), known), "_total": True, "drill": D()})
     cols = [["label", "Lead source"], ["type", "Type"], ["leads", "Contacts", "n", {}], ["share", "Share", "pct"], ["demos", "Demo stage", "n", {"group": "demo"}],
@@ -636,9 +647,36 @@ def _mkt_overview(raw, rows, args, crng, cfg):
               {"type": "tiles", "title": "Best channel", "tiles": best_tiles},
               {"type": "bars", "title": "Contacts by known lead source", "rows": [{"label": x["source"], "value": x["leads"], "drill": D(source=x["source"])} for x in stats]},
               {"type": "table", "title": "Contacts by channel, including unknown", "columns": cols, "rows": trows}]
-    if unknown is None:
-        blocks.insert(1, {"type": "message", "text": "The unknown-lead-source count follows the create date only, so it’s hidden while an owner, lead source or assign-date filter is picked."})
     return {"id": "overview", "title": "Overview", "blocks": blocks}
+
+def _mkt_unknown_tab(raw, rows):
+    meta = raw["meta"]
+    rs = _unknown_rows(rows)
+    g = Counter(r["group"] for r in rs)
+    per = defaultdict(list)
+    for r in rs:
+        per[r["owner"]].append(r)
+    owners = sorted(per, key=lambda o: -len(per[o]))
+    tiles = [{"label": "Unknown lead source", "value": len(rs), "note": "Contacts with no lead source", "tone": "hero", "drill": D(kind="unknown")},
+             {"label": "Untouched", "value": g["untouched"], "note": "Status New or empty", "tone": "warn", "drill": D(kind="unknown", group="untouched")},
+             {"label": "In progress", "value": g["progress"], "note": "Calling, follow-up, emailed", "drill": D(kind="unknown", group="progress")},
+             {"label": "Demo stage", "value": g["demo"], "note": "Booked, in demo or onboarding", "tone": "ok", "drill": D(kind="unknown", group="demo")},
+             {"label": "Disqualified", "value": g["lost"], "note": "NQL, not interested, lost", "drill": D(kind="unknown", group="lost")},
+             {"label": "No owner", "value": len(per.get(None, [])), "note": "Nobody assigned", "tone": "warn", "drill": D(kind="unknown", owner=None)}]
+    table = []
+    for o in owners:
+        gg = Counter(r["group"] for r in per[o])
+        table.append({"label": _owner_name(meta, o), "total": len(per[o]), **{k: gg[k] for k, *_ in SDR_GROUPS}, "drill": D(kind="unknown", owner=o)})
+    if table:
+        table.append({"label": "All owners", "total": len(rs), **{k: g[k] for k, *_ in SDR_GROUPS}, "drill": D(kind="unknown"), "_total": True})
+    return {"id": "unknown", "title": "Unknown lead source", "blocks": [
+        {"type": "tiles", "title": "Unknown lead source", "tiles": tiles},
+        {"type": "bars", "title": "Lead status", "rows": [{**b, "drill": {**b["drill"], "kind": "unknown"}} for b in _bars_drill(Counter(r["status"] for r in rs), "status", "No status")]},
+        {"type": "stack", "title": "Contacts per owner", "legend": SDR_GROUPS, "part_key": "group",
+         "rows": [{"label": _owner_name(meta, o), "parts": [sum(1 for r in per[o] if r["group"] == k) for k, *_ in SDR_GROUPS], "total": len(per[o]), "drill": D(kind="unknown", owner=o)} for o in owners[:25]]},
+        {"type": "table", "title": "Each owner’s unknown-source contacts by status", "columns": [["label", "Owner"], ["total", "Contacts", "n", {}]] + [[k, l, "n", {"group": k}] for k, l, _ in SDR_GROUPS], "rows": table},
+    ]}
+
 
 def compute_mkt(raw, args, today, cfg):
     rows, filters, cpre, apre = filter_mkt(raw, args, today, cfg)
@@ -648,10 +686,12 @@ def compute_mkt(raw, args, today, cfg):
     mk = raw["meta"].get("mkt_kind", {})
     return {
         "filters": filters,
-        "summary": [("n", inbound), ("t", " inbound and "), ("n", outbound), ("t", " outbound leads were created "), ("b", _label(cpre, "created")), ("t", ".")],
+        "summary": [("n", inbound), ("t", " inbound, "), ("n", outbound), ("t", " outbound and "), ("n", sum(1 for r in rows if r["kind"] == "unknown")),
+                    ("t", " unknown-source contacts were created "), ("b", _label(cpre, "created")), ("t", ".")],
         "sections": [_mkt_overview(raw, rows, args, crng, cfg),
-                     _mkt_tab("inbound", "Inbound marketing", raw, rows, crng, cfg, True),
-                     _mkt_tab("outbound", "Outbound marketing", raw, rows, crng, cfg, False)],
+                     _mkt_tab("inbound", "Inbound marketing", raw, rows, crng, cfg, True, args),
+                     _mkt_tab("outbound", "Outbound marketing", raw, rows, crng, cfg, False, args),
+                     _mkt_unknown_tab(raw, rows)],
         "notes": ["Leads are all contacts from these lead sources, whoever owns them, created (and, if picked, assigned) in the dates above.",
                   "Inbound sources: " + ", ".join(sorted(s for s, k in mk.items() if k == "inbound")) + ". Outbound sources: " + ", ".join(sorted(s for s, k in mk.items() if k == "outbound")) + ".",
                   "Deals and won deals are BD deals with that lead source, created in the dates above.",
@@ -694,7 +734,7 @@ def drill(dash, raw, args, spec, page, cfg):
         if dash == "sdr":
             item.update(status=r["status"] or "No status", source=r["source"] or "No source", tier=r["tier"] or "No tier")
         elif dash == "mkt":
-            item.update(status=r["status"] or "No status", source=r["source"], kind=r["kind"].title())
+            item.update(status=r["status"] or "No status", source=r["source"] or "No lead source", kind=r["kind"].title())
         elif dash == "bdm":
             item.update(stage=stages.get(r["stage_id"], {}).get("label", "No stage") if r["stage_id"] else "No stage",
                         pipeline=r["pipeline"] or "—", source=r["source"] or "No source", tier=r["tier"] or "No tier",
@@ -781,7 +821,10 @@ HELP = {
         "All contacts": "Every contact created in the dates above: inbound, outbound and unknown lead source.",
         "Inbound": "Contacts from paid channels and the website (Contact Us).",
         "Outbound": "Contacts from every other known lead source.",
-        "Unknown lead source": "Contacts with an empty Lead source, created in the dates above.",
+        "Unknown lead source": "Contacts with an empty Lead source, created (and, if picked, assigned) in the dates above. They aren’t inbound or outbound, so they’re not in those numbers.",
+        "In progress": "No Answer, Follow Up, First or Second Call Done, Email sent, Unresponsive, Incomplete Contact Details, Exhausted.",
+        "No owner": "Unknown-source contacts with no contact owner.",
+        "Owner": "The contact owner.",
         "Contacts": "Contacts from that lead source created in the dates above.",
         "Share": "That lead source’s contacts ÷ all contacts, including unknown.",
         "Type": "Inbound or outbound.",
