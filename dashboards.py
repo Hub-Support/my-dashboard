@@ -404,14 +404,11 @@ def compute_csm(raw, args, today, cfg):
                 _tier_pie(rows, "SMB", "SMB"),
                 {"type": "stack", "title": "Accounts by stage", "legend": [("KA", "KA", "slate"), ("SMB", "SMB", "silver"), ("__none__", "No tier", "muted")], "part_key": "tier", "rows": stage_rows},
                 {"type": "bars", "title": "Top churn reasons", "tone": "bad", "rows": [{"label": c["label"], "value": c["total"], "drill": c["drill"]} for c in churn_rows if c["label"] != "No churn reason"][:12]},
-            ]},
-            {"id": "team", "title": "By CSM", "blocks": [
                 {"type": "stack", "title": "Accounts per CSM", "legend": CSM_GROUPS, "part_key": "group",
-                 "rows": [{"label": t["label"], "parts": [t[k] for k, *_ in CSM_GROUPS], "total": t["total"], "drill": t["drill"]} for t in team]}]},
-            {"id": "breakdown", "title": "Breakdown", "blocks": [
-                {"type": "table", "title": "Every CSM by stage, with activation", "compact": True, "columns": breakdown_cols, "rows": breakdown}]},
-            {"id": "churn", "title": "Churn reasons", "blocks": [
-                {"type": "table", "title": "Every churn reason by client tier", "columns": [["label", "Churn reason"], ["KA", "KA", "n", {"tier": "KA"}], ["SMB", "SMB", "n", {"tier": "SMB"}], ["none", "No tier", "n", {"tier": "__none__"}], ["total", "Accounts", "n", {}], ["tpv", "Monthly TPV", "sar"]], "rows": churn_rows}]},
+                 "rows": [{"label": t["label"], "parts": [t[k] for k, *_ in CSM_GROUPS], "total": t["total"], "drill": t["drill"]} for t in team]},
+                {"type": "table", "title": "Every CSM by stage, with activation", "compact": True, "columns": breakdown_cols, "rows": breakdown},
+                {"type": "table", "title": "Every churn reason by client tier", "columns": [["label", "Churn reason"], ["KA", "KA", "n", {"tier": "KA"}], ["SMB", "SMB", "n", {"tier": "SMB"}], ["none", "No tier", "n", {"tier": "__none__"}], ["total", "Accounts", "n", {}], ["tpv", "Monthly TPV", "sar"]], "rows": churn_rows},
+            ]},
         ],
         "notes": ["Accounts are records of the CSMs object whose owner’s main HubSpot team is CSMs, created in the picked create-date range and, if picked, assigned in the assign-date range.",
                   "Onboarding: KYB Approved, First Card Ordered, Wallet Funded. Churn risk: the 3+ and 14+ day stages. Churned or lost: Churned (30+ Days) and Customer Lost.",
