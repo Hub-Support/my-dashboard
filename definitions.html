@@ -36,10 +36,6 @@
       <dt>Demo stage</dt><dd>Ready For Demo, Demo Booked, One or More contact in demo, Stuck in Demo, Demo Won, Onboarding in Progress, Active Customer.</dd>
       <dt>Disqualified</dt><dd>Every other Lead Status, such as NQL, Not Interested, Wrong Number, Wrong POC, Close Lost, Demo Lost, ANB Rejected, Suspended.</dd>
       <dt>Avg response time</dt><dd>HubSpot’s Lead response time (time to first engagement), averaged over the leads in view that have one.</dd>
-      <dt>Spend</dt><dd>Marketing spend per channel in SAR: daily spend read from the connected ad platforms (Meta, Google Ads, LinkedIn, TikTok, Snapchat), plus the Spend tab of the Google Sheet for channels without an API. Rows can be daily, weekly or monthly; when the picked dates cover only part of a row’s period, its spend is counted for the share of days that fall in the range.</dd>
-      <dt>Cost per lead</dt><dd>Spend ÷ SDR leads from that channel created in the picked dates.</dd>
-      <dt>Cost per demo</dt><dd>Spend ÷ those leads now in a demo-stage Lead Status.</dd>
-      <dt>Cost per won deal</dt><dd>Spend ÷ BD deals created in the picked dates with that lead source and now won.</dd>
       <dt>KA, SMB, No tier leads</dt><dd>The client tier of the lead’s first associated company.</dd>
     </dl>
   </section>
@@ -68,7 +64,8 @@
       <dt>Demo stage, untouched, disqualified</dt><dd>The same Lead Status groups as the SDR dashboard.</dd>
       <dt>Deals, won deals</dt><dd>BD deals created in the picked dates whose own lead source is one of the tab’s sources; won means now in a won stage.</dd>
       <dt>Lead → demo, lead → deal, deal → won</dt><dd>Demo-stage leads ÷ leads, deals ÷ leads, and won deals ÷ deals.</dd>
-      <dt>Spend, cost per lead, cost per won deal</dt><dd>Inbound only. Spend from the ad platforms and the Google Sheet for the picked dates, divided by leads or won deals.</dd>
+      <dt>Spend</dt><dd>Marketing spend per channel in SAR: daily spend read from the connected ad platforms (Meta, Google Ads, LinkedIn, TikTok, Snapchat), plus the Spend tab of the Google Sheet for channels without an API. When the picked dates cover only part of a week or month, that row counts for its share of days.</dd>
+      <dt>Cost per lead, cost per won deal</dt><dd>Inbound only. Spend for the picked dates ÷ leads, or ÷ won deals.</dd>
     </dl>
   </section>
 

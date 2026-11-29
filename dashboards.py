@@ -221,12 +221,10 @@ def compute_sdr(raw, args, today, cfg):
                 {"type": "table", "title": "Each SDR’s leads", "columns": [["label", "SDR"], ["total", "Leads", "n", {}]] + [[k, l, "n", {"group": k}] for k, l, _ in SDR_GROUPS] + [["resp_h", "Avg response", "hours"]], "rows": team}]},
             {"id": "status", "title": "Lead status", "blocks": [
                 {"type": "bars", "title": "Every lead status", "rows": _bars_drill(Counter(r["status"] for r in rows), "status", "No status")}]},
-            _cpl_section(raw, rows, args, today, cfg, cpre),
         ],
         "notes": ["Leads are contacts whose owner’s main HubSpot team is SDRs, created in the picked create-date range and, if picked, assigned in the assign-date range.",
                   "Untouched: New or no status. In progress: No Answer, Follow Up, First or Second Call Done, Email sent, Unresponsive, Incomplete Contact Details, Exhausted. Demo stage: Ready For Demo, Demo Booked, One or More contact in demo, Stuck in Demo, Demo Won, Onboarding in Progress, Active Customer. Disqualified: every other status.",
-                  "Client tier comes from each contact’s first associated company.",
-                  "Cost per lead uses spend from the Google Sheet for the create-date range picked. A week or month that only partly falls in the range counts for its share of days."],
+                  "Client tier comes from each contact’s first associated company."],
     }
 
 
