@@ -13,10 +13,15 @@ from urllib.parse import urlparse
 from flask import Flask, abort, flash, g, jsonify, redirect, render_template, request, send_from_directory, session, url_for
 from jinja2 import FileSystemLoader
 
+import json
+import threading
+import time
+
 import auth
 import cf_access
-from dashboards import DASHBOARDS, compute
-from settings import BASE, load_config, secret_key
+from hubspot_client import HubSpot, HubSpotError
+from dashboards import DASHBOARDS, compute, drill
+from settings import BASE, hubspot_token, load_config, secret_key
 from sync import Scheduler, Store
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -25,6 +30,51 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name
 TEMPLATE_DIRS = [str(BASE / "templates"), str(BASE / "templates "), str(BASE)]
 STATIC_FILES = {"app.css", "app.js", "admin.js"}
 STATIC_DIRS = [BASE / "static", BASE / "static ", BASE]
+
+# Record names are read live from HubSpot when someone opens a list, kept in memory for an hour, never written to disk.
+_names = {}
+_names_lock = threading.Lock()
+_hs = None
+OBJECT_TYPE = {"sdr": ("contacts", "0-1"), "bdm": ("deals", "0-3")}
+
+
+def record_names(dash, ids, meta, cfg):
+    global _hs
+    if dash == "csm":
+        obj, props = cfg["csm_object"], [meta.get("csm_name_prop") or "company_name", "verified_company_name"]
+    else:
+        obj = OBJECT_TYPE[dash][0]
+        props = ["firstname", "lastname"] if dash == "sdr" else ["dealname"]
+    now = time.time()
+    with _names_lock:
+        missing = [i for i in ids if (obj, i) not in _names or now - _names[(obj, i)][1] > 3600]
+    if missing:
+        try:
+            if _hs is None:
+                _hs = HubSpot(hubspot_token())
+            got = _hs.batch_read(obj, missing, props)
+        except (HubSpotError, SystemExit) as e:  # names are a nice-to-have: the list still shows IDs and links
+            logging.getLogger("darb.names").warning("Could not read record names: %s", e)
+            got = []
+        with _names_lock:
+            for rec in got:
+                p = rec.get("properties") or {}
+                if dash == "sdr":
+                    name = " ".join(x for x in (p.get("firstname"), p.get("lastname")) if x)
+                else:
+                    name = next((p.get(k) for k in props if p.get(k)), "")
+                _names[(obj, str(rec["id"]))] = (name.strip(), now)
+            if len(_names) > 20000:
+                _names.clear()
+    with _names_lock:
+        return {i: (_names.get((obj, i)) or ("", 0))[0] for i in ids}
+
+
+def record_url(dash, rid, meta, cfg):
+    portal = meta.get("portal") or str(cfg.get("portal_id") or "")
+    type_id = meta.get("csm_type") or cfg.get("csm_type_id") if dash == "csm" else OBJECT_TYPE[dash][1]
+    return f"https://app.hubspot.com/contacts/{portal}/record/{type_id}/{rid}" if portal and type_id else None
+
 
 CSP = ("default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; "
        "frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'")
@@ -191,6 +241,34 @@ def create_app(start_sync=True):
         args = {k: v for k, v in request.args.items() if len(v) <= 200}
         out = compute(dash, raw, args, g.cfg)
         out["status"] = store.status()
+        return jsonify(out)
+
+    @app.get("/api/drill/<dash>")
+    @login_required
+    def drill_list(dash):
+        if dash not in g.cfg["dashboards"]:
+            abort(404)
+        if not auth.can_open(g.user, dash):
+            return jsonify(error="You don’t have access to this dashboard."), 403
+        raw = store.raw
+        if not raw:
+            return jsonify(error="No data yet."), 503
+        try:
+            spec = json.loads(request.args.get("d", "{}")[:1000])
+            page = int(request.args.get("page", "0"))
+        except (ValueError, TypeError):
+            return jsonify(error="That list link is broken."), 400
+        if not isinstance(spec, dict):
+            return jsonify(error="That list link is broken."), 400
+        args = {k: v for k, v in request.args.items() if k not in ("d", "page") and len(v) <= 200}
+        out = drill(dash, raw, args, {str(k): str(v) for k, v in spec.items()}, page, g.cfg)
+        names = record_names(dash, [i["id"] for i in out["items"]], raw["meta"], g.cfg)
+        fallback = {"sdr": "Contact", "bdm": "Deal", "csm": "Account"}[dash]
+        for i in out["items"]:
+            i["name"] = names.get(i["id"]) or f"{fallback} {i['id']}"
+            i["url"] = record_url(dash, i["id"], raw["meta"], g.cfg)
+        if page == 0:
+            auth.audit(g.email, "open_list", f"{dash} {json.dumps(spec, sort_keys=True)[:200]}")
         return jsonify(out)
 
     @app.get("/api/status")

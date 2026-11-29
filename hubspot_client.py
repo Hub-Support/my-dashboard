@@ -106,6 +106,20 @@ class HubSpot:
             return {}
         return {o["value"]: o.get("label") or o["value"] for o in j.get("options", [])}
 
+    def portal_id(self):
+        try:
+            return str(self.call("GET", "/account-info/v3/details").get("portalId") or "")
+        except HubSpotError:
+            return ""
+
+    def custom_schema(self, obj):
+        """(objectTypeId, primary display property) of a custom object, or ("", "")."""
+        try:
+            j = self.call("GET", f"/crm/v3/schemas/{obj}")
+        except HubSpotError:
+            return "", ""
+        return str(j.get("objectTypeId") or ""), str(j.get("primaryDisplayProperty") or "")
+
     # ------------------------------------------------------------------ records
     def search(self, obj, filters, props, date_prop, since_ms):
         """Every record matching filters with date_prop >= since_ms.

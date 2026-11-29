@@ -191,7 +191,11 @@ class Store:
                 s.update(closed=True, won=True)
             elif sid in lost:
                 s.update(closed=True, won=False)
+        csm_type, csm_name = hs.custom_schema(cfg["csm_object"]) if "csm" in cfg["dashboards"] else ("", "")
         return {
+            "portal": hs.portal_id() or str(cfg.get("portal_id") or ""),
+            "csm_type": csm_type or cfg.get("csm_type_id", ""),
+            "csm_name_prop": csm_name or "company_name",
             "owners": {k: v["name"] for k, v in owners.items()},
             "stages": stages,
             "pipelines": pipes,

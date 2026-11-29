@@ -72,6 +72,15 @@ def _date_filters(args, prefix_label, default_create):
     ]
 
 
+def D(**kw):
+    """A drill spec: which records a number counts. None becomes "__none__" (an empty field)."""
+    return {k: ("__none__" if v is None else v) for k, v in kw.items()}
+
+
+def _bars_drill(counter, field, blank):
+    return [{"label": blank if k is None else k, "value": v, "drill": D(**{field: k})} for k, v in counter.most_common()]
+
+
 def _hours(ms_list):
     vals = [m for m in ms_list if m]
     return round(sum(vals) / len(vals) / 3_600_000, 2) if vals else None
@@ -93,12 +102,12 @@ def sdr_group(status):
     return "lost"
 
 
-def compute_sdr(raw, args, today, cfg):
+def filter_sdr(raw, args, today, cfg):
     meta = raw["meta"]
     cpre, apre, filters = _date_filters(args, "", "this_month")
     crng = date_range(cpre, today, cfg["week_starts_on"]) if cpre != "any" else None
     arng = date_range(apre, today, cfg["week_starts_on"]) if apre != "any" else None
-    base = [r for r in raw["sdr"].values() if in_range(r["created"], crng) and in_range(r["assigned"], arng)]
+    base = [{**r, "id": k, "group": sdr_group(r["status"])} for k, r in raw["sdr"].items() if in_range(r["created"], crng) and in_range(r["assigned"], arng)]
 
     owners = Counter(r["owner"] for r in base)
     owner_opts = [_opt("", "All SDRs")] + sorted((_opt(o or "__none__", _owner_name(meta, o)) for o in owners), key=lambda x: x[1])
@@ -107,8 +116,13 @@ def compute_sdr(raw, args, today, cfg):
     filters += [{"key": "owner", "label": "Contact owner", "options": owner_opts, "value": owner},
                 {"key": "source", "label": "Lead source", "options": src_opts, "value": src}]
     rows = [r for r in base if _match(r["owner"], owner) and _match(r["source"], src)]
+    return rows, filters, cpre, apre
 
-    groups = Counter(sdr_group(r["status"]) for r in rows)
+
+def compute_sdr(raw, args, today, cfg):
+    meta = raw["meta"]
+    rows, filters, cpre, apre = filter_sdr(raw, args, today, cfg)
+    groups = Counter(r["group"] for r in rows)
     tiers = Counter(r["tier"] for r in rows)
     resp = _hours(r["resp_ms"] for r in rows)
     per = defaultdict(list)
@@ -116,8 +130,8 @@ def compute_sdr(raw, args, today, cfg):
         per[r["owner"]].append(r)
     team = []
     for oid, rs in per.items():
-        g = Counter(sdr_group(r["status"]) for r in rs)
-        team.append({"label": _owner_name(meta, oid), "total": len(rs), **{k: g[k] for k, *_ in SDR_GROUPS}, "resp_h": _hours(r["resp_ms"] for r in rs)})
+        g = Counter(r["group"] for r in rs)
+        team.append({"label": _owner_name(meta, oid), "total": len(rs), **{k: g[k] for k, *_ in SDR_GROUPS}, "resp_h": _hours(r["resp_ms"] for r in rs), "drill": D(owner=oid)})
     team.sort(key=lambda x: -x["total"])
 
     return {
@@ -127,24 +141,24 @@ def compute_sdr(raw, args, today, cfg):
         "sections": [
             {"id": "overview", "title": "Overview", "blocks": [
                 {"type": "tiles", "title": "Leads", "tiles": [
-                    {"label": "Leads", "value": len(rows), "note": "Contacts owned by SDRs", "tone": "hero"},
-                    {"label": "Untouched", "value": groups["untouched"], "note": "Status New or empty", "tone": "warn"},
-                    {"label": "In progress", "value": groups["progress"], "note": "Calling, follow-up, emailed"},
-                    {"label": "Demo stage", "value": groups["demo"], "note": "Booked, in demo or onboarding", "tone": "ok"},
-                    {"label": "Disqualified", "value": groups["lost"], "note": "NQL, not interested, lost"},
+                    {"label": "Leads", "value": len(rows), "note": "Contacts owned by SDRs", "tone": "hero", "drill": D()},
+                    {"label": "Untouched", "value": groups["untouched"], "note": "Status New or empty", "tone": "warn", "drill": D(group="untouched")},
+                    {"label": "In progress", "value": groups["progress"], "note": "Calling, follow-up, emailed", "drill": D(group="progress")},
+                    {"label": "Demo stage", "value": groups["demo"], "note": "Booked, in demo or onboarding", "tone": "ok", "drill": D(group="demo")},
+                    {"label": "Disqualified", "value": groups["lost"], "note": "NQL, not interested, lost", "drill": D(group="lost")},
                     {"label": "Avg response time", "value": resp, "fmt": "hours", "note": "HubSpot lead response time"}]},
                 {"type": "tiles", "title": "Companies", "tiles": [
-                    {"label": "KA leads", "value": tiers["KA"], "note": "Company tier KA"},
-                    {"label": "SMB leads", "value": tiers["SMB"], "note": "Company tier SMB"},
-                    {"label": "No tier", "value": tiers[None], "note": "No company, or tier empty", "tone": "warn"}]},
-                {"type": "stack", "title": "Leads per SDR", "legend": SDR_GROUPS,
-                 "rows": [{"label": t["label"], "parts": [t[k] for k, *_ in SDR_GROUPS], "total": t["total"]} for t in team]},
-                {"type": "bars", "title": "Leads by lead source", "rows": _bars(Counter(r["source"] or "No source" for r in rows))},
+                    {"label": "KA leads", "value": tiers["KA"], "note": "Company tier KA", "drill": D(tier="KA")},
+                    {"label": "SMB leads", "value": tiers["SMB"], "note": "Company tier SMB", "drill": D(tier="SMB")},
+                    {"label": "No tier", "value": tiers[None], "note": "No company, or tier empty", "tone": "warn", "drill": D(tier=None)}]},
+                {"type": "stack", "title": "Leads per SDR", "legend": SDR_GROUPS, "part_key": "group",
+                 "rows": [{"label": t["label"], "parts": [t[k] for k, *_ in SDR_GROUPS], "total": t["total"], "drill": t["drill"]} for t in team]},
+                {"type": "bars", "title": "Leads by lead source", "rows": _bars_drill(Counter(r["source"] for r in rows), "source", "No source")},
             ]},
             {"id": "team", "title": "By SDR", "blocks": [
-                {"type": "table", "title": "Each SDR’s leads", "columns": [["label", "SDR"], ["total", "Leads", "n"]] + [[k, l, "n"] for k, l, _ in SDR_GROUPS] + [["resp_h", "Avg response", "hours"]], "rows": team}]},
+                {"type": "table", "title": "Each SDR’s leads", "columns": [["label", "SDR"], ["total", "Leads", "n", {}]] + [[k, l, "n", {"group": k}] for k, l, _ in SDR_GROUPS] + [["resp_h", "Avg response", "hours"]], "rows": team}]},
             {"id": "status", "title": "Lead status", "blocks": [
-                {"type": "bars", "title": "Every lead status", "rows": _bars(Counter(r["status"] or "No status" for r in rows))}]},
+                {"type": "bars", "title": "Every lead status", "rows": _bars_drill(Counter(r["status"] for r in rows), "status", "No status")}]},
         ],
         "notes": ["Leads are contacts whose owner’s main HubSpot team is SDRs, created in the picked create-date range and, if picked, assigned in the assign-date range.",
                   "Untouched: New or no status. In progress: No Answer, Follow Up, First or Second Call Done, Email sent, Unresponsive, Incomplete Contact Details, Exhausted. Demo stage: Ready For Demo, Demo Booked, One or More contact in demo, Stuck in Demo, Demo Won, Onboarding in Progress, Active Customer. Disqualified: every other status.",
@@ -153,13 +167,14 @@ def compute_sdr(raw, args, today, cfg):
 
 
 # ---------------------------------------------------------------- BDM
-def compute_bdm(raw, args, today, cfg):
+def filter_bdm(raw, args, today, cfg):
     meta = raw["meta"]
     stages = meta["stages"]
     cpre, apre, filters = _date_filters(args, "", "this_month")
     crng = date_range(cpre, today, cfg["week_starts_on"]) if cpre != "any" else None
     arng = date_range(apre, today, cfg["week_starts_on"]) if apre != "any" else None
-    base = [r for r in raw["bdm"].values() if in_range(r["created"], crng) and in_range(r["assigned"], arng)]
+    base = [{**r, "id": k, "outcome": "won" if r["won"] else "lost" if r["lost"] else "open"}
+            for k, r in raw["bdm"].items() if in_range(r["created"], crng) and in_range(r["assigned"], arng)]
 
     def stage_label(sid):
         return stages.get(sid, {}).get("label", "No stage") if sid else "No stage"
@@ -180,6 +195,16 @@ def compute_bdm(raw, args, today, cfg):
         val = args.get(key, "")
         filters.append({"key": key, "label": label, "options": opts, "value": val})
         rows = [r for r in rows if _match(r[field[key]], val)]
+    return rows, filters, cpre, apre
+
+
+def compute_bdm(raw, args, today, cfg):
+    meta = raw["meta"]
+    stages = meta["stages"]
+    rows, filters, cpre, apre = filter_bdm(raw, args, today, cfg)
+
+    def stage_label(sid):
+        return stages.get(sid, {}).get("label", "No stage") if sid else "No stage"
 
     won = [r for r in rows if r["won"]]
     lost = [r for r in rows if r["lost"]]
@@ -191,26 +216,26 @@ def compute_bdm(raw, args, today, cfg):
         per[r["owner"]].append(r)
     team = sorted(({"label": _owner_name(meta, o), "total": len(rs), "open": sum(1 for r in rs if not r["won"] and not r["lost"]),
                     "won": sum(1 for r in rs if r["won"]), "lost": sum(1 for r in rs if r["lost"]),
-                    "won_amount": round(sum(r["amount"] for r in rs if r["won"]))} for o, rs in per.items()), key=lambda x: -x["total"])
+                    "won_amount": round(sum(r["amount"] for r in rs if r["won"])), "drill": D(owner=o)} for o, rs in per.items()), key=lambda x: -x["total"])
     by_stage = defaultdict(lambda: Counter())
     for r in rows:
         by_stage[r["stage_id"]][r["tier"]] += 1
-    stage_rows = [{"pipeline": stages.get(s, {}).get("pipeline", "—"), "label": stage_label(s), "KA": c["KA"], "SMB": c["SMB"], "none": c[None], "total": sum(c.values()),
+    stage_rows = [{"pipeline": stages.get(s, {}).get("pipeline", "—"), "label": stage_label(s), "KA": c["KA"], "SMB": c["SMB"], "none": c[None], "total": sum(c.values()), "drill": D(stage_id=s),
                    "_o": (stages.get(s, {}).get("pipeline", "~"), stages.get(s, {}).get("order", 99))} for s, c in by_stage.items()]
     stage_rows.sort(key=lambda x: x["_o"])
     for s in stage_rows:
         s.pop("_o")
     tiers = Counter(r["tier"] for r in rows)
 
-    tiles = [{"label": "Deals created", "value": len(rows), "note": "Deals owned by BDMs", "tone": "hero"},
-             {"label": "Open", "value": len(open_), "note": "Not won or lost yet"},
-             {"label": "Won", "value": len(won), "note": "In a won stage", "tone": "ok"},
-             {"label": "Lost", "value": len(lost), "note": "In a closed, not-won stage", "tone": "bad"},
+    tiles = [{"label": "Deals created", "value": len(rows), "note": "Deals owned by BDMs", "tone": "hero", "drill": D()},
+             {"label": "Open", "value": len(open_), "note": "Not won or lost yet", "drill": D(outcome="open")},
+             {"label": "Won", "value": len(won), "note": "In a won stage", "tone": "ok", "drill": D(outcome="won")},
+             {"label": "Lost", "value": len(lost), "note": "In a closed, not-won stage", "tone": "bad", "drill": D(outcome="lost")},
              {"label": "Win rate", "value": rate, "fmt": "pct", "note": "Won out of won and lost"}]
     if amounts:
         tiles += [{"label": "Won amount", "value": round(sum(r["amount"] for r in won)), "fmt": "sar", "note": "SAR", "tone": "ok"},
                   {"label": "Open amount", "value": round(sum(r["amount"] for r in open_)), "fmt": "sar", "note": "SAR"}]
-    team_cols = [["label", "BDM"], ["total", "Deals", "n"], ["open", "Open", "n"], ["won", "Won", "n"], ["lost", "Lost", "n"]] + ([["won_amount", "Won amount", "sar"]] if amounts else [])
+    team_cols = [["label", "BDM"], ["total", "Deals", "n", {}], ["open", "Open", "n", {"outcome": "open"}], ["won", "Won", "n", {"outcome": "won"}], ["lost", "Lost", "n", {"outcome": "lost"}]] + ([["won_amount", "Won amount", "sar"]] if amounts else [])
 
     return {
         "filters": filters,
@@ -219,18 +244,18 @@ def compute_bdm(raw, args, today, cfg):
             {"id": "overview", "title": "Overview", "blocks": [
                 {"type": "tiles", "title": "Deals", "tiles": tiles},
                 {"type": "tiles", "title": "Client tier", "tiles": [
-                    {"label": "KA deals", "value": tiers["KA"], "note": "Client Tier KA"},
-                    {"label": "SMB deals", "value": tiers["SMB"], "note": "Client Tier SMB"},
-                    {"label": "No tier", "value": tiers[None], "note": "Client Tier empty", "tone": "warn"}]},
-                {"type": "stack", "title": "Deals per BDM", "legend": [("open", "Open", "slate"), ("won", "Won", "ok"), ("lost", "Lost", "bad")],
-                 "rows": [{"label": t["label"], "parts": [t["open"], t["won"], t["lost"]], "total": t["total"]} for t in team]},
-                {"type": "bars", "title": "Deals by lead source", "rows": _bars(Counter(r["source"] or "No source" for r in rows))},
+                    {"label": "KA deals", "value": tiers["KA"], "note": "Client Tier KA", "drill": D(tier="KA")},
+                    {"label": "SMB deals", "value": tiers["SMB"], "note": "Client Tier SMB", "drill": D(tier="SMB")},
+                    {"label": "No tier", "value": tiers[None], "note": "Client Tier empty", "tone": "warn", "drill": D(tier=None)}]},
+                {"type": "stack", "title": "Deals per BDM", "legend": [("open", "Open", "slate"), ("won", "Won", "ok"), ("lost", "Lost", "bad")], "part_key": "outcome",
+                 "rows": [{"label": t["label"], "parts": [t["open"], t["won"], t["lost"]], "total": t["total"], "drill": t["drill"]} for t in team]},
+                {"type": "bars", "title": "Deals by lead source", "rows": _bars_drill(Counter(r["source"] for r in rows), "source", "No source")},
             ]},
             {"id": "team", "title": "By BDM", "blocks": [{"type": "table", "title": "Each BDM’s deals", "columns": team_cols, "rows": team}]},
             {"id": "stages", "title": "Stages", "blocks": [
                 {"type": "table", "title": "Deals by stage and client tier",
-                 "columns": [["pipeline", "Pipeline"], ["label", "Deal stage"], ["KA", "KA", "n"], ["SMB", "SMB", "n"], ["none", "No tier", "n"], ["total", "Total", "n"]], "rows": stage_rows},
-                {"type": "bars", "title": "Deals by contact owner", "rows": _bars(Counter(r["contact_owner"] or "No contact owner" for r in rows))}]},
+                 "columns": [["pipeline", "Pipeline"], ["label", "Deal stage"], ["KA", "KA", "n", {"tier": "KA"}], ["SMB", "SMB", "n", {"tier": "SMB"}], ["none", "No tier", "n", {"tier": "__none__"}], ["total", "Total", "n", {}]], "rows": stage_rows},
+                {"type": "bars", "title": "Deals by contact owner", "rows": _bars_drill(Counter(r["contact_owner"] for r in rows), "contact_owner", "No contact owner")}]},
         ],
         "notes": ["Deals are deals whose owner’s main HubSpot team is BDMs, created in the picked create-date range and, if picked, assigned in the assign-date range.",
                   "Lead source, Contact Owner and Client Tier are the deal’s own fields.",
@@ -255,12 +280,12 @@ def csm_group(stage):
 CSM_ORDER = ["KYB Approved", "First Card Ordered", "Wallet Funded", "Active/Healthy", "Churn Risk (3+ Days)", "Churn Risk (14+ Days)", "Churned (30+ Days)", "Customer Lost"]
 
 
-def compute_csm(raw, args, today, cfg):
+def filter_csm(raw, args, today, cfg):
     meta = raw["meta"]
     cpre, apre, filters = _date_filters(args, "", "any")
     crng = date_range(cpre, today, cfg["week_starts_on"]) if cpre != "any" else None
     arng = date_range(apre, today, cfg["week_starts_on"]) if apre != "any" else None
-    base = [r for r in raw["csm"].values() if in_range(r["created"], crng) and in_range(r["assigned"], arng)]
+    base = [{**r, "id": k, "group": csm_group(r["stage"])} for k, r in raw["csm"].items() if in_range(r["created"], crng) and in_range(r["assigned"], arng)]
 
     owners = Counter(r["owner"] for r in base)
     stage_counts = Counter(r["stage"] for r in base)
@@ -278,30 +303,35 @@ def compute_csm(raw, args, today, cfg):
         val = args.get(key, "")
         filters.append({"key": key, "label": label, "options": opts, "value": val})
         rows = [r for r in rows if _match(r[key], val)]
+    return rows, filters, cpre, apre
 
-    g = Counter(csm_group(r["stage"]) for r in rows)
+
+def compute_csm(raw, args, today, cfg):
+    meta = raw["meta"]
+    rows, filters, cpre, apre = filter_csm(raw, args, today, cfg)
+    g = Counter(r["group"] for r in rows)
     tiers = Counter(r["tier"] for r in rows)
     per = defaultdict(list)
     for r in rows:
         per[r["owner"]].append(r)
     team = []
     for o, rs in per.items():
-        gg = Counter(csm_group(r["stage"]) for r in rs)
+        gg = Counter(r["group"] for r in rs)
         team.append({"label": _owner_name(meta, o), "total": len(rs), **{k: gg[k] for k, *_ in CSM_GROUPS},
-                     "tpv": round(sum(r["tpv"] for r in rs)), "cards": sum(r["cards"] for r in rs)})
+                     "tpv": round(sum(r["tpv"] for r in rs)), "cards": sum(r["cards"] for r in rs), "drill": D(owner=o)})
     team.sort(key=lambda x: -x["total"])
     by_stage = defaultdict(Counter)
     for r in rows:
-        by_stage[r["stage"] or "No stage"][r["tier"]] += 1
-    stage_rows = sorted(({"label": s, "parts": [c["KA"], c["SMB"], c[None]], "total": sum(c.values())} for s, c in by_stage.items()),
+        by_stage[r["stage"]][r["tier"]] += 1
+    stage_rows = sorted(({"label": s or "No stage", "parts": [c["KA"], c["SMB"], c[None]], "total": sum(c.values()), "drill": D(stage=s)} for s, c in by_stage.items()),
                         key=lambda x: CSM_ORDER.index(x["label"]) if x["label"] in CSM_ORDER else 99)
     churn = defaultdict(lambda: {"KA": 0, "SMB": 0, "none": 0, "total": 0, "tpv": 0.0})
     for r in rows:
-        c = churn[r["churn"] or "No churn reason"]
+        c = churn[r["churn"]]
         c["KA" if r["tier"] == "KA" else "SMB" if r["tier"] == "SMB" else "none"] += 1
         c["total"] += 1
         c["tpv"] += r["tpv"]
-    churn_rows = sorted(({"label": k, **v, "tpv": round(v["tpv"])} for k, v in churn.items()), key=lambda x: -x["total"])
+    churn_rows = sorted(({"label": k or "No churn reason", **v, "tpv": round(v["tpv"]), "drill": D(churn=k)} for k, v in churn.items()), key=lambda x: -x["total"])
 
     return {
         "filters": filters,
@@ -310,26 +340,26 @@ def compute_csm(raw, args, today, cfg):
         "sections": [
             {"id": "overview", "title": "Overview", "blocks": [
                 {"type": "tiles", "title": "Accounts", "tiles": [
-                    {"label": "Accounts", "value": len(rows), "note": "CSM records", "tone": "hero"},
-                    {"label": "Onboarding", "value": g["onboarding"], "note": "KYB approved, card ordered, wallet funded"},
-                    {"label": "Active/Healthy", "value": g["active"], "note": "Stage Active/Healthy", "tone": "ok"},
-                    {"label": "Churn risk", "value": g["risk"], "note": "3+ or 14+ days", "tone": "warn"},
-                    {"label": "Churned or lost", "value": g["lost"], "note": "Churned 30+ days or Customer Lost", "tone": "bad"},
+                    {"label": "Accounts", "value": len(rows), "note": "CSM records", "tone": "hero", "drill": D()},
+                    {"label": "Onboarding", "value": g["onboarding"], "note": "KYB approved, card ordered, wallet funded", "drill": D(group="onboarding")},
+                    {"label": "Active/Healthy", "value": g["active"], "note": "Stage Active/Healthy", "tone": "ok", "drill": D(group="active")},
+                    {"label": "Churn risk", "value": g["risk"], "note": "3+ or 14+ days", "tone": "warn", "drill": D(group="risk")},
+                    {"label": "Churned or lost", "value": g["lost"], "note": "Churned 30+ days or Customer Lost", "tone": "bad", "drill": D(group="lost")},
                     {"label": "Monthly TPV", "value": round(sum(r["tpv"] for r in rows)), "fmt": "sar", "note": "SAR, sum of Monthly TPV", "tone": "ok"},
                     {"label": "Active cards", "value": sum(r["cards"] for r in rows), "note": "Sum of Active Cards"}]},
                 {"type": "tiles", "title": "Client tier", "tiles": [
-                    {"label": "KA", "value": tiers["KA"], "note": "Client Tier KA"},
-                    {"label": "SMB", "value": tiers["SMB"], "note": "Client Tier SMB"},
-                    {"label": "No tier", "value": tiers[None], "note": "Client Tier empty", "tone": "warn"}]},
-                {"type": "stack", "title": "Accounts by stage", "legend": TIERS, "rows": stage_rows},
-                {"type": "bars", "title": "Top churn reasons", "tone": "bad", "rows": [{"label": c["label"], "value": c["total"]} for c in churn_rows if c["label"] != "No churn reason"][:12]},
+                    {"label": "KA", "value": tiers["KA"], "note": "Client Tier KA", "drill": D(tier="KA")},
+                    {"label": "SMB", "value": tiers["SMB"], "note": "Client Tier SMB", "drill": D(tier="SMB")},
+                    {"label": "No tier", "value": tiers[None], "note": "Client Tier empty", "tone": "warn", "drill": D(tier=None)}]},
+                {"type": "stack", "title": "Accounts by stage", "legend": [("KA", "KA", "slate"), ("SMB", "SMB", "silver"), ("__none__", "No tier", "muted")], "part_key": "tier", "rows": stage_rows},
+                {"type": "bars", "title": "Top churn reasons", "tone": "bad", "rows": [{"label": c["label"], "value": c["total"], "drill": c["drill"]} for c in churn_rows if c["label"] != "No churn reason"][:12]},
             ]},
             {"id": "team", "title": "By CSM", "blocks": [
-                {"type": "stack", "title": "Accounts per CSM", "legend": CSM_GROUPS,
-                 "rows": [{"label": t["label"], "parts": [t[k] for k, *_ in CSM_GROUPS], "total": t["total"]} for t in team]},
-                {"type": "table", "title": "Each CSM’s accounts", "columns": [["label", "CSM"], ["total", "Accounts", "n"]] + [[k, l, "n"] for k, l, _ in CSM_GROUPS] + [["tpv", "Monthly TPV", "sar"], ["cards", "Active cards", "n"]], "rows": team}]},
+                {"type": "stack", "title": "Accounts per CSM", "legend": CSM_GROUPS, "part_key": "group",
+                 "rows": [{"label": t["label"], "parts": [t[k] for k, *_ in CSM_GROUPS], "total": t["total"], "drill": t["drill"]} for t in team]},
+                {"type": "table", "title": "Each CSM’s accounts", "columns": [["label", "CSM"], ["total", "Accounts", "n", {}]] + [[k, l, "n", {"group": k}] for k, l, _ in CSM_GROUPS] + [["tpv", "Monthly TPV", "sar"], ["cards", "Active cards", "n"]], "rows": team}]},
             {"id": "churn", "title": "Churn reasons", "blocks": [
-                {"type": "table", "title": "Every churn reason by client tier", "columns": [["label", "Churn reason"], ["KA", "KA", "n"], ["SMB", "SMB", "n"], ["none", "No tier", "n"], ["total", "Accounts", "n"], ["tpv", "Monthly TPV", "sar"]], "rows": churn_rows}]},
+                {"type": "table", "title": "Every churn reason by client tier", "columns": [["label", "Churn reason"], ["KA", "KA", "n", {"tier": "KA"}], ["SMB", "SMB", "n", {"tier": "SMB"}], ["none", "No tier", "n", {"tier": "__none__"}], ["total", "Accounts", "n", {}], ["tpv", "Monthly TPV", "sar"]], "rows": churn_rows}]},
         ],
         "notes": ["Accounts are records of the CSMs object whose owner’s main HubSpot team is CSMs, created in the picked create-date range and, if picked, assigned in the assign-date range.",
                   "Onboarding: KYB Approved, First Card Ordered, Wallet Funded. Churn risk: the 3+ and 14+ day stages. Churned or lost: Churned (30+ Days) and Customer Lost.",
@@ -347,6 +377,38 @@ def _bars(counter):
 
 
 COMPUTE = {"sdr": compute_sdr, "bdm": compute_bdm, "csm": compute_csm}
+FILTER = {"sdr": filter_sdr, "bdm": filter_bdm, "csm": filter_csm}
+DRILL_FIELDS = {
+    "sdr": {"owner", "group", "tier", "source", "status"},
+    "bdm": {"owner", "outcome", "tier", "source", "stage_id", "contact_owner", "pipeline"},
+    "csm": {"owner", "group", "tier", "stage", "churn"},
+}
+PAGE = 50
+
+
+def drill(dash, raw, args, spec, page, cfg):
+    """The records behind one number: same filters as the dashboard, plus the clicked number's spec."""
+    today = datetime.now(ZoneInfo(cfg["timezone"])).date()
+    rows, *_ = FILTER[dash](raw, args, today, cfg)
+    spec = {k: v for k, v in spec.items() if k in DRILL_FIELDS[dash]}
+    rows = [r for r in rows if all(_match(r.get(k), v) for k, v in spec.items())]
+    rows.sort(key=lambda r: (r.get("created") or "", r["id"]), reverse=True)
+    meta = raw["meta"]
+    stages = meta.get("stages", {})
+    start = max(0, page) * PAGE
+    out = []
+    for r in rows[start:start + PAGE]:
+        item = {"id": r["id"], "created": r.get("created"), "owner": _owner_name(meta, r.get("owner"))}
+        if dash == "sdr":
+            item.update(status=r["status"] or "No status", source=r["source"] or "No source", tier=r["tier"] or "No tier")
+        elif dash == "bdm":
+            item.update(stage=stages.get(r["stage_id"], {}).get("label", "No stage") if r["stage_id"] else "No stage",
+                        pipeline=r["pipeline"] or "—", source=r["source"] or "No source", tier=r["tier"] or "No tier",
+                        amount=round(r["amount"]) if cfg["include_amounts"] else None)
+        else:
+            item.update(stage=r["stage"] or "No stage", tier=r["tier"] or "No tier", churn=r["churn"] or "—", tpv=round(r["tpv"]))
+        out.append(item)
+    return {"total": len(rows), "page": page, "pages": (len(rows) + PAGE - 1) // PAGE, "items": out}
 
 
 def compute(dash, raw, args, cfg):

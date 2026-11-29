@@ -140,3 +140,23 @@ input[type=email], input[type=password], input[type=text], select.plain { font: 
 .notes summary { cursor: pointer; color: var(--muted); font-size: 14px; }
 .notes ul { color: var(--muted); font-size: 14px; max-width: 80ch; }
 .empty-msg { color: var(--muted); font-size: 14px; margin: 0; padding: 8px 0; }
+
+/* ---------- clickable numbers and the list panel ---------- */
+[hidden] { display: none !important; }
+.num { all: unset; cursor: pointer; border-radius: 4px; text-decoration: underline dotted; text-underline-offset: 4px; text-decoration-color: var(--silver-2); }
+.num:hover { text-decoration: underline; text-decoration-color: currentColor; }
+.num:focus-visible { outline: 2px solid var(--slate); outline-offset: 2px; }
+.track i.seg { cursor: pointer; }
+.track i.seg:hover { filter: brightness(1.15); }
+.drill { position: fixed; inset: 0; z-index: 50; }
+.drill-shade { position: absolute; inset: 0; background: rgba(17, 21, 33, .45); }
+.drill-box { position: absolute; top: 0; right: 0; height: 100%; width: min(980px, 100%); background: var(--paper); box-shadow: -8px 0 24px rgba(0,0,0,.18); padding: 20px 24px; display: flex; flex-direction: column; gap: 12px; overflow-y: auto; }
+.drill-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+.drill-head h2 { font-size: 20px; }
+.drill-close { all: unset; cursor: pointer; font-size: 28px; line-height: 1; padding: 4px 10px; border-radius: 8px; }
+.drill-close:hover { background: var(--line); }
+.drill-sub { margin: 0; color: var(--muted); font-size: 14px; }
+.drill .table { background: var(--panel); }
+.rec { color: var(--ink); font-weight: 600; text-decoration: underline; text-underline-offset: 3px; }
+.rec::after { content: " ↗"; color: var(--muted); font-weight: 400; }
+.drill .btn { align-self: flex-start; }

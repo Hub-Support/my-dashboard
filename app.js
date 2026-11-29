@@ -15,6 +15,17 @@
   };
   const toneClass = (t) => 'c-' + (t || 'slate');
 
+  // A number that opens the list of records behind it.
+  function num(tag, cls, value, kind, spec, title) {
+    if (!spec || !value || kind === 'sar' || kind === 'hours' || kind === 'pct') return el(tag, cls, fmt(value, kind));
+    const b = el('button', 'num' + (cls ? ' ' + cls : ''), fmt(value, kind));
+    b.type = 'button';
+    b.title = 'Show these records';
+    b.addEventListener('click', () => openList(spec, title, value));
+    if (tag === 'b') { const w = el('b', cls); w.append(b); b.className = 'num'; return w; }
+    return b;
+  }
+
   const params = new URLSearchParams(location.search);
   let section = (location.hash || '').slice(1);
   let timer = null;
@@ -99,7 +110,7 @@
     const g = el('div', 'tiles');
     for (const t of list) {
       const c = el('div', 'tile' + (t.tone ? ' ' + t.tone : ''));
-      c.append(el('span', null, t.label), el('b', null, fmt(t.value, t.fmt)));
+      c.append(el('span', null, t.label), num('b', null, t.value, t.fmt, t.drill, t.label));
       if (t.note) c.append(el('small', null, t.note));
       g.append(c);
     }
@@ -127,10 +138,19 @@
         const seg = el('i', toneClass(b.legend[i][2]));
         seg.style.width = (100 * v / r.total) + '%';
         seg.title = `${b.legend[i][1]}: ${fmt(v)}`;
+        if (r.drill && b.part_key) {
+          seg.classList.add('seg');
+          seg.setAttribute('role', 'button');
+          seg.tabIndex = 0;
+          const spec = { ...r.drill, [b.part_key]: b.legend[i][0] };
+          const go = () => openList(spec, `${r.label} · ${b.legend[i][1]}`, v);
+          seg.addEventListener('click', go);
+          seg.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); go(); } });
+        }
         track.append(seg);
       });
       wrap.append(track);
-      row.append(name, wrap, el('b', null, fmt(r.total)));
+      row.append(name, wrap, num('b', null, r.total, null, r.drill, r.label));
       list.append(row);
     }
     if (!b.rows.length) list.append(el('p', 'empty-msg', 'Nothing matches these filters.'));
@@ -150,7 +170,7 @@
       const wrap = el('span'); const track = el('span', 'track'); const bar = el('i', toneClass(b.tone || 'slate'));
       bar.style.width = '100%'; track.style.width = (100 * r.value / max) + '%';
       track.append(bar); wrap.append(track);
-      row.append(name, wrap, el('b', null, fmt(r.value)));
+      row.append(name, wrap, num('b', null, r.value, null, r.drill, `${b.title} · ${r.label}`));
       list.append(row);
     }
     if (!rows.length) list.append(el('p', 'empty-msg', 'Nothing matches these filters.'));
@@ -168,12 +188,87 @@
     const tbody = el('tbody');
     for (const r of b.rows) {
       const tr = el('tr');
-      for (const [key, , kind] of b.columns) tr.append(el('td', kind ? 'n' : null, fmt(r[key], kind)));
+      for (const [key, label, kind, extra] of b.columns) {
+        const td = el('td', kind ? 'n' : null);
+        if (extra && r.drill) td.append(num('span', null, r[key], kind, { ...r.drill, ...extra }, `${r.label} · ${label}`));
+        else td.textContent = fmt(r[key], kind);
+        tr.append(td);
+      }
       tbody.append(tr);
     }
     if (!b.rows.length) { const tr = el('tr'); const td = el('td', 'muted', 'Nothing matches these filters.'); td.colSpan = b.columns.length; tr.append(td); tbody.append(tr); }
     t.append(thead, tbody); wrap.append(t); card.append(wrap);
     return card;
+  }
+
+  // ---------- list panel
+  const COLS = {
+    sdr: [['created', 'Created'], ['owner', 'SDR'], ['status', 'Lead status'], ['source', 'Lead source'], ['tier', 'Tier']],
+    bdm: [['created', 'Created'], ['owner', 'BDM'], ['stage', 'Stage'], ['pipeline', 'Pipeline'], ['source', 'Lead source'], ['tier', 'Tier'], ['amount', 'Amount', 'sar']],
+    csm: [['created', 'Created'], ['owner', 'CSM'], ['stage', 'Stage'], ['tier', 'Tier'], ['churn', 'Churn reason'], ['tpv', 'Monthly TPV', 'sar']],
+  };
+  let panel = null;
+  let lastFocus = null;
+
+  function buildPanel() {
+    const wrap = el('div', 'drill'); wrap.hidden = true;
+    const shade = el('div', 'drill-shade');
+    const box = el('aside', 'drill-box');
+    box.setAttribute('role', 'dialog'); box.setAttribute('aria-modal', 'true'); box.setAttribute('aria-labelledby', 'drill-title');
+    const head = el('div', 'drill-head');
+    const h = el('h2', null); h.id = 'drill-title';
+    const close = el('button', 'drill-close', '×'); close.type = 'button'; close.setAttribute('aria-label', 'Close');
+    head.append(h, close);
+    const sub = el('p', 'drill-sub');
+    const body = el('div', 'tablewrap');
+    const more = el('button', 'btn ghost', 'Show more'); more.type = 'button'; more.hidden = true;
+    box.append(head, sub, body, more);
+    wrap.append(shade, box);
+    document.body.append(wrap);
+    const hide = () => { wrap.hidden = true; if (lastFocus) lastFocus.focus(); };
+    shade.addEventListener('click', hide); close.addEventListener('click', hide);
+    document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !wrap.hidden) hide(); });
+    return { wrap, h, sub, body, more, close };
+  }
+
+  async function openList(spec, title, count) {
+    panel = panel || buildPanel();
+    lastFocus = document.activeElement;
+    panel.wrap.hidden = false;
+    panel.h.textContent = title;
+    panel.sub.textContent = `Loading ${fmt(count)} records…`;
+    panel.body.replaceChildren();
+    panel.more.hidden = true;
+    panel.close.focus();
+    const cols = COLS[dash];
+    const t = el('table', 'table');
+    const hr = el('tr'); hr.append(el('th', null, 'Name'));
+    for (const [, label, kind] of cols) hr.append(el('th', kind ? 'n' : null, label));
+    const thead = el('thead'); thead.append(hr);
+    const tbody = el('tbody');
+    t.append(thead, tbody);
+    panel.body.append(t);
+    let page = 0;
+    const loadPage = async () => {
+      const q = new URLSearchParams(params); q.set('d', JSON.stringify(spec)); q.set('page', page);
+      const res = await fetch(`/api/drill/${encodeURIComponent(dash)}?${q}`, { credentials: 'same-origin' });
+      const data = await res.json().catch(() => ({ error: 'The list didn’t load.' }));
+      if (!res.ok) { panel.sub.textContent = data.error || 'The list didn’t load.'; return; }
+      for (const it of data.items) {
+        const tr = el('tr');
+        const td = el('td');
+        if (it.url) { const a = el('a', 'rec', it.name); a.href = it.url; a.target = '_blank'; a.rel = 'noopener noreferrer'; td.append(a); }
+        else td.textContent = it.name;
+        tr.append(td);
+        for (const [key, , kind] of cols) tr.append(el('td', kind ? 'n' : null, fmt(it[key], kind)));
+        tbody.append(tr);
+      }
+      const shown = Math.min((page + 1) * 50, data.total);
+      panel.sub.textContent = `${fmt(data.total)} records, newest first. Showing ${fmt(shown)}. Click a name to open it in HubSpot.`;
+      panel.more.hidden = page + 1 >= data.pages;
+    };
+    panel.more.onclick = async () => { page += 1; panel.more.disabled = true; await loadPage(); panel.more.disabled = false; };
+    await loadPage();
   }
 
   function ago(ms) {

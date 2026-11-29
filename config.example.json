@@ -14,6 +14,9 @@
   "_teams": "HubSpot team IDs. Only records whose owner's main team is this team are pulled.",
   "teams": { "sdr": "70042510", "bdm": "70045867", "csm": "85444158" },
   "csm_object": "p49180381_csms",
+  "_links": "Used for the links to HubSpot records when the key can't look them up itself.",
+  "portal_id": "49180381",
+  "csm_type_id": "2-62295870",
 
   "include_amounts": true,
   "_stages": "Optional: deal stage IDs to count as won or lost when the pipeline settings don't mark them closed.",
