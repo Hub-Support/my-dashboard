@@ -265,7 +265,7 @@
   const COLS = {
     sdr: [['created', 'Created'], ['owner', 'SDR'], ['status', 'Lead status'], ['source', 'Lead source'], ['tier', 'Tier']],
     bdm: [['created', 'Created'], ['owner', 'BDM'], ['stage', 'Stage'], ['pipeline', 'Pipeline'], ['source', 'Lead source'], ['tier', 'Tier'], ['amount', 'Amount', 'sar']],
-    csm: [['owner', 'CSM'], ['stage', 'Stage'], ['tier', 'Tier'], ['client_status', 'Client status'], ['first_tx', 'First transaction'], ['last_tx', 'Last transaction'], ['tpv', 'Monthly TPV', 'sar']],
+    csm: [['owner', 'CSM'], ['stage', 'Stage'], ['tier', 'Tier'], ['client_status', 'Client status'], ['first_tx', 'First transaction'], ['last_tx', 'Last transaction'], ['capital', 'CR capital', 'sar'], ['tpv', 'Monthly TPV', 'sar']],
   };
   let panel = null;
   let lastFocus = null;

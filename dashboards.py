@@ -307,7 +307,9 @@ def filter_csm(raw, args, today, cfg):
         if not (in_range(r["created"], crng) and in_range(r["assigned"], arng)):
             continue
         active = (r.get("client_status") or "").upper() == "ACTIVE"
+        cap = r.get("capital")
         base.append({**r, "id": k, "group": csm_group(r["stage"]), "active_client": "yes" if active else "no",
+                     "cap_tier": None if cap is None else ("KA" if cap >= 15_000_000 else "SMB"),
                      "activated": "yes" if active and (r.get("first_tx") or r.get("last_tx")) else "no"})
 
     owners = Counter(r["owner"] for r in base)
@@ -335,6 +337,7 @@ def compute_csm(raw, args, today, cfg):
     g = Counter(r["group"] for r in rows)
     tiers = Counter(r["tier"] for r in rows)
     kyb_n = sum(1 for r in rows if r["active_client"] == "yes")
+    caps = Counter(r["cap_tier"] for r in rows)
     act_n = sum(1 for r in rows if r["activated"] == "yes")
     per = defaultdict(list)
     for r in rows:
@@ -400,6 +403,9 @@ def compute_csm(raw, args, today, cfg):
                     {"label": "KA", "value": tiers["KA"], "note": "Client Tier KA", "drill": D(tier="KA")},
                     {"label": "SMB", "value": tiers["SMB"], "note": "Client Tier SMB", "drill": D(tier="SMB")},
                     {"label": "No tier", "value": tiers[None], "note": "Client Tier empty", "tone": "warn", "drill": D(tier=None)}]},
+                {"type": "tiles", "title": "CR capital", "tiles": [
+                    {"label": "KA by CR capital", "value": caps["KA"], "note": "Capital 15M SAR or more", "drill": D(cap_tier="KA")},
+                    {"label": "SMB by CR capital", "value": caps["SMB"], "note": "Capital under 15M SAR", "drill": D(cap_tier="SMB")}]},
                 _tier_pie(rows, "KA", "KA"),
                 _tier_pie(rows, "SMB", "SMB"),
                 {"type": "stack", "title": "Accounts by stage", "legend": [("KA", "KA", "slate"), ("SMB", "SMB", "silver"), ("__none__", "No tier", "muted")], "part_key": "tier", "rows": stage_rows},
@@ -407,8 +413,9 @@ def compute_csm(raw, args, today, cfg):
                 {"type": "stack", "title": "Accounts per CSM", "legend": CSM_GROUPS, "part_key": "group",
                  "rows": [{"label": t["label"], "parts": [t[k] for k, *_ in CSM_GROUPS], "total": t["total"], "drill": t["drill"]} for t in team]},
                 {"type": "table", "title": "Every CSM by stage, with activation", "compact": True, "columns": breakdown_cols, "rows": breakdown},
-                {"type": "table", "title": "Every churn reason by client tier", "columns": [["label", "Churn reason"], ["KA", "KA", "n", {"tier": "KA"}], ["SMB", "SMB", "n", {"tier": "SMB"}], ["none", "No tier", "n", {"tier": "__none__"}], ["total", "Accounts", "n", {}], ["tpv", "Monthly TPV", "sar"]], "rows": churn_rows},
             ]},
+            {"id": "churn", "title": "Churn reasons", "blocks": [
+                {"type": "table", "title": "Every churn reason by client tier", "columns": [["label", "Churn reason"], ["KA", "KA", "n", {"tier": "KA"}], ["SMB", "SMB", "n", {"tier": "SMB"}], ["none", "No tier", "n", {"tier": "__none__"}], ["total", "Accounts", "n", {}], ["tpv", "Monthly TPV", "sar"]], "rows": churn_rows}]},
         ],
         "notes": ["Accounts are records of the CSMs object whose owner’s main HubSpot team is CSMs, created in the picked create-date range and, if picked, assigned in the assign-date range.",
                   "Onboarding: KYB Approved, First Card Ordered, Wallet Funded. Churn risk: the 3+ and 14+ day stages. Churned or lost: Churned (30+ Days) and Customer Lost.",
@@ -431,7 +438,7 @@ FILTER = {"sdr": filter_sdr, "bdm": filter_bdm, "csm": filter_csm}
 DRILL_FIELDS = {
     "sdr": {"owner", "group", "tier", "source", "status"},
     "bdm": {"owner", "outcome", "tier", "source", "stage_id", "contact_owner", "pipeline"},
-    "csm": {"owner", "group", "tier", "stage", "churn", "activated", "active_client"},
+    "csm": {"owner", "group", "tier", "stage", "churn", "activated", "active_client", "cap_tier"},
 }
 PAGE = 50
 
@@ -457,7 +464,8 @@ def drill(dash, raw, args, spec, page, cfg):
                         amount=round(r["amount"]) if cfg["include_amounts"] else None)
         else:
             item.update(stage=r["stage"] or "No stage", tier=r["tier"] or "No tier", client_status=(r.get("client_status") or "—").title(),
-                        first_tx=r.get("first_tx") or "—", last_tx=r.get("last_tx") or "—", tpv=round(r["tpv"]))
+                        first_tx=r.get("first_tx") or "—", last_tx=r.get("last_tx") or "—", tpv=round(r["tpv"]),
+                        capital=round(r["capital"]) if r.get("capital") is not None else None)
         out.append(item)
     return {"total": len(rows), "page": page, "pages": (len(rows) + PAGE - 1) // PAGE, "items": out}
 
@@ -520,6 +528,8 @@ HELP = {
         "Activation rate": "Transacting ÷ accounts whose KYB Status (Client status) is Active.",
         "CSM": "The account owner.",
         "Churn reason": "The account’s Churn Reason field.",
+        "KA by CR capital": "Accounts whose Capital (SAR), the commercial-registration capital from KYC, is 15,000,000 SAR or more. Accounts with no capital recorded aren’t counted.",
+        "SMB by CR capital": "Accounts whose Capital (SAR) is under 15,000,000 SAR. Accounts with no capital recorded aren’t counted.",
     },
 }
 
