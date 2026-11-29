@@ -1,0 +1,15 @@
+{% extends "base.html" %}
+{% block title %}{{ meta.title }} · Darb dashboards{% endblock %}
+{% block main %}
+<div class="dash" id="dash" data-dash="{{ dash }}">
+  <div class="bar">
+    <h1>{{ meta.title }}</h1>
+    <div class="filters" id="filters"></div>
+  </div>
+  <p class="take" id="summary"><span class="skel">Loading from the latest HubSpot pull…</span></p>
+  <p class="sync" id="sync"></p>
+  <div id="sections"></div>
+  <details class="notes" id="notes" hidden><summary>How these numbers are counted</summary><ul></ul></details>
+</div>
+{% endblock %}
+{% block scripts %}<script src="{{ url_for('static', filename='app.js') }}"></script>{% endblock %}

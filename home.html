@@ -1,0 +1,20 @@
+{% extends "base.html" %}
+{% block main %}
+<section class="pick">
+  <h1>Choose a dashboard</h1>
+  <p>Which dashboard do you want to open?</p>
+  {% for key in allowed %}
+  <a class="pickcard{% if loop.first %} lead{% endif %}" href="{{ url_for('dashboard', dash=key) }}">
+    <span class="ic" aria-hidden="true">{{ dashboards[key].title[0] }}</span>
+    <span><b>{{ dashboards[key].title }}</b><small>{{ dashboards[key].blurb }}</small></span>
+    <span class="chev" aria-hidden="true">›</span>
+  </a>
+  {% else %}
+  <p class="flash error">No dashboards are switched on for your account yet. Ask an admin to add one.</p>
+  {% endfor %}
+  {% if user.role == 'admin' %}
+  <p class="grp">Manage the platform</p>
+  <a class="pickcard" href="{{ url_for('admin') }}"><span class="ic alt" aria-hidden="true">A</span><span><b>Admin panel</b><small>People, roles, who can open each dashboard, data refresh and the audit log.</small></span><span class="chev" aria-hidden="true">›</span></a>
+  {% endif %}
+</section>
+{% endblock %}

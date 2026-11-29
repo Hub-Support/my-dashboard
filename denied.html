@@ -1,0 +1,9 @@
+{% extends "base.html" %}
+{% block title %}No access · Darb dashboards{% endblock %}
+{% block main %}
+<section class="empty">
+  <h1>You don’t have access to this</h1>
+  <p>{% if reason == 'cloudflare' %}Open this dashboard from its company link so you can sign in with your work email first.{% elif user %}Ask an admin to add this dashboard to your account.{% else %}Your email isn’t on the list of people who can open these dashboards. Ask an admin to add you.{% endif %}</p>
+  {% if user %}<p><a class="btn" href="{{ url_for('home') }}">Back to all dashboards</a></p>{% endif %}
+</section>
+{% endblock %}
