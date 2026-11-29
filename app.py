@@ -10,15 +10,21 @@ from datetime import timedelta
 from functools import wraps
 from urllib.parse import urlparse
 
-from flask import Flask, abort, flash, g, jsonify, redirect, render_template, request, session, url_for
+from flask import Flask, abort, flash, g, jsonify, redirect, render_template, request, send_from_directory, session, url_for
+from jinja2 import FileSystemLoader
 
 import auth
 import cf_access
 from dashboards import DASHBOARDS, compute
-from settings import load_config, secret_key
+from settings import BASE, load_config, secret_key
 from sync import Scheduler, Store
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+
+# Page and style files are found in templates/ and static/, or loose next to app.py (for uploads where the folders got lost).
+TEMPLATE_DIRS = [str(BASE / "templates"), str(BASE / "templates "), str(BASE)]
+STATIC_FILES = {"app.css", "app.js", "admin.js"}
+STATIC_DIRS = [BASE / "static", BASE / "static ", BASE]
 
 CSP = ("default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; "
        "frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'")
@@ -26,7 +32,8 @@ CSP = ("default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' 
 
 def create_app(start_sync=True):
     cfg = load_config()
-    app = Flask(__name__)
+    app = Flask(__name__, static_folder=None)
+    app.jinja_loader = FileSystemLoader(TEMPLATE_DIRS)
     app.config.update(SECRET_KEY=secret_key(), SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE="Strict",
                       SESSION_COOKIE_SECURE=cfg.get("secure_cookies", True),
                       PERMANENT_SESSION_LIFETIME=timedelta(hours=int(cfg["session_hours"])))
@@ -138,6 +145,16 @@ def create_app(start_sync=True):
         return redirect(url_for("login"))
 
     # ------------------------------------------------------------------ pages
+    @app.get("/static/<path:filename>", endpoint="static")
+    def static_file(filename):
+        if filename not in STATIC_FILES:
+            abort(404)
+        for d in STATIC_DIRS:
+            if (d / filename).is_file():
+                resp = send_from_directory(d, filename, max_age=3600)
+                return resp
+        abort(404)
+
     @app.get("/healthz")
     def healthz():
         return "ok", 200, {"Content-Type": "text/plain"}
