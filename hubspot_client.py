@@ -50,9 +50,22 @@ class HubSpot:
             if r.status_code == 403:
                 raise HubSpotError(f"The key is missing a scope for {path} (403).")
             if not r.ok:
-                raise HubSpotError(f"{method} {path} failed with {r.status_code}.")
+                raise HubSpotError(f"{method} {path} failed with {r.status_code}: {self._why(r)}")
             return r.json() if r.text else {}
         raise HubSpotError(f"{method} {path} kept failing after retries.")
+
+    @staticmethod
+    def _why(r):
+        """HubSpot's own explanation of a refused call, without echoing anything we sent."""
+        try:
+            j = r.json()
+        except ValueError:
+            return "no details"
+        msg = str(j.get("message") or j.get("category") or "no details")
+        errs = j.get("errors") or []
+        if errs and isinstance(errs, list):
+            msg += " | " + "; ".join(str(e.get("message", ""))[:160] for e in errs[:3])
+        return msg[:500]
 
     # ------------------------------------------------------------------ lookups
     def owners(self):

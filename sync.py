@@ -65,6 +65,7 @@ class Store:
         self.thread = None
         self.raw = None
         self.state = {"status": "idle", "message": "", "error": None}
+        self.failed_at = 0.0
         self._load()
 
     # ------------------------------------------------------------------ cache file
@@ -173,9 +174,11 @@ class Store:
                      len(data["sdr"]), len(data["bdm"]), len(data["csm"]))
         except HubSpotError as e:
             log.error("Pull failed: %s", e)
+            self.failed_at = time.time()
             self.set(status="error", error=str(e), message="")
         except Exception as e:  # keep serving the previous data and show the problem
             log.error("Pull failed: %s\n%s", type(e).__name__, traceback.format_exc(limit=3))
+            self.failed_at = time.time()
             self.set(status="error", error=f"{type(e).__name__}: the pull stopped; see the server log.", message="")
 
     # ------------------------------------------------------------------ shaping
@@ -286,6 +289,8 @@ class Scheduler:
             cfg = load_config()
             now = datetime.now(tz)
             self.store.expire_stale(cfg)
+            if time.time() - self.store.failed_at < 15 * 60:
+                continue  # after a failed pull, wait 15 minutes before trying again
             if self._full_due(now, cfg):
                 self.store.start(full=True)
             elif now >= next_change:
