@@ -90,7 +90,7 @@
       let grid = null;
       for (const b of s.blocks) {
         if (b.type === 'tiles') { grid = null; sec.append(el('h2', 'blocktitle', b.title), tiles(b.tiles)); continue; }
-        const card = b.type === 'table' ? table(b) : b.type === 'stack' ? stack(b) : bars(b);
+        const card = b.type === 'table' ? table(b) : b.type === 'stack' ? stack(b) : b.type === 'pie' ? pie(b) : bars(b);
         if (b.type === 'table') { grid = null; sec.append(card); continue; }
         if (!grid) { grid = el('div', 'grid'); sec.append(grid); }
         grid.append(card);
@@ -155,6 +155,58 @@
     }
     if (!b.rows.length) list.append(el('p', 'empty-msg', 'Nothing matches these filters.'));
     card.append(list);
+    return card;
+  }
+
+  function pie(b) {
+    const card = el('div', 'card');
+    card.append(el('h3', null, b.title));
+    if (!b.total) { card.append(el('p', 'empty-msg', 'No accounts match these filters.')); return card; }
+    const box = el('div', 'pie');
+    const NS = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(NS, 'svg');
+    svg.setAttribute('viewBox', '-1.1 -1.1 2.2 2.2');
+    svg.setAttribute('role', 'img');
+    svg.setAttribute('aria-label', `${b.title}: ${b.slices.map((s) => `${s.label} ${s.value} (${s.pct}%)`).join(', ')}`);
+    let a0 = -Math.PI / 2;
+    for (const s of b.slices) {
+      const frac = s.value / b.total;
+      const a1 = a0 + frac * 2 * Math.PI;
+      let shape;
+      if (frac >= 0.9999) {
+        shape = document.createElementNS(NS, 'circle'); shape.setAttribute('r', '1');
+      } else {
+        shape = document.createElementNS(NS, 'path');
+        const large = a1 - a0 > Math.PI ? 1 : 0;
+        shape.setAttribute('d', `M0 0 L${Math.cos(a0)} ${Math.sin(a0)} A1 1 0 ${large} 1 ${Math.cos(a1)} ${Math.sin(a1)} Z`);
+      }
+      shape.setAttribute('fill', s.color);
+      shape.setAttribute('stroke', '#ffffff'); shape.setAttribute('stroke-width', '0.01');
+      const tip = document.createElementNS(NS, 'title'); tip.textContent = `${s.label}: ${fmt(s.value)} (${s.pct}%)`; shape.append(tip);
+      if (s.drill) { shape.classList.add('slice'); shape.addEventListener('click', () => openList(s.drill, `${b.title} · ${s.label}`, s.value)); }
+      svg.append(shape);
+      a0 = a1;
+    }
+    const hole = document.createElementNS(NS, 'circle'); hole.setAttribute('r', '0.58'); hole.setAttribute('fill', '#ffffff'); svg.append(hole);
+    const t1 = document.createElementNS(NS, 'text'); t1.setAttribute('class', 'pie-total'); t1.setAttribute('text-anchor', 'middle'); t1.setAttribute('y', '0.06'); t1.textContent = fmt(b.total);
+    const t2 = document.createElementNS(NS, 'text'); t2.setAttribute('class', 'pie-label'); t2.setAttribute('text-anchor', 'middle'); t2.setAttribute('y', '0.26'); t2.textContent = 'accounts';
+    svg.append(t1, t2);
+    const legend = el('table', 'table pie-legend');
+    const tb = el('tbody');
+    for (const s of b.slices) {
+      const tr = el('tr');
+      const name = el('td'); const sw = el('i', 'sw'); sw.style.background = s.color; name.append(sw, document.createTextNode(' ' + s.label));
+      const n = el('td', 'n'); n.append(num('span', null, s.value, null, s.drill, `${b.title} · ${s.label}`));
+      tr.append(name, n, el('td', 'n muted', s.pct + '%'));
+      tb.append(tr);
+    }
+    const tr = el('tr', 'tot');
+    const n = el('td', 'n'); n.append(num('span', null, b.total, null, b.drill, b.title));
+    tr.append(el('td', null, 'Total'), n, el('td', 'n muted', '100%'));
+    tb.append(tr);
+    legend.append(tb);
+    box.append(svg, legend);
+    card.append(box);
     return card;
   }
 

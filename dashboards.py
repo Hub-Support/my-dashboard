@@ -277,6 +277,23 @@ def csm_group(stage):
     return "other"
 
 
+STAGE_COLORS = {"KYB Approved": "#a9abb5", "First Card Ordered": "#7d8296", "Wallet Funded": "#4a5068", "Active/Healthy": "#2f7d5b",
+                "Churn Risk (3+ Days)": "#e0a43a", "Churn Risk (14+ Days)": "#b7791f", "Churned (30+ Days)": "#c45656", "Customer Lost": "#8e2c2c", None: "#dedee2"}
+
+
+def _pct(part, whole):
+    return round(100 * part / whole, 1) if whole else None
+
+
+def _tier_pie(rows, tier, label):
+    subset = [r for r in rows if r["tier"] == tier]
+    counts = Counter(r["stage"] for r in subset)
+    order = [s for s in CSM_ORDER if counts.get(s)] + sorted(s for s in counts if s and s not in CSM_ORDER) + ([None] if counts.get(None) else [])
+    return {"type": "pie", "title": f"{label} accounts by stage", "total": len(subset), "drill": D(tier=tier),
+            "slices": [{"label": s or "No stage", "value": counts[s], "pct": _pct(counts[s], len(subset)), "color": STAGE_COLORS.get(s, "#9aa0b0"),
+                        "drill": D(tier=tier, stage=s)} for s in order]}
+
+
 CSM_ORDER = ["KYB Approved", "First Card Ordered", "Wallet Funded", "Active/Healthy", "Churn Risk (3+ Days)", "Churn Risk (14+ Days)", "Churned (30+ Days)", "Customer Lost"]
 
 
@@ -285,7 +302,8 @@ def filter_csm(raw, args, today, cfg):
     cpre, apre, filters = _date_filters(args, "", "any")
     crng = date_range(cpre, today, cfg["week_starts_on"]) if cpre != "any" else None
     arng = date_range(apre, today, cfg["week_starts_on"]) if apre != "any" else None
-    base = [{**r, "id": k, "group": csm_group(r["stage"])} for k, r in raw["csm"].items() if in_range(r["created"], crng) and in_range(r["assigned"], arng)]
+    base = [{**r, "id": k, "group": csm_group(r["stage"]), "activated": "yes" if r["cards"] > 0 else "no"}
+            for k, r in raw["csm"].items() if in_range(r["created"], crng) and in_range(r["assigned"], arng)]
 
     owners = Counter(r["owner"] for r in base)
     stage_counts = Counter(r["stage"] for r in base)
@@ -317,7 +335,9 @@ def compute_csm(raw, args, today, cfg):
     team = []
     for o, rs in per.items():
         gg = Counter(r["group"] for r in rs)
-        team.append({"label": _owner_name(meta, o), "total": len(rs), **{k: gg[k] for k, *_ in CSM_GROUPS},
+        act = sum(1 for r in rs if r["activated"] == "yes")
+        team.append({"label": _owner_name(meta, o), "total": len(rs), "activated": act, "activation": _pct(act, len(rs)),
+                     **{k: gg[k] for k, *_ in CSM_GROUPS},
                      "tpv": round(sum(r["tpv"] for r in rs)), "cards": sum(r["cards"] for r in rs), "drill": D(owner=o)})
     team.sort(key=lambda x: -x["total"])
     by_stage = defaultdict(Counter)
@@ -346,24 +366,29 @@ def compute_csm(raw, args, today, cfg):
                     {"label": "Churn risk", "value": g["risk"], "note": "3+ or 14+ days", "tone": "warn", "drill": D(group="risk")},
                     {"label": "Churned or lost", "value": g["lost"], "note": "Churned 30+ days or Customer Lost", "tone": "bad", "drill": D(group="lost")},
                     {"label": "Monthly TPV", "value": round(sum(r["tpv"] for r in rows)), "fmt": "sar", "note": "SAR, sum of Monthly TPV", "tone": "ok"},
-                    {"label": "Active cards", "value": sum(r["cards"] for r in rows), "note": "Sum of Active Cards"}]},
+                    {"label": "Active cards", "value": sum(r["cards"] for r in rows), "note": "Sum of Active Cards"},
+                    {"label": "Activated accounts", "value": sum(1 for r in rows if r["activated"] == "yes"), "note": "At least one active card", "tone": "ok", "drill": D(activated="yes")},
+                    {"label": "Activation rate", "value": _pct(sum(1 for r in rows if r["activated"] == "yes"), len(rows)), "fmt": "pct", "note": "Activated out of all accounts"}]},
                 {"type": "tiles", "title": "Client tier", "tiles": [
                     {"label": "KA", "value": tiers["KA"], "note": "Client Tier KA", "drill": D(tier="KA")},
                     {"label": "SMB", "value": tiers["SMB"], "note": "Client Tier SMB", "drill": D(tier="SMB")},
                     {"label": "No tier", "value": tiers[None], "note": "Client Tier empty", "tone": "warn", "drill": D(tier=None)}]},
+                _tier_pie(rows, "KA", "KA"),
+                _tier_pie(rows, "SMB", "SMB"),
                 {"type": "stack", "title": "Accounts by stage", "legend": [("KA", "KA", "slate"), ("SMB", "SMB", "silver"), ("__none__", "No tier", "muted")], "part_key": "tier", "rows": stage_rows},
                 {"type": "bars", "title": "Top churn reasons", "tone": "bad", "rows": [{"label": c["label"], "value": c["total"], "drill": c["drill"]} for c in churn_rows if c["label"] != "No churn reason"][:12]},
             ]},
             {"id": "team", "title": "By CSM", "blocks": [
                 {"type": "stack", "title": "Accounts per CSM", "legend": CSM_GROUPS, "part_key": "group",
                  "rows": [{"label": t["label"], "parts": [t[k] for k, *_ in CSM_GROUPS], "total": t["total"], "drill": t["drill"]} for t in team]},
-                {"type": "table", "title": "Each CSM’s accounts", "columns": [["label", "CSM"], ["total", "Accounts", "n", {}]] + [[k, l, "n", {"group": k}] for k, l, _ in CSM_GROUPS] + [["tpv", "Monthly TPV", "sar"], ["cards", "Active cards", "n"]], "rows": team}]},
+                {"type": "table", "title": "Each CSM’s accounts", "columns": [["label", "CSM"], ["total", "Accounts", "n", {}], ["activated", "Activated", "n", {"activated": "yes"}], ["activation", "Activation rate", "pct"]] + [[k, l, "n", {"group": k}] for k, l, _ in CSM_GROUPS] + [["tpv", "Monthly TPV", "sar"], ["cards", "Active cards", "n"]], "rows": team}]},
             {"id": "churn", "title": "Churn reasons", "blocks": [
                 {"type": "table", "title": "Every churn reason by client tier", "columns": [["label", "Churn reason"], ["KA", "KA", "n", {"tier": "KA"}], ["SMB", "SMB", "n", {"tier": "SMB"}], ["none", "No tier", "n", {"tier": "__none__"}], ["total", "Accounts", "n", {}], ["tpv", "Monthly TPV", "sar"]], "rows": churn_rows}]},
         ],
         "notes": ["Accounts are records of the CSMs object whose owner’s main HubSpot team is CSMs, created in the picked create-date range and, if picked, assigned in the assign-date range.",
                   "Onboarding: KYB Approved, First Card Ordered, Wallet Funded. Churn risk: the 3+ and 14+ day stages. Churned or lost: Churned (30+ Days) and Customer Lost.",
-                  "Monthly TPV and Active Cards are summed from each record’s own fields."],
+                  "Monthly TPV and Active Cards are summed from each record’s own fields.",
+                  "Activation rate: accounts with at least one active card, out of all accounts in view."],
     }
 
 
@@ -381,7 +406,7 @@ FILTER = {"sdr": filter_sdr, "bdm": filter_bdm, "csm": filter_csm}
 DRILL_FIELDS = {
     "sdr": {"owner", "group", "tier", "source", "status"},
     "bdm": {"owner", "outcome", "tier", "source", "stage_id", "contact_owner", "pipeline"},
-    "csm": {"owner", "group", "tier", "stage", "churn"},
+    "csm": {"owner", "group", "tier", "stage", "churn", "activated"},
 }
 PAGE = 50
 

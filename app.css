@@ -160,3 +160,22 @@ input[type=email], input[type=password], input[type=text], select.plain { font: 
 .rec { color: var(--ink); font-weight: 600; text-decoration: underline; text-underline-offset: 3px; }
 .rec::after { content: " ↗"; color: var(--muted); font-weight: 400; }
 .drill .btn { align-self: flex-start; }
+
+/* ---------- pie charts ---------- */
+.pie { display: grid; grid-template-columns: minmax(140px, 200px) 1fr; gap: 18px; align-items: center; }
+.pie svg { width: 100%; height: auto; display: block; }
+.pie .slice { cursor: pointer; }
+.pie .slice:hover { opacity: .85; }
+.pie-total { font-size: 0.34px; font-weight: 600; fill: var(--text); }
+.pie-label { font-size: 0.13px; fill: var(--muted); }
+.pie-legend td { padding: 6px 8px; }
+.pie-legend tr.tot td { font-weight: 600; border-bottom: 0; }
+.pie-legend .sw { vertical-align: -1px; }
+@media (max-width: 520px) { .pie { grid-template-columns: 1fr; } .pie svg { max-width: 200px; margin: 0 auto; } }
+/* ---------- definitions ---------- */
+.defs { max-width: 900px; display: flex; flex-direction: column; gap: 18px; }
+.defs h2 { font-size: 19px; margin: 0 0 6px; }
+.defs dl { margin: 0; display: grid; grid-template-columns: minmax(150px, 220px) 1fr; gap: 8px 18px; }
+.defs dt { font-weight: 600; }
+.defs dd { margin: 0; color: var(--muted); }
+@media (max-width: 640px) { .defs dl { grid-template-columns: 1fr; } .defs dd { margin-bottom: 8px; } }

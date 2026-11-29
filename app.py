@@ -217,6 +217,11 @@ def create_app(start_sync=True):
             return redirect(url_for("dashboard", dash=allowed[0]))
         return render_template("home.html")
 
+    @app.get("/definitions")
+    @login_required
+    def definitions():
+        return render_template("definitions.html")
+
     @app.get("/d/<dash>")
     @login_required
     def dashboard(dash):

@@ -20,6 +20,7 @@
         {% endfor %}
       </nav>
       <nav class="nav tabs" id="tabs" aria-label="Reports" hidden><p class="navlabel">Reports</p></nav>
+      <nav class="nav" aria-label="Help"><p class="navlabel">Help</p><a href="{{ url_for('definitions') }}" {% if request.endpoint == 'definitions' %}class="on" aria-current="page"{% endif %}>Definitions</a></nav>
       {% if user.role == 'admin' %}
       <nav class="nav" aria-label="Manage"><p class="navlabel">Manage</p><a href="{{ url_for('admin') }}" {% if request.endpoint == 'admin' %}class="on" aria-current="page"{% endif %}>Admin panel</a></nav>
       {% endif %}

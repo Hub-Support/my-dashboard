@@ -1,0 +1,73 @@
+{% extends "base.html" %}
+{% block title %}Definitions · Darb dashboards{% endblock %}
+{% block main %}
+<div class="defs">
+  <div class="bar"><h1>Definitions</h1></div>
+  <p class="take">What every number on the dashboards means and how it is counted. Click any underlined number on a dashboard to see the records behind it.</p>
+
+  <section class="card">
+    <h2>Dates and data</h2>
+    <dl>
+      <dt>Create date</dt><dd>When the record (contact, deal or CSM account) was created in HubSpot.</dd>
+      <dt>Owner assign date</dt><dd>When the record was last assigned to its current owner in HubSpot. “Assigned any time” ignores it.</dd>
+      <dt>Today, yesterday</dt><dd>Calendar days in Riyadh time (00:00 to 23:59).</dd>
+      <dt>This week, last week</dt><dd>Sunday to Saturday, Riyadh time. Last week is the Sunday-to-Saturday before the current one.</dd>
+      <dt>This month, last month</dt><dd>Calendar months, Riyadh time.</dd>
+      <dt>Data freshness</dt><dd>Numbers come from HubSpot: changes are pulled every hour, at ten past, and everything is rebuilt nightly at 02:00. The time of the last pull is shown under each dashboard’s title line.</dd>
+      <dt>Team</dt><dd>A record belongs to a dashboard when its owner’s main HubSpot team is SDRs, BDMs or CSMs.</dd>
+    </dl>
+  </section>
+
+  <section class="card">
+    <h2>Client tier</h2>
+    <dl>
+      <dt>KA (key account)</dt><dd>Monthly spend above 200,000 SAR, or commercial-registration capital above 15M SAR. Set on the company in HubSpot.</dd>
+      <dt>SMB</dt><dd>Every company that isn’t KA.</dd>
+      <dt>No tier</dt><dd>Client Tier is empty, or the record has no company.</dd>
+    </dl>
+  </section>
+
+  <section class="card">
+    <h2>SDR</h2>
+    <dl>
+      <dt>Leads</dt><dd>Contacts owned by the SDR team, in the picked dates.</dd>
+      <dt>Untouched</dt><dd>Lead Status is New, or empty.</dd>
+      <dt>In progress</dt><dd>No Answer, Follow Up, First Call Done, Second Call Done, Email sent, Unresponsive, Incomplete Contact Details, Exhausted.</dd>
+      <dt>Demo stage</dt><dd>Ready For Demo, Demo Booked, One or More contact in demo, Stuck in Demo, Demo Won, Onboarding in Progress, Active Customer.</dd>
+      <dt>Disqualified</dt><dd>Every other Lead Status, such as NQL, Not Interested, Wrong Number, Wrong POC, Close Lost, Demo Lost, ANB Rejected, Suspended.</dd>
+      <dt>Avg response time</dt><dd>HubSpot’s Lead response time (time to first engagement), averaged over the leads in view that have one.</dd>
+      <dt>KA, SMB, No tier leads</dt><dd>The client tier of the lead’s first associated company.</dd>
+    </dl>
+  </section>
+
+  <section class="card">
+    <h2>BDM</h2>
+    <dl>
+      <dt>Deals created</dt><dd>Deals owned by the BD team, in the picked dates.</dd>
+      <dt>Open</dt><dd>Not in a won or lost stage yet.</dd>
+      <dt>Won</dt><dd>In a stage HubSpot marks as closed won.</dd>
+      <dt>Lost</dt><dd>In a stage HubSpot marks as closed, but not won.</dd>
+      <dt>Win rate</dt><dd>Won ÷ (won + lost). Open deals don’t count.</dd>
+      <dt>Won amount, open amount</dt><dd>Sum of the deal amounts, in SAR.</dd>
+      <dt>Lead source, contact owner, client tier</dt><dd>The deal’s own fields in HubSpot.</dd>
+    </dl>
+  </section>
+
+  <section class="card">
+    <h2>CSM</h2>
+    <dl>
+      <dt>Accounts</dt><dd>Records of the CSMs object owned by the CSM team, in the picked dates.</dd>
+      <dt>Onboarding</dt><dd>Stage KYB Approved, First Card Ordered or Wallet Funded.</dd>
+      <dt>Active/Healthy</dt><dd>Stage Active/Healthy.</dd>
+      <dt>Churn risk</dt><dd>Stage Churn Risk (3+ Days) or Churn Risk (14+ Days).</dd>
+      <dt>Churned or lost</dt><dd>Stage Churned (30+ Days) or Customer Lost.</dd>
+      <dt>Activated account</dt><dd>An account with at least one active card (Active Cards of 1 or more).</dd>
+      <dt>Activation rate</dt><dd>Activated accounts ÷ all accounts, for the CSM or filters in view.</dd>
+      <dt>KA / SMB accounts by stage</dt><dd>How the KA (or SMB) accounts in view split across CSM stages, as a count and a share of that tier’s total.</dd>
+      <dt>Monthly TPV</dt><dd>Sum of the accounts’ Monthly TPV field, in SAR.</dd>
+      <dt>Active cards</dt><dd>Sum of the accounts’ Active Cards field.</dd>
+      <dt>Churn reason</dt><dd>The account’s Churn Reason field; “No churn reason” when it’s empty.</dd>
+    </dl>
+  </section>
+</div>
+{% endblock %}
