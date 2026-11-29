@@ -114,9 +114,33 @@ def filter_sdr(raw, args, today, cfg):
     owner_opts = [_opt("", "All SDRs")] + sorted((_opt(o or "__none__", _owner_name(meta, o)) for o in owners), key=lambda x: x[1])
     src_opts = _choices(Counter(r["source"] for r in base), "All lead sources", "No source")
     owner, src = args.get("owner", ""), args.get("source", "")
+    camps = Counter(r["sms_base"] for r in base if r["sms_base"])
+    sms_opts = [_opt("", "All SMS campaigns"), _opt("__any__", "Got any SMS campaign"), _opt("__none__", "No SMS campaign")] + \
+               [_opt(c, c) for c, _ in sorted(camps.items(), key=lambda kv: (-kv[1], kv[0]))]
+    sms = args.get("sms", "")
+    click_opts = [_opt("", "Any SMS click date"), _opt("ever", "Clicked an SMS (ever)"), _opt("never", "Never clicked an SMS")] + \
+                 [_opt(k, f"Last SMS click {v}") for k, v in PRESETS]
+    click = args.get("smsclick", "") if args.get("smsclick", "") in {o[0] for o in click_opts} else ""
     filters += [{"key": "owner", "label": "Contact owner", "options": owner_opts, "value": owner},
-                {"key": "source", "label": "Lead source", "options": src_opts, "value": src}]
-    rows = [r for r in base if _match(r["owner"], owner) and _match(r["source"], src)]
+                {"key": "source", "label": "Lead source", "options": src_opts, "value": src},
+                {"key": "sms", "label": "SMS campaign", "options": sms_opts, "value": sms},
+                {"key": "smsclick", "label": "Last SMS click date", "options": click_opts, "value": click}]
+    krng = date_range(click, today, cfg["week_starts_on"]) if click in dict(PRESETS) else None
+
+    def sms_ok(r):
+        if sms == "__any__" and not r["sms_base"]:
+            return False
+        if sms and sms != "__any__" and not _match(r["sms_base"], sms):
+            return False
+        if click == "ever" and not r.get("sms_click"):
+            return False
+        if click == "never" and r.get("sms_click"):
+            return False
+        if krng and not in_range(r.get("sms_click"), krng):
+            return False
+        return True
+
+    rows = [r for r in base if _match(r["owner"], owner) and _match(r["source"], src) and sms_ok(r)]
     return rows, filters, cpre, apre
 
 
@@ -493,16 +517,50 @@ def filter_mkt(raw, args, today, cfg):
     cpre, apre, filters = _date_filters(args, "", "this_month")
     crng = date_range(cpre, today, cfg["week_starts_on"]) if cpre != "any" else None
     arng = date_range(apre, today, cfg["week_starts_on"]) if apre != "any" else None
-    base = [{**r, "id": k, "group": sdr_group(r["status"])} for k, r in raw.get("mkt", {}).items()
-            if in_range(r["created"], crng) and in_range(r["assigned"], arng)]
+    base = [{**r, "id": k, "group": sdr_group(r["status"]), "sms_base": sms_base(r.get("sms")), "sms_clicked": "yes" if r.get("sms_click") else "no",
+             "sms_opened": "yes" if r.get("sms_open") else "no"}
+            for k, r in raw.get("mkt", {}).items() if in_range(r["created"], crng) and in_range(r["assigned"], arng)]
     owners = Counter(r["owner"] for r in base)
     owner_opts = [_opt("", "All owners")] + sorted((_opt(o or "__none__", _owner_name(meta, o)) for o in owners), key=lambda x: x[1])
     src_opts = _choices(Counter(r["source"] for r in base), "All lead sources", "No lead source")
     owner, src = args.get("owner", ""), args.get("source", "")
+    camps = Counter(r["sms_base"] for r in base if r["sms_base"])
+    sms_opts = [_opt("", "All SMS campaigns"), _opt("__any__", "Got any SMS campaign"), _opt("__none__", "No SMS campaign")] + \
+               [_opt(c, c) for c, _ in sorted(camps.items(), key=lambda kv: (-kv[1], kv[0]))]
+    sms = args.get("sms", "")
+    click_opts = [_opt("", "Any SMS click date"), _opt("ever", "Clicked an SMS (ever)"), _opt("never", "Never clicked an SMS")] + \
+                 [_opt(k, f"Last SMS click {v}") for k, v in PRESETS]
+    click = args.get("smsclick", "") if args.get("smsclick", "") in {o[0] for o in click_opts} else ""
     filters += [{"key": "owner", "label": "Contact owner", "options": owner_opts, "value": owner},
-                {"key": "source", "label": "Lead source", "options": src_opts, "value": src}]
-    rows = [r for r in base if _match(r["owner"], owner) and _match(r["source"], src)]
+                {"key": "source", "label": "Lead source", "options": src_opts, "value": src},
+                {"key": "sms", "label": "SMS campaign", "options": sms_opts, "value": sms},
+                {"key": "smsclick", "label": "Last SMS click date", "options": click_opts, "value": click}]
+    krng = date_range(click, today, cfg["week_starts_on"]) if click in dict(PRESETS) else None
+
+    def sms_ok(r):
+        if sms == "__any__" and not r["sms_base"]:
+            return False
+        if sms and sms != "__any__" and not _match(r["sms_base"], sms):
+            return False
+        if click == "ever" and not r.get("sms_click"):
+            return False
+        if click == "never" and r.get("sms_click"):
+            return False
+        if krng and not in_range(r.get("sms_click"), krng):
+            return False
+        return True
+
+    rows = [r for r in base if _match(r["owner"], owner) and _match(r["source"], src) and sms_ok(r)]
     return rows, filters, cpre, apre
+
+
+def sms_base(name):
+    """“NHC SMS — A” -> “NHC SMS”; names without a variant stay as they are."""
+    return name.split(" — ")[0].strip() if name else None
+
+
+def sms_variant(name):
+    return name.split(" — ", 1)[1].strip() if name and " — " in name else "—"
 
 
 def _unknown_rows(rows):
@@ -585,7 +643,46 @@ def _mkt_tab(kind, title, raw, rows, crng, cfg, with_spend, args=None):
                                                                         "No owner", D(kind=kind, owner=None), owners.get(None, 0))},
         {"type": "table", "title": "Funnel by lead source", "compact": with_spend, "columns": cols, "rows": trows},
     ]
+    if kind == "outbound":
+        blocks += _sms_blocks(raw, rows)
     return {"id": kind, "title": title, "blocks": blocks}
+
+
+def _sms_blocks(raw, rows):
+    """SMS campaigns: every contact in view whose Last SMS Campaign is set, whatever its lead source."""
+    rs = [r for r in rows if r.get("sms")]
+    if not rs:
+        return [{"type": "message", "text": "No contacts in view have an SMS campaign. Try Created any time to see older campaigns."}]
+    by = defaultdict(list)
+    for r in rs:
+        by[r["sms"]].append(r)
+    def line(label, base, variant, items, drill):
+        n = len(items)
+        c = sum(1 for r in items if r.get("sms_click"))
+        o = sum(1 for r in items if r.get("sms_open"))
+        dm = sum(1 for r in items if r["group"] == "demo")
+        return {"label": label, "variant": variant, "contacts": n, "opened": o, "open_rate": _pct(o, n), "clicked": c, "click_rate": _pct(c, n),
+                "demos": dm, "l2d": _pct(dm, n), "drill": drill}
+    names = sorted(by, key=lambda x: (sms_base(x), x))
+    trows = [line(sms_base(n), sms_base(n), sms_variant(n), by[n], D(sms_campaign=n)) for n in names]
+    trows.append({**line("All SMS campaigns", None, "", rs, D(sms_any="yes")), "_total": True})
+    camps = defaultdict(list)
+    for r in rs:
+        camps[r["sms_base"]].append(r)
+    clicks = sorted(((b, sum(1 for r in items if r.get("sms_click")), len(items)) for b, items in camps.items()), key=lambda x: -x[2])
+    total, clicked = len(rs), sum(1 for r in rs if r.get("sms_click"))
+    tiles = [{"label": "SMS contacts", "value": total, "note": "Contacts with a Last SMS Campaign", "tone": "hero", "drill": D(sms_any="yes")},
+             {"label": "Clicked", "value": clicked, "note": "Have a last SMS click date", "tone": "ok", "drill": D(sms_any="yes", sms_clicked="yes")},
+             {"label": "Click rate", "value": _pct(clicked, total), "fmt": "pct", "note": "Clicked ÷ SMS contacts"},
+             {"label": "Demo stage", "value": sum(1 for r in rs if r["group"] == "demo"), "note": "SMS contacts now in demo stage", "tone": "ok", "drill": D(sms_any="yes", group="demo")}]
+    return [
+        {"type": "tiles", "title": "SMS campaigns", "tiles": tiles},
+        {"type": "stack", "title": "SMS contacts by campaign", "legend": [("yes", "Clicked", "ok"), ("no", "Not clicked", "silver")], "part_key": "sms_clicked",
+         "rows": [{"label": b, "parts": [c, n - c], "total": n, "drill": D(sms_base=b)} for b, c, n in clicks]},
+        {"type": "table", "title": "SMS report by campaign", "columns": [["label", "Campaign"], ["variant", "Variant"], ["contacts", "Contacts", "n", {}],
+         ["opened", "Opened", "n", {"sms_opened": "yes"}], ["open_rate", "Open rate", "pct"], ["clicked", "Clicked", "n", {"sms_clicked": "yes"}],
+         ["click_rate", "Click rate", "pct"], ["demos", "Demo stage", "n", {"group": "demo"}], ["l2d", "Lead → demo", "pct"]], "rows": trows},
+    ]
 
 
 
@@ -724,7 +821,7 @@ DRILL_FIELDS = {
     "sdr": {"owner", "group", "tier", "source", "status"},
     "bdm": {"owner", "outcome", "tier", "source", "stage_id", "contact_owner", "pipeline"},
     "csm": {"owner", "group", "tier", "stage", "churn", "activated", "active_client", "cap_tier"},
-    "mkt": {"owner", "group", "source", "status", "kind"},
+    "mkt": {"owner", "group", "source", "status", "kind", "sms_base", "sms_campaign", "sms_any", "sms_clicked", "sms_opened"},
 }
 PAGE = 50
 
@@ -733,6 +830,8 @@ def drill(dash, raw, args, spec, page, cfg):
     """The records behind one number: same filters as the dashboard, plus the clicked number's spec."""
     today = datetime.now(ZoneInfo(cfg["timezone"])).date()
     rows, *_ = FILTER[dash](raw, args, today, cfg)
+    if dash == "mkt":
+        rows = [{**r, "sms_campaign": r.get("sms"), "sms_any": "yes" if r.get("sms") else "no"} for r in rows]
     spec = {k: v for k, v in spec.items() if k in DRILL_FIELDS[dash]}
     rows = [r for r in rows if all(_match(r.get(k), v) for k, v in spec.items())]
     rows.sort(key=lambda r: (r.get("created") or "", r["id"]), reverse=True)
@@ -745,7 +844,8 @@ def drill(dash, raw, args, spec, page, cfg):
         if dash == "sdr":
             item.update(status=r["status"] or "No status", source=r["source"] or "No source", tier=r["tier"] or "No tier")
         elif dash == "mkt":
-            item.update(status=r["status"] or "No status", source=r["source"] or "No lead source", kind=r["kind"].title())
+            item.update(status=r["status"] or "No status", source=r["source"] or "No lead source", kind=r["kind"].title(),
+                        sms=r.get("sms") or "—", sms_click=r.get("sms_click") or "—")
         elif dash == "bdm":
             item.update(stage=stages.get(r["stage_id"], {}).get("label", "No stage") if r["stage_id"] else "No stage",
                         pipeline=r["pipeline"] or "—", source=r["source"] or "No source", tier=r["tier"] or "No tier",
@@ -839,6 +939,13 @@ HELP = {
         "Contacts": "Contacts from that lead source created in the dates above.",
         "Share": "That lead source’s contacts ÷ all contacts, including unknown.",
         "Type": "Inbound or outbound.",
+        "SMS contacts": "Contacts in view whose Last SMS Campaign is set, whatever their lead source.",
+        "Clicked": "Contacts with a Last Marketing SMS Click date.",
+        "Click rate": "Clicked ÷ contacts.",
+        "Opened": "Contacts with a Last Marketing SMS open date.",
+        "Open rate": "Opened ÷ contacts.",
+        "Campaign": "The Last SMS Campaign, without its variant.",
+        "Variant": "The variant after the dash in the Last SMS Campaign (e.g. A, B, nhc_re_v3a).",
     },
     "csm": {
         "Accounts": "CSM records owned by the CSM team, created (and, if picked, assigned) in the dates above.",

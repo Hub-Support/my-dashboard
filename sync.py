@@ -27,7 +27,8 @@ CACHE_VERSION = 1
 
 SDR_PROPS = ["createdate", "hubspot_owner_assigneddate", "hubspot_owner_id", "hs_lead_status", "lead_source", "hs_time_to_first_engagement"]
 BDM_PROPS = ["createdate", "hubspot_owner_assigneddate", "hubspot_owner_id", "lead_source", "contcat_owner", "dealstage", "pipeline", "client_tier", "closedate", "amount"]
-MKT_PROPS = ["createdate", "hubspot_owner_assigneddate", "hubspot_owner_id", "hs_lead_status", "lead_source"]
+MKT_PROPS = ["createdate", "hubspot_owner_assigneddate", "hubspot_owner_id", "hs_lead_status", "lead_source",
+             "last_sms_campaign", "last_marketing_sms_click_date__time", "last_marketing_sms_open_date__time"]
 CSM_PROPS = ["hs_createdate", "hubspot_owner_assigneddate", "hubspot_owner_id", "csm_stage", "client_tier", "churn_reason", "monthly_tpv", "active_cards",
              "client_status", "first_transaction_date", "last_transaction_date", "capital_sar"]
 
@@ -125,7 +126,7 @@ class Store:
         tz = ZoneInfo(cfg["timezone"])
         try:
             hs = HubSpot(hubspot_token())
-            scope = [cfg["history_start"], cfg["teams"], cfg["csm_object"], sorted(cfg["dashboards"]), "csm-activation-v3", cfg.get("marketing"), "mkt-unknown-v2"]
+            scope = [cfg["history_start"], cfg["teams"], cfg["csm_object"], sorted(cfg["dashboards"]), "csm-activation-v3", cfg.get("marketing"), "mkt-unknown-v2", "mkt-sms-v1"]
             full = full or not self.raw or self.raw.get("scope") != scope
             started = now_ms()
             self.set(status="syncing", error=None, message="Reading owners, pipelines and picklists")
@@ -282,6 +283,7 @@ class Store:
             "contact_source": c_source,
             "mkt_values": mkt_values,
             "mkt_kind": mkt_kind,
+            "sms_campaign": hs.property_options("contacts", "last_sms_campaign") if "mkt" in cfg["dashboards"] else {},
             "source_alias": {a.lower(): label for value, label in c_source.items() for a in (value, label, f"{label} ({value})")},
             "deal_source": hs.property_options("deals", "lead_source") if "bdm" in cfg["dashboards"] or "mkt" in cfg["dashboards"] else {},
             "csm_stage": hs.property_options(cfg["csm_object"], "csm_stage") if "csm" in cfg["dashboards"] else {},
@@ -344,6 +346,9 @@ class Store:
                 "status": self._label(meta["contact_status"], p.get("hs_lead_status")),
                 "source": source,
                 "kind": meta["mkt_kind"][source] if source else "unknown",
+                "sms": self._label(meta.get("sms_campaign", {}), p.get("last_sms_campaign")),
+                "sms_click": local_day(p.get("last_marketing_sms_click_date__time"), tz),
+                "sms_open": local_day(p.get("last_marketing_sms_open_date__time"), tz),
             }
 
     def _bdm(self, got, data, meta, tz, cfg):
