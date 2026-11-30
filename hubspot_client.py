@@ -79,7 +79,28 @@ class HubSpot:
                 j = self.call("GET", "/crm/v3/owners/", params=params)
                 for o in j.get("results", []):
                     name = " ".join(x for x in (o.get("firstName"), o.get("lastName")) if x) or o.get("email", "").split("@")[0] or str(o["id"])
-                    out[str(o["id"])] = {"name": name, "teams": [str(t["id"]) for t in o.get("teams", [])]}
+                    out[str(o["id"])] = {"name": name, "teams": [str(t["id"]) for t in o.get("teams", [])], "user": str(o.get("userId") or "")}
+                after = j.get("paging", {}).get("next", {}).get("after")
+                if not after:
+                    break
+        return out
+
+    def sequence_names(self, user_ids):
+        """{sequence id: name}, read per HubSpot user (the sequences API lists a user’s sequences). Needs the
+        automation.sequences.read scope; without it this returns {} and the dashboard shows sequence IDs."""
+        out = {}
+        for uid in sorted({u for u in user_ids if u}):
+            after = None
+            while True:
+                params = {"userId": uid, "limit": 100}
+                if after:
+                    params["after"] = after
+                try:
+                    j = self.call("GET", "/automation/v4/sequences/", params=params)
+                except HubSpotError:
+                    return out
+                for sq in j.get("results", []):
+                    out[str(sq.get("id"))] = sq.get("name") or str(sq.get("id"))
                 after = j.get("paging", {}).get("next", {}).get("after")
                 if not after:
                     break

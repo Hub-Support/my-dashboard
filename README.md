@@ -69,6 +69,8 @@ Create a dedicated private app in HubSpot with read-only scopes and nothing else
 - `crm.objects.owners.read`
 - `crm.schemas.contacts.read`, `crm.schemas.deals.read`, `crm.schemas.custom.read` (picklist labels)
 
+For the Marketing dashboard’s **Email sequences** report also add `sales-email-read` (sequence email activities) and, for sequence names instead of IDs, `automation.sequences.read`. Meetings are read with the contact scopes. If one is missing, only that report shows the error; the rest keeps working.
+
 Confirm the list on a key created with only these scopes before going live. Put the key only in the environment variable `HUBSPOT_TOKEN` on the server: never in a file in this folder, a config or a log. Rotate it every 90 days.
 
 ## Run it locally (to try it)

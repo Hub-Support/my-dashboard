@@ -75,6 +75,22 @@
   </section>
 
   <section class="card">
+    <h2>Email sequences</h2>
+    <dl>
+      <dt>Which emails</dt><dd>Email activities with a Sequence ID and direction Outgoing (EMAIL), dated by their activity date (hs_timestamp), not the contact’s enrolment date. Sent emails (status SENT) drive the metrics; Bounced and Failed are counted separately.</dd>
+      <dt>Filters</dt><dd>Email activity date, Sequence and Sender (the email’s owner). Each starts with All. They belong to this report only; the other Marketing filters don’t apply here.</dd>
+      <dt>Contacts enrolled</dt><dd>Contacts whose latest sequence enrolment date falls in the picked dates. HubSpot keeps only the latest enrolment per contact, so earlier enrolments of the same contact aren’t counted.</dd>
+      <dt>Emails sent, contacts emailed</dt><dd>Sent sequence emails, and the distinct contacts they went to.</dd>
+      <dt>Open rate, click rate</dt><dd>Sent emails opened (or clicked) at least once ÷ sent emails.</dd>
+      <dt>Reply rate</dt><dd>Distinct emailed contacts with a reply ÷ distinct emailed contacts.</dd>
+      <dt>Meetings booked</dt><dd>Meetings associated with an emailed contact, created on or after that contact’s first sequence email in the range and within 30 days of it.</dd>
+      <dt>New deals after outreach</dt><dd>BD deals associated with an emailed contact, created on or after the contact’s first sequence email and within 60 days of it.</dd>
+      <dt>Bounced, failed</dt><dd>Sequence emails whose send status is Bounced or Failed.</dd>
+      <dt>Unsubscribed</dt><dd>Emailed contacts currently opted out of email. It shows today’s state, not the month they opted out.</dd>
+    </dl>
+  </section>
+
+  <section class="card">
     <h2>CSM</h2>
     <dl>
       <dt>Accounts</dt><dd>Records of the CSMs object owned by the CSM team, in the picked dates.</dd>

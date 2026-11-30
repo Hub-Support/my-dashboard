@@ -17,7 +17,7 @@
 
   // A number that opens the list of records behind it.
   function num(tag, cls, value, kind, spec, title) {
-    if (!spec || !value || kind === 'sar' || kind === 'hours' || kind === 'pct') return el(tag, cls, fmt(value, kind));
+    if (!spec || !value || kind === 'sar' || kind === 'hours') return el(tag, cls, fmt(value, kind));
     const b = el('button', 'num' + (cls ? ' ' + cls : ''), fmt(value, kind));
     b.type = 'button';
     b.title = 'Show these records';
@@ -305,12 +305,16 @@
     panel.body.replaceChildren();
     panel.more.hidden = true;
     panel.close.focus();
-    const cols = COLS[dash];
+    let cols = COLS[dash];
     const t = el('table', 'table');
-    const hr = el('tr'); hr.append(el('th', null, 'Name'));
-    for (const [, label, kind] of cols) hr.append(el('th', kind ? 'n' : null, label));
-    const thead = el('thead'); thead.append(hr);
+    const thead = el('thead');
     const tbody = el('tbody');
+    const head = (list) => {
+      const hr = el('tr'); hr.append(el('th', null, 'Name'));
+      for (const [, label, kind] of list) hr.append(el('th', kind ? 'n' : null, label));
+      thead.replaceChildren(hr);
+    };
+    head(cols);
     t.append(thead, tbody);
     panel.body.append(t);
     let page = 0;
@@ -319,6 +323,7 @@
       const res = await fetch(`/api/drill/${encodeURIComponent(dash)}?${q}`, { credentials: 'same-origin' });
       const data = await res.json().catch(() => ({ error: 'The list didn’t load.' }));
       if (!res.ok) { panel.sub.textContent = data.error || 'The list didn’t load.'; return; }
+      if (data.columns && page === 0) { cols = data.columns; head(cols); }
       for (const it of data.items) {
         const tr = el('tr');
         const td = el('td');

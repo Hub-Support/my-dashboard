@@ -20,7 +20,7 @@ import time
 import auth
 import cf_access
 from hubspot_client import HubSpot, HubSpotError
-from dashboards import DASHBOARDS, PAGE, compute, date_range, drill
+from dashboards import DASHBOARDS, PAGE, compute, date_range, drill, email_drill
 from settings import BASE, hubspot_token, load_config, secret_key
 from sync import Scheduler, Store
 
@@ -324,7 +324,10 @@ def create_app(start_sync=True):
             if page == 0:
                 auth.audit(g.email, "open_list", "mkt unknown lead source")
             return jsonify(out)
-        out = drill(dash, raw, args, {str(k): str(v) for k, v in spec.items()}, page, g.cfg)
+        if dash == "mkt" and args.get("_tab") == "email":
+            out = email_drill(raw, args, {str(k): str(v) for k, v in spec.items()}, page, g.cfg)
+        else:
+            out = drill(dash, raw, args, {str(k): str(v) for k, v in spec.items()}, page, g.cfg)
         names = record_names(dash, [i["id"] for i in out["items"]], raw["meta"], g.cfg)
         fallback = {"sdr": "Contact", "mkt": "Contact", "bdm": "Deal", "csm": "Account"}[dash]
         for i in out["items"]:

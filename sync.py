@@ -29,7 +29,10 @@ SDR_PROPS = ["createdate", "hubspot_owner_assigneddate", "hubspot_owner_id", "hs
 BDM_PROPS = ["createdate", "hubspot_owner_assigneddate", "hubspot_owner_id", "lead_source", "contcat_owner", "dealstage", "pipeline", "client_tier", "closedate", "amount"]
 MKT_PROPS = ["createdate", "hubspot_owner_assigneddate", "hubspot_owner_id", "hs_lead_status", "lead_source",
              "last_sms_campaign", "last_marketing_sms_click_date__time", "last_marketing_sms_open_date__time",
-             "last_sms_sent_date", "sms_campaign_engagement", "sms_original_audience_file", "sms_delivery_status", "sms_campaign_id"]
+             "last_sms_sent_date", "sms_campaign_engagement", "sms_original_audience_file", "sms_delivery_status", "sms_campaign_id",
+             "hs_latest_sequence_enrolled", "hs_latest_sequence_enrolled_date", "hs_sequences_enrolled_count", "hs_email_optout"]
+EMAIL_PROPS = ["hs_timestamp", "hs_sequence_id", "hs_email_status", "hs_email_open_count", "hs_email_click_count", "hs_email_reply_count", "hubspot_owner_id"]
+MEETING_PROPS = ["hs_createdate", "hs_meeting_start_time", "hs_meeting_outcome"]
 CSM_PROPS = ["hs_createdate", "hubspot_owner_assigneddate", "hubspot_owner_id", "csm_stage", "client_tier", "churn_reason", "monthly_tpv", "active_cards",
              "client_status", "first_transaction_date", "last_transaction_date", "capital_sar"]
 
@@ -37,7 +40,7 @@ CSM_PROPS = ["hs_createdate", "hubspot_owner_assigneddate", "hubspot_owner_id", 
 def data_scope(cfg):
     """What the stored data was pulled for. When an update changes this, the next pull is a full one."""
     return [cfg["history_start"], cfg["teams"], cfg["csm_object"], sorted(cfg["dashboards"]), "csm-activation-v3", cfg.get("marketing"),
-            "mkt-unknown-v2", "mkt-sms-v4"]
+            "mkt-unknown-v2", "mkt-sms-v4", "mkt-email-v1"]
 
 
 def now_ms():
@@ -143,12 +146,12 @@ class Store:
                 since = {"sdr": day_ms(cfg["history_start"], tz)}
                 since["bdm"] = since["csm"] = since["sdr"]
                 dates = {"sdr": "createdate", "bdm": "createdate", "csm": "hs_createdate"}
-                data = {"sdr": {}, "bdm": {}, "csm": {}, "mkt": {}, "company_tier": {}, "unknown_daily": {}}
+                data = {"sdr": {}, "bdm": {}, "csm": {}, "mkt": {}, "company_tier": {}, "unknown_daily": {}, "seq_emails": {}, "meetings": {}, "deal_contacts": {}}
             else:
                 cutoff = self.synced_at() - 10 * 60_000
                 since = {"sdr": cutoff, "bdm": cutoff, "csm": cutoff}
                 dates = {"sdr": "lastmodifieddate", "bdm": "hs_lastmodifieddate", "csm": "hs_lastmodifieddate"}
-                data = {k: dict(self.raw.get(k, {})) for k in ("sdr", "bdm", "csm", "mkt", "company_tier", "unknown_daily")}
+                data = {k: dict(self.raw.get(k, {})) for k in ("sdr", "bdm", "csm", "mkt", "company_tier", "unknown_daily", "seq_emails", "meetings", "deal_contacts")}
 
             team = cfg["teams"]
             want = set(cfg["dashboards"])
@@ -174,6 +177,12 @@ class Store:
                     mdate = "createdate" if full else "lastmodifieddate"
                     got = hs.search("contacts", [{"propertyName": "lead_source", "operator": "IN", "values": values}], MKT_PROPS, mdate, since["sdr"])
                     self._mkt(got, data, meta, tz, cfg)
+                try:
+                    self._sequences(hs, data, meta, tz, cfg, full, since["sdr"])
+                    meta["email_error"] = None
+                except HubSpotError as e:  # a missing scope must not stop the rest of the pull
+                    log.error("Sequence emails: %s", e)
+                    meta["email_error"] = str(e)
                 self.set(message="Pulling contacts with no lead source")
                 mdate = "createdate" if full else "lastmodifieddate"
                 got = hs.search("contacts", [{"propertyName": "lead_source", "operator": "NOT_HAS_PROPERTY"}], MKT_PROPS, mdate, since["sdr"])
@@ -188,6 +197,15 @@ class Store:
                 self.set(message="Pulling CSM accounts")
                 got = hs.search(cfg["csm_object"], [{"propertyName": "hubspot_team_id", "operator": "EQ", "value": team["csm"]}], CSM_PROPS, dates["csm"], since["csm"])
                 self._csm(got, data, meta, tz, cfg)
+
+            if "mkt" in want and data["bdm"]:
+                self.set(message="Linking deals to contacts")
+                need = [d for d in data["bdm"] if full or d not in data["deal_contacts"]]
+                try:
+                    for did, cids in hs.associations("deals", "contacts", need).items():
+                        data["deal_contacts"][did] = cids[:5]
+                except HubSpotError as e:
+                    log.error("Deal contacts: %s", e)
 
             spend, sheet, ads, ad_days = self._spend(full, cfg, tz, meta)
             meta["sheet"], meta["ads"] = sheet, ads
@@ -279,7 +297,9 @@ class Store:
                     if label not in mkt_kind:
                         mkt_values.append(value)
                         mkt_kind[label] = kind
+        seq_names = hs.sequence_names([o.get("user") for o in owners.values()]) if "mkt" in cfg["dashboards"] else {}
         return {
+            "seq_names": seq_names,
             "portal": hs.portal_id() or str(cfg.get("portal_id") or ""),
             "csm_type": csm_type or cfg.get("csm_type_id", ""),
             "csm_name_prop": csm_name or "company_name",
@@ -334,6 +354,43 @@ class Store:
             changed.append(cid)
         return changed
 
+    def _sequences(self, hs, data, meta, tz, cfg, full, since_ms):
+        """Sequence emails (outgoing, with a sequence ID) and meetings, compact, with their contacts."""
+        self.set(message="Pulling sequence emails")
+        date = "hs_timestamp" if full else "hs_lastmodifieddate"
+        got = hs.search("emails", [{"propertyName": "hs_sequence_id", "operator": "HAS_PROPERTY"},
+                                   {"propertyName": "hs_email_direction", "operator": "EQ", "value": "EMAIL"}], EMAIL_PROPS, date, since_ms)
+        fresh = {}
+        for e in got:
+            p = e.get("properties") or {}
+            day = local_day(p.get("hs_timestamp"), tz)
+            if not day or day < cfg["history_start"]:
+                continue
+            old = data["seq_emails"].get(str(e["id"]))
+            fresh[str(e["id"])] = [day, str(p.get("hs_sequence_id") or ""), (p.get("hs_email_status") or "").upper(), int(num(p.get("hs_email_open_count"))),
+                                   int(num(p.get("hs_email_click_count"))), int(num(p.get("hs_email_reply_count"))), old[6] if old else None, p.get("hubspot_owner_id") or None]
+        if fresh:
+            self.set(message=f"Linking {len(fresh):,} sequence emails to contacts")
+            need = [i for i, v in fresh.items() if not v[6]]
+            for eid, cids in hs.associations("emails", "contacts", need).items():
+                if eid in fresh and cids:
+                    fresh[eid][6] = cids[0]
+            data["seq_emails"].update(fresh)
+        self.set(message="Pulling meetings")
+        got = hs.search("meetings", [], MEETING_PROPS, "hs_createdate" if full else "hs_lastmodifieddate", since_ms)
+        mfresh = {}
+        for m in got:
+            p = m.get("properties") or {}
+            created = local_day(p.get("hs_createdate"), tz)
+            if not created or created < cfg["history_start"]:
+                continue
+            mfresh[str(m["id"])] = [created, local_day(p.get("hs_meeting_start_time"), tz), (p.get("hs_meeting_outcome") or "").upper() or None, []]
+        if mfresh:
+            for mid, cids in hs.associations("meetings", "contacts", list(mfresh)).items():
+                if mid in mfresh:
+                    mfresh[mid][3] = cids[:5]
+            data["meetings"].update(mfresh)
+
     def _unknown(self, hs, data, tz, cfg, full):
         """Contacts with an empty Lead source, counted per created day (counts only, no records downloaded).
         Every day since history_start on a full pull; the last 3 days otherwise."""
@@ -372,6 +429,10 @@ class Store:
                 "sms_file": self._multi(meta.get("sms_file", {}), p.get("sms_original_audience_file")),
                 "sms_dlv": self._label(meta.get("sms_delivery", {}), p.get("sms_delivery_status")),
                 "sms_cid": self._multi(meta.get("sms_cid", {}), p.get("sms_campaign_id")),
+                "seq_last": p.get("hs_latest_sequence_enrolled") or None,
+                "seq_last_on": local_day(p.get("hs_latest_sequence_enrolled_date"), tz),
+                "seq_count": int(num(p.get("hs_sequences_enrolled_count"))),
+                "optout": str(p.get("hs_email_optout") or "").lower() == "true",
             }
 
     def _bdm(self, got, data, meta, tz, cfg):
