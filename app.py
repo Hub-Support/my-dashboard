@@ -89,7 +89,8 @@ def unknown_list(raw, args, page, cfg):
     from zoneinfo import ZoneInfo
     tz = ZoneInfo(cfg["timezone"])
     cpre = args.get("cpre") or "this_month"
-    rng = date_range(cpre, _dt.now(tz).date(), cfg["week_starts_on"]) if cpre != "any" else None
+    from dashboards import period
+    rng = period(args, "cpre", cpre, _dt.now(tz).date(), cfg)
     filters = [{"propertyName": "lead_source", "operator": "NOT_HAS_PROPERTY"}]
     start = rng[0] if rng else _dt.fromisoformat(cfg["history_start"]).date()
     filters.append({"propertyName": "createdate", "operator": "GTE", "value": str(int(_dt(start.year, start.month, start.day, tzinfo=tz).timestamp() * 1000))})

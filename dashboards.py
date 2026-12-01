@@ -13,7 +13,7 @@ DASHBOARDS = {
 }
 
 PRESETS = [("today", "today"), ("yesterday", "yesterday"), ("this_week", "this week"), ("last_week", "last week"),
-           ("this_month", "this month"), ("last_month", "last month")]
+           ("this_month", "this month"), ("last_month", "last month"), ("this_year", "this year"), ("last_year", "last year")]
 
 SDR_GROUPS = [("untouched", "Untouched", "warn"), ("progress", "In progress", "slate"), ("demo", "Demo stage", "ok"), ("lost", "Disqualified", "silver")]
 CSM_GROUPS = [("onboarding", "Onboarding", "silver"), ("active", "Active/Healthy", "ok"), ("risk", "Churn risk", "warn"), ("lost", "Churned or lost", "bad")]
@@ -35,7 +35,42 @@ def date_range(preset, today, week_starts_on="sunday"):
         "last_week": (sow - timedelta(days=7), sow),
         "this_month": (som, nxt),
         "last_month": (prev, som),
+        "this_year": (date(today.year, 1, 1), date(today.year + 1, 1, 1)),
+        "last_year": (date(today.year - 1, 1, 1), date(today.year, 1, 1)),
     }.get(preset)
+
+
+def _day(v):
+    try:
+        return date.fromisoformat(str(v or "")[:10])
+    except ValueError:
+        return None
+
+
+def period(args, key, preset, today, cfg):
+    """(first day, day after last) for a date filter, or None for All time. Custom ranges come from <key>_from and <key>_to."""
+    if preset in (None, "", "any", "never"):
+        return None
+    if preset == "custom":
+        a, b = _day(args.get(f"{key}_from")), _day(args.get(f"{key}_to"))
+        if not a and not b:
+            return None
+        a, b = a or date(2000, 1, 1), b or today
+        if b < a:
+            a, b = b, a
+        return (a, b + timedelta(days=1))
+    return date_range(preset, today, cfg["week_starts_on"])
+
+
+def date_options(verb, all_value="any", all_label=None, extra=None):
+    """Today … Last year, Custom date range, All time (in that order)."""
+    return ([_opt(k, f"{verb} {v}") for k, v in PRESETS] + [_opt("custom", f"{verb}: custom date range")] + (extra or [])
+            + [_opt(all_value, all_label or f"{verb}: all time")])
+
+
+def date_filter(key, label, options, value, args, **more):
+    return {"key": key, "label": label, "options": options, "value": value, "date": True,
+            "from": str(args.get(f"{key}_from") or "")[:10], "to": str(args.get(f"{key}_to") or "")[:10], **more}
 
 
 def in_range(day, rng):
@@ -56,21 +91,28 @@ def _choices(counter, all_label, blank_label=None):
     return opts
 
 
+SEP = "|"
+
+
+def picked(args, key):
+    """A filter’s picked values: several values are joined with |. Empty means All."""
+    return [x for x in str(args.get(key, "") or "").split(SEP) if x]
+
+
 def _match(value, picked):
     if not picked:
         return True
+    if isinstance(picked, (list, tuple, set)):
+        return any(_match(value, p) for p in picked)
     return (value is None and picked == "__none__") or value == picked
 
 
 def _date_filters(args, prefix_label, default_create):
-    c_opts = [_opt(k, f"Created {v}") for k, v in PRESETS] + [_opt("any", "Created any time")]
-    a_opts = [_opt("any", "Assigned any time")] + [_opt(k, f"Assigned {v}") for k, v in PRESETS]
+    c_opts = date_options("Created")
+    a_opts = date_options("Assigned")
     cpre = args.get("cpre") if args.get("cpre") in {o[0] for o in c_opts} else default_create
     apre = args.get("apre") if args.get("apre") in {o[0] for o in a_opts} else "any"
-    return cpre, apre, [
-        {"key": "cpre", "label": "Create date", "options": c_opts, "value": cpre},
-        {"key": "apre", "label": "Owner assign date", "options": a_opts, "value": apre},
-    ]
+    return cpre, apre, [date_filter("cpre", "Create date", c_opts, cpre, args), date_filter("apre", "Owner assign date", a_opts, apre, args)]
 
 
 def D(**kw):
@@ -106,18 +148,16 @@ def sdr_group(status):
 def filter_sdr(raw, args, today, cfg):
     meta = raw["meta"]
     cpre, apre, filters = _date_filters(args, "", "this_month")
-    crng = date_range(cpre, today, cfg["week_starts_on"]) if cpre != "any" else None
-    arng = date_range(apre, today, cfg["week_starts_on"]) if apre != "any" else None
+    crng = period(args, "cpre", cpre, today, cfg)
+    arng = period(args, "apre", apre, today, cfg)
     base = [{**r, "id": k, "group": sdr_group(r["status"])} for k, r in raw["sdr"].items() if in_range(r["created"], crng) and in_range(r["assigned"], arng)]
 
     owners = Counter(r["owner"] for r in base)
     owner_opts = [_opt("", "All SDRs")] + sorted((_opt(o or "__none__", _owner_name(meta, o)) for o in owners), key=lambda x: x[1])
     src_opts = _choices(Counter(r["source"] for r in base), "All lead sources", "No source")
-    owner, src = args.get("owner", ""), args.get("source", "")
-    filters += [{"key": "owner", "label": "Contact owner", "options": owner_opts, "value": owner},
-                {"key": "source", "label": "Lead source", "options": src_opts, "value": src}]
-    for f in filters:
-        f["hide_tabs"] = ["sms", "email"]
+    owner, src = picked(args, "owner"), picked(args, "source")
+    filters += [{"key": "owner", "label": "Contact owner", "options": owner_opts, "value": owner, "multi": True},
+                {"key": "source", "label": "Lead source", "options": src_opts, "value": src, "multi": True}]
     rows = [r for r in base if _match(r["owner"], owner) and _match(r["source"], src)]
     return rows, filters, cpre, apre
 
@@ -161,7 +201,7 @@ def spend_note(meta):
 
 def _cpl_section(raw, rows, args, today, cfg, cpre):
     sheet = raw["meta"].get("sheet") or {"status": "off"}
-    crng = date_range(cpre, today, cfg["week_starts_on"]) if cpre != "any" else None
+    crng = period(args, "cpre", cpre, today, cfg)
     spend = _spend_in(raw.get("spend", []), crng, raw["meta"].get("source_alias"))
     leads = Counter(r["source"] for r in rows if r["source"])
     demos = Counter(r["source"] for r in rows if r["source"] and r["group"] == "demo")
@@ -235,8 +275,8 @@ def filter_bdm(raw, args, today, cfg):
     meta = raw["meta"]
     stages = meta["stages"]
     cpre, apre, filters = _date_filters(args, "", "this_month")
-    crng = date_range(cpre, today, cfg["week_starts_on"]) if cpre != "any" else None
-    arng = date_range(apre, today, cfg["week_starts_on"]) if apre != "any" else None
+    crng = period(args, "cpre", cpre, today, cfg)
+    arng = period(args, "apre", apre, today, cfg)
     base = [{**r, "id": k, "outcome": "won" if r["won"] else "lost" if r["lost"] else "open"}
             for k, r in raw["bdm"].items() if in_range(r["created"], crng) and in_range(r["assigned"], arng)]
 
@@ -256,8 +296,8 @@ def filter_bdm(raw, args, today, cfg):
     field = {"owner": "owner", "source": "source", "contact_owner": "contact_owner", "pipeline": "pipeline", "stage": "stage_id", "tier": "tier"}
     rows = base
     for key, (opts, label) in picks.items():
-        val = args.get(key, "")
-        filters.append({"key": key, "label": label, "options": opts, "value": val})
+        val = picked(args, key)
+        filters.append({"key": key, "label": label, "options": opts, "value": val, "multi": True})
         rows = [r for r in rows if _match(r[field[key]], val)]
     return rows, filters, cpre, apre
 
@@ -364,8 +404,8 @@ CSM_ORDER = ["KYB Approved", "First Card Ordered", "Wallet Funded", "Active/Heal
 def filter_csm(raw, args, today, cfg):
     meta = raw["meta"]
     cpre, apre, filters = _date_filters(args, "", "any")
-    crng = date_range(cpre, today, cfg["week_starts_on"]) if cpre != "any" else None
-    arng = date_range(apre, today, cfg["week_starts_on"]) if apre != "any" else None
+    crng = period(args, "cpre", cpre, today, cfg)
+    arng = period(args, "apre", apre, today, cfg)
     base = []
     for k, r in raw["csm"].items():
         if not (in_range(r["created"], crng) and in_range(r["assigned"], arng)):
@@ -389,8 +429,8 @@ def filter_csm(raw, args, today, cfg):
     }
     rows = base
     for key, (opts, label) in picks.items():
-        val = args.get(key, "")
-        filters.append({"key": key, "label": label, "options": opts, "value": val})
+        val = picked(args, key)
+        filters.append({"key": key, "label": label, "options": opts, "value": val, "multi": True})
         rows = [r for r in rows if _match(r[key], val)]
     return rows, filters, cpre, apre
 
@@ -506,40 +546,38 @@ def filter_sms(raw, args, today, cfg):
         base.append({**r, "id": k, "group": sdr_group(r["status"]), "sms_eng": eng, "sms_eng_base": sorted({sms_base(e) for e in eng}),
                      "sms_file": list(r.get("sms_file") or []), "sms_dlv": r.get("sms_dlv") or "No status", "sms_cid": list(r["sms_cid"]), "sms_clicked": "yes" if r.get("sms_click") else "no",
                      "sms_opened": "yes" if r.get("sms_open") else "no"})
-    date_opts = [_opt("", "All SMS sent dates")] + [_opt(k, f"Last SMS sent {v}") for k, v in PRESETS] + [_opt("never", "No SMS sent date")]
+    date_opts = date_options("Last SMS sent", all_value="", all_label="All SMS sent dates (all time)", extra=[_opt("never", "No SMS sent date")])
     cid_counts = Counter(c for r in base for c in r["sms_cid"])
     cid_opts = [_opt("", "All campaign IDs")] + [_opt(c, c) for c in sorted(cid_counts)]
-    cid = args.get("smscid", "")
+    cid = picked(args, "smscid")
     when = args.get("smsdate", "") if args.get("smsdate", "") in {o[0] for o in date_opts} else ""
-    rng = date_range(when, today, cfg["week_starts_on"]) if when in dict(PRESETS) else None
+    rng = period(args, "smsdate", when, today, cfg)
     eng_counts = Counter(e for r in base for e in r["sms_eng"])
     eng_opts = [_opt("", "All SMS campaigns")] + [_opt(e, e) for e in sorted(eng_counts, key=lambda e: (sms_base(e), e))]
     file_counts = Counter(f for r in base for f in r["sms_file"])
     file_opts = [_opt("", "All audience files")] + [_opt(f, f) for f in sorted(file_counts)] + [_opt("__none__", "No audience file recorded")]
-    eng, fil = args.get("smseng", ""), args.get("smsfile", "")
+    eng, fil = picked(args, "smseng"), picked(args, "smsfile")
     dlv_counts = Counter(r["sms_dlv"] for r in base)
     dlv_opts = [_opt("", "All delivery statuses")] + [_opt(x, x) for x in sorted(dlv_counts, key=lambda x: (DLV_ORDER.index(x) if x in DLV_ORDER else 9, x))]
-    dlv = args.get("smsdlv", "")
-    filters = [{"key": "smscid", "label": "SMS campaign ID", "options": cid_opts, "value": cid, "tabs": ["sms"]},
-               {"key": "smsdate", "label": "Last SMS sent date", "options": date_opts, "value": when, "tabs": ["sms"]},
-               {"key": "smseng", "label": "SMS campaign engagement", "options": eng_opts, "value": eng, "tabs": ["sms"]},
-               {"key": "smsfile", "label": "SMS audience file", "options": file_opts, "value": fil, "tabs": ["sms"]},
-               {"key": "smsdlv", "label": "SMS delivery status", "options": dlv_opts, "value": dlv, "tabs": ["sms"]}]
+    dlv = picked(args, "smsdlv")
+    filters = [{"key": "smscid", "label": "SMS campaign ID", "options": cid_opts, "value": cid, "multi": True, "tabs": ["sms"]},
+               date_filter("smsdate", "Last SMS sent date", date_opts, when, args, tabs=["sms"]),
+               {"key": "smseng", "label": "SMS campaign engagement", "options": eng_opts, "value": eng, "multi": True, "tabs": ["sms"]},
+               {"key": "smsfile", "label": "SMS audience file", "options": file_opts, "value": fil, "multi": True, "tabs": ["sms"]},
+               {"key": "smsdlv", "label": "SMS delivery status", "options": dlv_opts, "value": dlv, "multi": True, "tabs": ["sms"]}]
 
     def ok(r):
-        if cid and cid not in r["sms_cid"]:
+        if cid and not any(c in r["sms_cid"] for c in cid):
             return False
         if when == "never" and r.get("sms_sent"):
             return False
         if rng and not in_range(r.get("sms_sent"), rng):
             return False
-        if eng and eng not in r["sms_eng"]:
+        if eng and not any(e in r["sms_eng"] for e in eng):
             return False
-        if fil == "__none__" and r["sms_file"]:
+        if fil and not (("__none__" in fil and not r["sms_file"]) or any(f in r["sms_file"] for f in fil if f != "__none__")):
             return False
-        if fil and fil != "__none__" and fil not in r["sms_file"]:
-            return False
-        if dlv and r["sms_dlv"] != dlv:
+        if dlv and r["sms_dlv"] not in dlv:
             return False
         return True
 
@@ -552,43 +590,17 @@ def filter_mkt(raw, args, today, cfg, apply_sms=None):
         return rows, filters, "any", "any"
     meta = raw["meta"]
     cpre, apre, filters = _date_filters(args, "", "this_month")
-    crng = date_range(cpre, today, cfg["week_starts_on"]) if cpre != "any" else None
-    arng = date_range(apre, today, cfg["week_starts_on"]) if apre != "any" else None
+    crng = period(args, "cpre", cpre, today, cfg)
+    arng = period(args, "apre", apre, today, cfg)
     base = [{**r, "id": k, "group": sdr_group(r["status"]), "sms_base": sms_base(r.get("sms")), "sms_clicked": "yes" if r.get("sms_click") else "no",
              "sms_opened": "yes" if r.get("sms_open") else "no"}
             for k, r in raw.get("mkt", {}).items() if in_range(r["created"], crng) and in_range(r["assigned"], arng)]
     owners = Counter(r["owner"] for r in base)
     owner_opts = [_opt("", "All owners")] + sorted((_opt(o or "__none__", _owner_name(meta, o)) for o in owners), key=lambda x: x[1])
     src_opts = _choices(Counter(r["source"] for r in base), "All lead sources", "No lead source")
-    owner, src = args.get("owner", ""), args.get("source", "")
-    camps = Counter(r["sms_base"] for r in base if r["sms_base"])
-    sms_opts = [_opt("", "All SMS campaigns"), _opt("__any__", "Got any SMS campaign"), _opt("__none__", "No SMS campaign")] + \
-               [_opt(c, c) for c, _ in sorted(camps.items(), key=lambda kv: (-kv[1], kv[0]))]
-    sms = args.get("sms", "")
-    click_opts = [_opt("", "Any SMS click date"), _opt("ever", "Clicked an SMS (ever)"), _opt("never", "Never clicked an SMS")] + \
-                 [_opt(k, f"Last SMS click {v}") for k, v in PRESETS]
-    click = args.get("smsclick", "") if args.get("smsclick", "") in {o[0] for o in click_opts} else ""
-    filters += [{"key": "owner", "label": "Contact owner", "options": owner_opts, "value": owner},
-                {"key": "source", "label": "Lead source", "options": src_opts, "value": src},
-                {"key": "sms", "label": "SMS campaign", "options": sms_opts, "value": sms, "tabs": ["sms"]},
-                {"key": "smsclick", "label": "Last SMS click date", "options": click_opts, "value": click, "tabs": ["sms"]}]
-    krng = date_range(click, today, cfg["week_starts_on"]) if click in dict(PRESETS) else None
-
-    def sms_ok(r):
-        if not apply_sms:
-            return True
-        if sms == "__any__" and not r["sms_base"]:
-            return False
-        if sms and sms != "__any__" and not _match(r["sms_base"], sms):
-            return False
-        if click == "ever" and not r.get("sms_click"):
-            return False
-        if click == "never" and r.get("sms_click"):
-            return False
-        if krng and not in_range(r.get("sms_click"), krng):
-            return False
-        return True
-
+    owner, src = picked(args, "owner"), picked(args, "source")
+    filters += [{"key": "owner", "label": "Contact owner", "options": owner_opts, "value": owner, "multi": True},
+                {"key": "source", "label": "Lead source", "options": src_opts, "value": src, "multi": True}]
     for f in filters:
         f["hide_tabs"] = ["sms", "email"]
     rows = [r for r in base if _match(r["owner"], owner) and _match(r["source"], src)]
@@ -843,7 +855,26 @@ def _mkt_unknown_tab(raw, rows):
 
 # ---------------------------------------------------------------- Email sequences
 MEETING_DAYS, DEAL_DAYS = 30, 60
+ROW_KEYS = ["sent", "reached", "contacts", "open_rate", "click_rate", "replies", "hs_reply_rate", "repliers", "reply_rate", "link_meet", "hs_meet_rate",
+            "meet", "deal", "bounced", "failed", "unsub"]
 EMAIL_COLS = [["created", "Last sequence email"], ["owner", "Contact owner"], ["kind", "Sequence(s)"], ["source", "Emails sent"], ["status", "Replied"]]
+
+
+MAIN_DOMAIN = "darbpay.com"
+
+
+def _dom_ok(v, dom):
+    d = v[10] if len(v) > 10 else None
+    if not dom:
+        return True
+    if dom == "__other__":
+        return bool(d) and d != MAIN_DOMAIN
+    return d == dom
+
+
+def _tpl_name(raw, tid):
+    subj = raw.get("tpl_subject", {}).get(tid)
+    return subj or (f"Template {tid}" if tid else "No template")
 
 
 def _seq_name(meta, sid):
@@ -854,18 +885,28 @@ def filter_email(raw, args, today, cfg):
     """Sequence emails matching the Email filters (activity date, sequence, sender). Returns (emails, filters)."""
     meta = raw["meta"]
     allm = raw.get("seq_emails", {})
-    date_opts = [_opt("", "All email dates")] + [_opt(k, f"Sent {v}") for k, v in PRESETS]
+    date_opts = date_options("Sent", all_value="", all_label="All email dates (all time)")
     when = args.get("emdate", "") if args.get("emdate", "") in {o[0] for o in date_opts} else ""
-    rng = date_range(when, today, cfg["week_starts_on"]) if when else None
+    rng = period(args, "emdate", when, today, cfg)
     seqs = Counter(v[1] for v in allm.values())
     seq_opts = [_opt("", "All sequences")] + sorted((_opt(sq, _seq_name(meta, sq)) for sq in seqs if sq), key=lambda o: o[1].lower())
     senders = Counter(v[7] for v in allm.values())
     snd_opts = [_opt("", "All senders")] + sorted((_opt(o or "__none__", _owner_name(meta, o)) for o in senders), key=lambda o: o[1])
-    sq, snd = args.get("emseq", ""), args.get("emsender", "")
-    filters = [{"key": "emdate", "label": "Email activity date", "options": date_opts, "value": when, "tabs": ["email"]},
-               {"key": "emseq", "label": "Sequence", "options": seq_opts, "value": sq, "tabs": ["email"]},
-               {"key": "emsender", "label": "Sender", "options": snd_opts, "value": snd, "tabs": ["email"]}]
-    emails = [(k, v) for k, v in allm.items() if in_range(v[0], rng) and (not sq or v[1] == sq) and _match(v[7], snd)]
+    sq, snd = picked(args, "emseq"), picked(args, "emsender")
+    tpls = Counter(v[9] for v in allm.values() if len(v) > 9 and v[9] and (not sq or v[1] in sq))
+    tpl_opts = [_opt("", "All templates")] + sorted((_opt(t, _tpl_name(raw, t)) for t in tpls), key=lambda o: o[1].lower())
+    tpl = picked(args, "emtpl")
+    doms = Counter(v[10] for v in allm.values() if len(v) > 10 and v[10])
+    dom_opts = [_opt("", "All sending domains"), _opt("__other__", f"Non-{MAIN_DOMAIN} domains only"), _opt(MAIN_DOMAIN, f"{MAIN_DOMAIN} only")] + \
+               [_opt(d, d) for d, _ in doms.most_common() if d != MAIN_DOMAIN]
+    dom = picked(args, "emdomain")
+    filters = [date_filter("emdate", "Email activity date", date_opts, when, args, tabs=["email"]),
+               {"key": "emseq", "label": "Sequence", "options": seq_opts, "value": sq, "multi": True, "tabs": ["email"]},
+               {"key": "emdomain", "label": "Sending domain", "options": dom_opts, "value": dom, "multi": True, "tabs": ["email"]},
+               {"key": "emtpl", "label": "Template", "options": tpl_opts, "value": tpl, "multi": True, "tabs": ["email"]},
+               {"key": "emsender", "label": "Sender", "options": snd_opts, "value": snd, "multi": True, "tabs": ["email"]}]
+    emails = [(k, v) for k, v in allm.items() if in_range(v[0], rng) and (not sq or v[1] in sq) and _match(v[7], snd)
+              and (not tpl or (len(v) > 9 and v[9] in tpl)) and (not dom or any(_dom_ok(v, d) for d in dom))]
     return emails, filters, rng, sq
 
 
@@ -895,118 +936,344 @@ def _email_facts(raw, emails, rng, sq):
         return a <= b <= a + timedelta(days=days)
 
     met = {c for c, s0 in first_sent.items() if any(within(m[0], s0, MEETING_DAYS) for m in meet_by_contact.get(c, []))}
+    first_any = {}
+    for _, v in emails:
+        if v[6] and (v[6] not in first_any or v[0] < first_any[v[6]]):
+            first_any[v[6]] = v[0]
+    met_link = {c for c, s0 in first_any.items() if any(len(m) > 4 and m[4] == "MEETINGS_PUBLIC" and within(m[0], s0, MEETING_DAYS) for m in meet_by_contact.get(c, []))}
     dealt = {c for c, s0 in first_sent.items() if any(within(d["created"], s0, DEAL_DAYS) for _, d in deals_by_contact.get(c, []))}
     meetings_n = sum(1 for c, s0 in first_sent.items() for m in meet_by_contact.get(c, []) if within(m[0], s0, MEETING_DAYS))
     deals_n = len({did for c, s0 in first_sent.items() for did, d in deals_by_contact.get(c, []) if within(d["created"], s0, DEAL_DAYS)})
-    enrolled = {k for k, r in mkt.items() if r.get("seq_last_on") and in_range(r["seq_last_on"], rng) and (not sq or r.get("seq_last") == sq)}
-    return first_sent, met, dealt, meetings_n, deals_n, enrolled
+    enrolled = {k for k, r in mkt.items() if r.get("seq_last_on") and in_range(r["seq_last_on"], rng) and (not sq or r.get("seq_last") in sq)}
+    return first_sent, met, dealt, meetings_n, deals_n, enrolled, met_link
+
+
+def _enrollments(raw, emails):
+    """Enrollments the way HubSpot’s sequence Insights counts them: one per sequence and recipient.
+    Returns {(sequence, recipient): facts}. Recipient is the address fingerprint, or the contact when no address was stored."""
+    mkt = raw.get("mkt", {})
+    out = {}
+    for _, v in emails:
+        who = (v[8] if len(v) > 8 and v[8] else None) or (f"c:{v[6]}" if v[6] else None)
+        if not who:
+            continue
+        e = out.setdefault((v[1], who), {"contact": v[6], "opened": False, "clicked": False, "replied": False, "bounced": False, "failed": False,
+                                         "sent": 0, "last": "", "first": v[0]})
+        if v[6] and not e["contact"]:
+            e["contact"] = v[6]
+        e["first"] = min(e["first"], v[0])
+        if v[2] == "SENT":
+            e["sent"] += 1
+            e["last"] = max(e["last"], v[0])
+            e["opened"] |= v[3] > 0
+            e["clicked"] |= v[4] > 0
+            e["replied"] |= v[5] > 0
+        e["bounced"] |= v[2] == "BOUNCED"
+        e["failed"] |= v[2] == "FAILED"
+    for e in out.values():
+        r = mkt.get(e["contact"] or "", {})
+        e["unsub"] = bool(r.get("optout11")) and not e["replied"] and not e["bounced"]
+        e["noresp"] = not (e["replied"] or e["bounced"] or e["unsub"])
+    return out
+
+
+def _pct2(part, whole):
+    return round(100 * part / whole, 2) if whole else None
+
+
+def _seq_stats(items, emails_sent):
+    n = len(items)
+    c = lambda k: sum(1 for e in items if e[k])
+    _pct = _pct2  # HubSpot shows sequence rates to two decimals
+    return {"enrolled": n, "sent": emails_sent, "replies": c("replied"), "reply_rate": _pct(c("replied"), n), "noresp": c("noresp"), "noresp_rate": _pct(c("noresp"), n),
+            "opens": c("opened"), "open_rate": _pct(c("opened"), n), "clicks": c("clicked"), "click_rate": _pct(c("clicked"), n),
+            "bounced": c("bounced"), "bounce_rate": _pct(c("bounced"), n), "unsubs": c("unsub"), "unsub_rate": _pct(c("unsub"), n)}
 
 
 def _email_blocks(raw, emails, rng, sq):
     meta = raw["meta"]
-    mkt = raw.get("mkt", {})
+    warn = []
     if meta.get("email_error"):
         warn = [{"type": "message", "tone": "error", "text": f"Sequence emails couldn’t be read from HubSpot: {meta['email_error']} "
                  "Add the missing scope to the HubSpot private app (see the README), then rebuild from the admin panel."}]
-        if not emails:
-            return warn
-    else:
-        warn = []
     if not emails:
-        return [{"type": "message", "text": "No sequence emails match these filters. Pick All in the Email filters to see every sequence."}]
-    first_sent, met, dealt, meetings_n, deals_n, enrolled = _email_facts(raw, emails, rng, sq)
-
-    def stats(items):
-        sent = [v for _, v in items if v[2] == "SENT"]
-        contacts = {v[6] for v in sent if v[6]}
-        repliers = {v[6] for v in sent if v[6] and v[5] > 0}
-        n = len(sent)
-        return {"sent": n, "bounced": sum(1 for _, v in items if v[2] == "BOUNCED"), "failed": sum(1 for _, v in items if v[2] == "FAILED"),
-                "contacts": len(contacts), "opened": sum(1 for v in sent if v[3] > 0), "clicked": sum(1 for v in sent if v[4] > 0),
-                "replied": sum(1 for v in sent if v[5] > 0), "repliers": len(repliers), "contacts_set": contacts,
-                "open_rate": _pct(sum(1 for v in sent if v[3] > 0), n), "click_rate": _pct(sum(1 for v in sent if v[4] > 0), n),
-                "reply_rate": _pct(len(repliers), len(contacts)),
-                "bounce_rate": _pct(sum(1 for _, v in items if v[2] == "BOUNCED"), len(items)),
-                "unsub": sum(1 for c in contacts if mkt.get(c, {}).get("optout")),
-                "meet": len(contacts & met), "deal": len(contacts & dealt)}
-
-    t = stats(emails)
-    tiles = [{"label": "Contacts enrolled", "value": len(enrolled), "note": "Latest sequence enrolment in the dates picked", "drill": D(em="enrolled")},
-             {"label": "Emails sent", "value": t["sent"], "note": "Sequence emails sent", "tone": "hero"},
-             {"label": "Contacts emailed", "value": t["contacts"], "note": "Distinct recipients of sent emails", "drill": D(em="emailed")},
-             {"label": "Open rate", "value": t["open_rate"], "fmt": "pct", "note": f"{t['opened']:,} emails opened", "drill": D(em="opened")},
-             {"label": "Click rate", "value": t["click_rate"], "fmt": "pct", "note": f"{t['clicked']:,} emails clicked", "drill": D(em="clicked")},
-             {"label": "Reply rate", "value": t["reply_rate"], "fmt": "pct", "note": f"{t['repliers']:,} contacts replied", "tone": "ok", "drill": D(em="replied")},
-             {"label": "Meetings booked", "value": meetings_n, "note": f"Within {MEETING_DAYS} days of first email", "tone": "ok", "drill": D(em="meeting")},
-             {"label": "New deals after outreach", "value": deals_n, "note": f"Within {DEAL_DAYS} days of first email", "tone": "ok", "drill": D(em="deal")},
-             {"label": "Bounced", "value": t["bounced"], "note": f"{t['bounce_rate'] or 0}% of attempts", "tone": "bad", "drill": D(em="bounced")},
-             {"label": "Failed", "value": t["failed"], "note": "Couldn’t be sent", "tone": "bad", "drill": D(em="failed")},
-             {"label": "Unsubscribed", "value": t["unsub"], "note": "Emailed contacts now opted out", "tone": "warn", "drill": D(em="unsub")}]
+        return warn + [{"type": "message", "text": "No sequence emails match these filters. Pick All in the Email filters to see every sequence."}]
+    enr = _enrollments(raw, emails)
+    sent_by_seq = Counter(v[1] for _, v in emails if v[2] == "SENT")
+    t = _seq_stats(list(enr.values()), sum(sent_by_seq.values()))
+    insights = [{"label": "Total enrollments", "value": t["enrolled"], "note": f"{t['enrolled']:,} contacts", "tone": "hero", "drill": D(em="enrolled")},
+                {"label": "Reply rate", "value": t["reply_rate"], "fmt": "pct", "note": f"{t['replies']:,} replies", "tone": "ok", "drill": D(em="replied")},
+                {"label": "No response", "value": t["noresp_rate"], "fmt": "pct", "note": f"{t['noresp']:,} no response", "tone": "warn", "drill": D(em="noresp")}]
+    engagement = [{"label": "Open rate", "value": t["open_rate"], "fmt": "pct", "note": f"{t['opens']:,} opens", "drill": D(em="opened")},
+                  {"label": "Click rate", "value": t["click_rate"], "fmt": "pct", "note": f"{t['clicks']:,} clicks", "drill": D(em="clicked")},
+                  {"label": "Bounce rate", "value": t["bounce_rate"], "fmt": "pct", "note": f"{t['bounced']:,} bounced", "tone": "bad", "drill": D(em="bounced")},
+                  {"label": "Unsubscribe rate", "value": t["unsub_rate"], "fmt": "pct", "note": f"{t['unsubs']:,} unsubscribes", "tone": "warn", "drill": D(em="unsub")}]
     by_seq = defaultdict(list)
-    for k, v in emails:
-        by_seq[v[1]].append((k, v))
+    for (sid, _), e in enr.items():
+        by_seq[sid].append(e)
     rows = []
     for sid, items in sorted(by_seq.items(), key=lambda kv: -len(kv[1])):
-        st = stats(items)
-        rows.append({"label": _seq_name(meta, sid), "sent": st["sent"], "contacts": st["contacts"], "open_rate": st["open_rate"], "click_rate": st["click_rate"],
-                     "repliers": st["repliers"], "reply_rate": st["reply_rate"], "meet": st["meet"], "deal": st["deal"], "bounced": st["bounced"],
-                     "failed": st["failed"], "unsub": st["unsub"], "drill": D(emseq_row=sid)})
-    rows.append({"label": "All sequences", "sent": t["sent"], "contacts": t["contacts"], "open_rate": t["open_rate"], "click_rate": t["click_rate"],
-                 "repliers": t["repliers"], "reply_rate": t["reply_rate"], "meet": t["meet"], "deal": t["deal"], "bounced": t["bounced"],
-                 "failed": t["failed"], "unsub": t["unsub"], "drill": D(), "_total": True})
-    cols = [["label", "Sequence"], ["sent", "Emails sent", "n"], ["contacts", "Contacts emailed", "n", {"em": "emailed"}], ["open_rate", "Open rate", "pct"],
-            ["click_rate", "Click rate", "pct"], ["repliers", "Contacts replied", "n", {"em": "replied"}], ["reply_rate", "Reply rate", "pct"],
-            ["meet", "Contacts with meeting", "n", {"em": "meeting"}], ["deal", "Contacts with new deal", "n", {"em": "deal"}],
-            ["bounced", "Bounced", "n", {"em": "bounced"}], ["failed", "Failed", "n", {"em": "failed"}], ["unsub", "Unsubscribed", "n", {"em": "unsub"}]]
-    months = defaultdict(lambda: Counter())
+        rows.append({"label": _seq_name(meta, sid), **_seq_stats(items, sent_by_seq[sid]), "drill": D(emseq_row=sid)})
+    rows.append({"label": "All sequences", **t, "drill": D(), "_total": True})
+    cols1 = [["label", "Sequence"], ["enrolled", "Total enrollments", "n", {"em": "enrolled"}], ["sent", "Emails sent", "n"],
+             ["reply_rate", "Reply rate", "pct"], ["replies", "Replies", "n", {"em": "replied"}],
+             ["noresp_rate", "No response", "pct"], ["noresp", "No response (contacts)", "n", {"em": "noresp"}]]
+    cols2 = [["label", "Sequence"], ["open_rate", "Open rate", "pct"], ["opens", "Opens", "n", {"em": "opened"}], ["click_rate", "Click rate", "pct"],
+             ["clicks", "Clicks", "n", {"em": "clicked"}], ["bounce_rate", "Bounce rate", "pct"], ["bounced", "Bounced", "n", {"em": "bounced"}],
+             ["unsub_rate", "Unsubscribe rate", "pct"], ["unsubs", "Unsubscribes", "n", {"em": "unsub"}]]
+    months = defaultdict(Counter)
     for _, v in emails:
         months[v[0][:7]][v[2]] += 1
     month_rows = [{"label": m, "parts": [c["SENT"], c["BOUNCED"], c["FAILED"]], "total": sum(c.values()), "drill": None} for m, c in sorted(months.items())]
+    tpl_rows = _template_rows(raw, emails)
+    daily = _daily_blocks(raw, emails)
     return warn + [
-        {"type": "tiles", "title": "Email sequences", "tiles": tiles},
-        {"type": "stack", "title": "Sequence emails by month", "legend": [("SENT", "Sent", "ok"), ("BOUNCED", "Bounced", "bad"), ("FAILED", "Failed", "warn")], "rows": month_rows},
-        {"type": "bars", "title": "Contacts who replied, by sequence", "rows": [{"label": r["label"], "value": r["repliers"], "drill": r["drill"]} for r in rows[:-1]][:20]},
-        {"type": "table", "title": "Sequence report", "compact": True, "columns": cols, "rows": rows},
+        {"type": "tiles", "title": "Insights", "tiles": insights},
+        {"type": "tiles", "title": "Email engagement", "tiles": engagement},
+    ] + daily + [
+        {"type": "table", "title": "Insights by sequence", "compact": True, "columns": cols1, "rows": rows},
+        {"type": "table", "title": "Email engagement by sequence", "compact": True, "columns": cols2, "rows": rows},
+    ] + _template_summary(raw, emails) + [
+        {"type": "table", "title": "By template (each sequence step)", "compact": True, "columns": [
+            ["label", "Sequence"], ["step", "Step", "n"], ["template", "Template (subject)"], ["sent", "Emails sent", "n"],
+            ["open_rate", "Open rate", "pct"], ["click_rate", "Click rate", "pct"], ["reply_rate", "Reply rate", "pct"], ["bounce_rate", "Bounce rate", "pct"],
+            ["dropoff", "Drop-off from previous step", "pct"]], "rows": tpl_rows},
     ]
 
 
+def _daily_blocks(raw, emails):
+    """Volume view: what the daily sending produces. Rates here are per email."""
+    meta = raw["meta"]
+    days = defaultdict(list)
+    for _, v in emails:
+        days[v[0]].append(v)
+    if not days:
+        return []
+    first_step = {}
+    for _, v in emails:  # the template that went out first in each sequence is its step 1
+        t = v[9] if len(v) > 9 else ""
+        key = v[1]
+        if key not in first_step or (v[0], t) < first_step[key]:
+            first_step[key] = (v[0], t)
+    step1 = {sid: t for sid, (_, t) in first_step.items()}
+    span = (date.fromisoformat(max(days)) - date.fromisoformat(min(days))).days + 1
+    weekly = span > 45
+
+    def bucket(day):
+        if not weekly:
+            return day
+        d0 = date.fromisoformat(day)
+        return (d0 - timedelta(days=(d0.weekday() + 1) % 7)).isoformat()  # weeks start Sunday
+
+    groups = defaultdict(list)
+    for d, items in days.items():
+        groups[bucket(d)].extend(items)
+
+    def per_email(items):
+        sent = [v for v in items if v[2] == "SENT"]
+        n = len(sent)
+        b = sum(1 for v in items if v[2] == "BOUNCED")
+        o, c, r = sum(1 for v in sent if v[3] > 0), sum(1 for v in sent if v[4] > 0), sum(1 for v in sent if v[5] > 0)
+        return {"sent": n, "new": sum(1 for v in items if len(v) > 9 and v[9] == step1.get(v[1])), "reached": len({v[8] or v[6] for v in items if (len(v) > 8 and v[8]) or v[6]}),
+                "opened": o, "open_rate": _pct2(o, n), "clicked": c, "click_rate": _pct2(c, n), "replied": r, "reply_rate": _pct2(r, n),
+                "bounced": b, "bounce_rate": _pct2(b, len(items))}
+
+    rows = [{"label": (f"Week of {g}" if weekly else g), **per_email(items), "drill": None} for g, items in sorted(groups.items(), reverse=True)]
+    allv = [v for items in days.values() for v in items]
+    tot = per_email(allv)
+    rows.append({"label": "All days", **tot, "_total": True, "drill": None})
+    active = len([d for d, items in days.items() if any(v[2] == "SENT" for v in items)])
+    per_day = round(tot["sent"] / active) if active else 0
+    busiest = max(days.items(), key=lambda kv: sum(1 for v in kv[1] if v[2] == "SENT"))
+    k = lambda x: round(1000 * x / tot["sent"], 1) if tot["sent"] else None
+    tiles = [{"label": "Emails per day", "value": per_day, "note": f"Average over {active:,} sending days", "tone": "hero"},
+             {"label": "Busiest day", "value": sum(1 for v in busiest[1] if v[2] == "SENT"), "note": f"Emails sent on {busiest[0]}"},
+             {"label": "Replies per 1,000 emails", "value": k(tot["replied"]), "note": f"{tot['replied']:,} emails replied to", "tone": "ok"},
+             {"label": "Opens per 1,000 emails", "value": k(tot["opened"]), "note": f"{tot['opened']:,} emails opened"},
+             {"label": "Clicks per 1,000 emails", "value": k(tot["clicked"]), "note": f"{tot['clicked']:,} emails clicked"},
+             {"label": "Bounces per 1,000 emails", "value": round(1000 * tot["bounced"] / max(1, tot["sent"] + tot["bounced"]), 1), "note": f"{tot['bounced']:,} bounced", "tone": "bad"}]
+    chart = [{"label": r["label"].replace("Week of ", "wk "), "parts": [r["sent"], r["bounced"]], "total": r["sent"] + r["bounced"], "drill": None} for r in reversed(rows[:-1])][-31:]
+    unit = "week" if weekly else "day"
+    return [
+        {"type": "tiles", "title": "Daily email performance", "tiles": tiles},
+        {"type": "stack", "title": f"Emails per {unit}", "legend": [("SENT", "Sent", "ok"), ("BOUNCED", "Bounced", "bad")], "rows": chart},
+        {"type": "table", "title": f"Performance per {unit} (rates per email)", "compact": True, "columns": [
+            ["label", unit.title()], ["sent", "Emails sent", "n"], ["new", "New enrollments (step 1)", "n"], ["reached", "People reached", "n"],
+            ["opened", "Opened", "n"], ["open_rate", "Open rate", "pct"], ["clicked", "Clicked", "n"], ["click_rate", "Click rate", "pct"],
+            ["replied", "Replied", "n"], ["reply_rate", "Reply rate", "pct"], ["bounced", "Bounced", "n"], ["bounce_rate", "Bounce rate", "pct"]], "rows": rows},
+    ] + _domain_blocks(raw, allv) + _user_blocks(raw, allv)
+
+
+def _domain_blocks(raw, allv):
+    mkt = raw.get("mkt", {})
+    by = defaultdict(list)
+    for v in allv:
+        by[(v[10] if len(v) > 10 and v[10] else "Unknown domain")].append(v)
+    if len(by) < 2 and "Unknown domain" in by:
+        return []
+    wh = lambda v: (v[8] if len(v) > 8 and v[8] else None) or (f"c:{v[6]}" if v[6] else None)
+    rows = []
+    for d, items in sorted(by.items(), key=lambda kv: -len(kv[1])):
+        sent = [v for v in items if v[2] == "SENT"]
+        uniq = {wh(v) for v in items} - {None}
+        opn = {wh(v) for v in sent if v[3] > 0} - {None}
+        rep_ = {wh(v) for v in sent if v[5] > 0} - {None}
+        uns = {v[6] for v in items if v[6] and mkt.get(v[6], {}).get("optout11")}
+        b = sum(1 for v in items if v[2] == "BOUNCED")
+        f = sum(1 for v in items if v[2] == "FAILED")
+        rows.append({"label": d, "type": "Main domain" if d == MAIN_DOMAIN else ("—" if d == "Unknown domain" else "Secondary domain"),
+                     "sending": len(items), "delivered": len(sent), "delivery_rate": _pct2(len(sent), len(items)), "bounced": b, "bounce_rate": _pct2(b, len(items)),
+                     "failed": f, "unique": len(uniq), "open_rate": _pct2(len(opn), len(uniq)), "reply_rate": _pct2(len(rep_), len(uniq)),
+                     "unsub_rate": _pct2(len(uns), len(uniq)), "drill": None})
+    return [
+        {"type": "stack", "title": "Sending by domain", "legend": [("d", "Delivered", "ok"), ("b", "Bounced", "bad"), ("f", "Failed", "warn")],
+         "rows": [{"label": r["label"], "parts": [r["delivered"], r["bounced"], r["failed"]], "total": r["sending"], "drill": None} for r in rows]},
+        {"type": "bars", "title": "Bounce rate by domain", "fmt": "pct", "tone": "bad",
+         "rows": [{"label": r["label"], "value": r["bounce_rate"] or 0, "drill": None} for r in sorted(rows, key=lambda r: -(r["bounce_rate"] or 0))]},
+        {"type": "table", "title": "By sending domain", "compact": True, "columns": [
+            ["label", "Sending domain"], ["type", "Type"], ["sending", "Sending", "n"], ["delivered", "Delivered", "n"], ["delivery_rate", "Delivery rate", "pct"],
+            ["bounced", "Bounced", "n"], ["bounce_rate", "Bounce rate", "pct"], ["failed", "Failed", "n"], ["unique", "Unique contacts", "n"],
+            ["open_rate", "Open rate", "pct"], ["reply_rate", "Reply rate", "pct"], ["unsub_rate", "Unsubscribe rate", "pct"]], "rows": rows},
+    ]
+
+
+def _user_blocks(raw, allv):
+    """Sending per user (the email’s owner): volume, delivery, contacts, replies and unsubscribes."""
+    meta, mkt = raw["meta"], raw.get("mkt", {})
+    by = defaultdict(list)
+    for v in allv:
+        by[v[7]].append(v)
+    rows = []
+    for o, items in by.items():
+        delivered = sum(1 for v in items if v[2] == "SENT")
+        bounced = sum(1 for v in items if v[2] == "BOUNCED")
+        failed = sum(1 for v in items if v[2] == "FAILED")
+        sending = len(items)
+        who = lambda v: (v[8] if len(v) > 8 and v[8] else None) or (f"c:{v[6]}" if v[6] else None)
+        unique = {who(v) for v in items if who(v)}
+        repliers = {who(v) for v in items if v[2] == "SENT" and v[5] > 0 and who(v)}
+        openers = {who(v) for v in items if v[2] == "SENT" and v[3] > 0 and who(v)}
+        unsub = {v[6] for v in items if v[6] and mkt.get(v[6], {}).get("optout11")}
+        days = len({v[0] for v in items if v[2] == "SENT"})
+        rows.append({"label": _owner_name(meta, o), "owner": o, "sending": sending, "delivered": delivered, "delivery_rate": _pct2(delivered, sending),
+                     "bounced": bounced, "bounce_rate": _pct2(bounced, sending), "failed": failed, "total_contacts": sending, "unique": len(unique),
+                     "repeat": sending - len(unique), "replies": len(repliers), "reply_rate": _pct2(len(repliers), len(unique)),
+                     "opens": len(openers), "open_rate": _pct2(len(openers), len(unique)),
+                     "unsubs": len(unsub), "unsub_rate": _pct2(len(unsub), len(unique)), "per_day": round(delivered / days) if days else 0, "drill": None})
+    if not rows:
+        return []
+    rows.sort(key=lambda r: -r["sending"])
+    top = rows[:20]
+    tot = {k: sum(r[k] for r in rows) for k in ("sending", "delivered", "bounced", "failed", "total_contacts", "repeat", "replies", "unsubs", "opens")}
+    wh = lambda v: (v[8] if len(v) > 8 and v[8] else None) or (f"c:{v[6]}" if v[6] else None)
+    all_unique = len({wh(v) for v in allv} - {None})
+    tot["opens"] = len({wh(v) for v in allv if v[2] == "SENT" and v[3] > 0} - {None})       # distinct across users,
+    tot["replies"] = len({wh(v) for v in allv if v[2] == "SENT" and v[5] > 0} - {None})     # so a contact emailed by two
+    tot["unsubs"] = len({v[6] for v in allv if v[6] and mkt.get(v[6], {}).get("optout11")})  # users counts once
+    total_row = {"label": "All users", **tot, "unique": all_unique, "delivery_rate": _pct2(tot["delivered"], tot["sending"]),
+                 "bounce_rate": _pct2(tot["bounced"], tot["sending"]), "reply_rate": _pct2(tot["replies"], all_unique),
+                 "open_rate": _pct2(tot["opens"], all_unique),
+                 "unsub_rate": _pct2(tot["unsubs"], all_unique), "per_day": None, "_total": True, "drill": None}
+    return [
+        {"type": "stack", "title": "Sending by user", "legend": [("d", "Delivered", "ok"), ("b", "Bounced", "bad"), ("f", "Failed", "warn")],
+         "rows": [{"label": r["label"], "parts": [r["delivered"], r["bounced"], r["failed"]], "total": r["sending"], "drill": None} for r in top]},
+        {"type": "stack", "title": "Contacts by user", "legend": [("u", "Unique contacts", "slate"), ("r", "Repeat emails to the same contacts", "silver")],
+         "rows": [{"label": r["label"], "parts": [r["unique"], r["repeat"]], "total": r["total_contacts"], "drill": None} for r in top]},
+        {"type": "bars", "title": "Open rate by user (contacts who opened ÷ unique contacts)", "fmt": "pct",
+         "rows": [{"label": r["label"], "value": r["open_rate"] or 0, "drill": None} for r in sorted(top, key=lambda r: -(r["open_rate"] or 0))]},
+        {"type": "bars", "title": "Replies by user (contacts who replied)", "tone": "ok",
+         "rows": [{"label": r["label"], "value": r["replies"], "drill": None} for r in sorted(top, key=lambda r: -r["replies"])]},
+        {"type": "bars", "title": "Unsubscribes by user", "tone": "warn",
+         "rows": [{"label": r["label"], "value": r["unsubs"], "drill": None} for r in sorted(top, key=lambda r: -r["unsubs"])]},
+        {"type": "table", "title": "By user: exact numbers", "compact": True, "columns": [
+            ["label", "User"], ["sending", "Sending", "n"], ["delivered", "Delivered", "n"], ["delivery_rate", "Delivery rate", "pct"],
+            ["bounced", "Bounced", "n"], ["bounce_rate", "Bounce rate", "pct"], ["per_day", "Delivered per day", "n"],
+            ["total_contacts", "Total contacts", "n"], ["unique", "Unique contacts", "n"],
+            ["opens", "Opens", "n"], ["open_rate", "Open rate", "pct"],
+            ["replies", "Replies", "n"], ["reply_rate", "Reply rate", "pct"], ["unsubs", "Unsubscribes", "n"], ["unsub_rate", "Unsubscribe rate", "pct"]],
+         "rows": rows + [total_row]},
+    ]
+
+
+def _template_summary(raw, emails):
+    """Template-wise view across all sequences: how each email (template) performs wherever it’s used."""
+    meta, mkt = raw["meta"], raw.get("mkt", {})
+    by = defaultdict(list)
+    for _, v in emails:
+        by[v[9] if len(v) > 9 and v[9] else ""].append(v)
+    if not by or (len(by) == 1 and "" in by):
+        return []
+    wh = lambda v: (v[8] if len(v) > 8 and v[8] else None) or (f"c:{v[6]}" if v[6] else None)
+    rows = []
+    for tid, items in by.items():
+        sent = [v for v in items if v[2] == "SENT"]
+        n = len(sent)
+        reached = {wh(v) for v in items} - {None}
+        uns = {v[6] for v in items if v[6] and mkt.get(v[6], {}).get("optout11")}
+        seqs = sorted({_seq_name(meta, v[1]) for v in items})
+        rows.append({"label": _tpl_name(raw, tid)[:70], "sequences": ", ".join(seqs)[:60] + ("…" if len(", ".join(seqs)) > 60 else ""), "seq_n": len(seqs),
+                     "sent": n, "reached": len(reached), "open_rate": _pct2(sum(1 for v in sent if v[3] > 0), n),
+                     "click_rate": _pct2(sum(1 for v in sent if v[4] > 0), n), "reply_rate": _pct2(sum(1 for v in sent if v[5] > 0), n),
+                     "bounce_rate": _pct2(sum(1 for v in items if v[2] == "BOUNCED"), len(items)), "unsub_rate": _pct2(len(uns), len(reached)),
+                     "drill": None})
+    rows.sort(key=lambda r: -r["sent"])
+    top = [r for r in rows if r["sent"] >= 50][:15] or rows[:15]
+    return [
+        {"type": "bars", "title": "Open rate by template (per email, templates with 50+ emails)", "fmt": "pct",
+         "rows": [{"label": r["label"], "value": r["open_rate"] or 0, "drill": None} for r in sorted(top, key=lambda r: -(r["open_rate"] or 0))]},
+        {"type": "bars", "title": "Reply rate by template (per email)", "fmt": "pct", "tone": "ok",
+         "rows": [{"label": r["label"], "value": r["reply_rate"] or 0, "drill": None} for r in sorted(top, key=lambda r: -(r["reply_rate"] or 0))]},
+        {"type": "table", "title": "Template-wise breakdown (all sequences)", "compact": True, "columns": [
+            ["label", "Template (subject)"], ["seq_n", "Used in sequences", "n"], ["sequences", "Sequences"], ["sent", "Emails sent", "n"],
+            ["reached", "People reached", "n"], ["open_rate", "Open rate", "pct"], ["click_rate", "Click rate", "pct"], ["reply_rate", "Reply rate", "pct"],
+            ["bounce_rate", "Bounce rate", "pct"], ["unsub_rate", "Unsubscribe rate", "pct"]], "rows": rows},
+    ]
+
+
+def _template_rows(raw, emails):
+    """One row per template inside its sequence, in send order (step 1 first). Rates are per email, as for single emails."""
+    meta = raw["meta"]
+    by = defaultdict(list)
+    for _, v in emails:
+        by[(v[1], v[9] if len(v) > 9 else "")].append(v)
+    seqs = defaultdict(list)
+    for (sid, tid), items in by.items():
+        seqs[sid].append((min(v[0] for v in items), -len(items), tid, items))
+    rows = []
+    for sid in sorted(seqs, key=lambda s: -sum(len(x[3]) for x in seqs[s])):
+        prev = None
+        for step, (_, _, tid, items) in enumerate(sorted(seqs[sid]), start=1):
+            sent = [v for v in items if v[2] == "SENT"]
+            n, att = len(sent), len(items)
+            rows.append({"label": _seq_name(meta, sid), "step": step, "template": _tpl_name(raw, tid)[:70], "sent": n,
+                         "open_rate": _pct2(sum(1 for v in sent if v[3] > 0), n), "click_rate": _pct2(sum(1 for v in sent if v[4] > 0), n),
+                         "reply_rate": _pct2(sum(1 for v in sent if v[5] > 0), n), "bounce_rate": _pct2(sum(1 for v in items if v[2] == "BOUNCED"), att),
+                         "dropoff": _pct2(prev - att, prev) if prev else None, "drill": None})
+            prev = att
+    return rows
+
+
 def email_drill(raw, args, spec, page, cfg):
-    """Contacts behind a number on the Email report."""
+    """Contacts behind a number on the Email report (enrollments with a known contact)."""
     today = datetime.now(ZoneInfo(cfg["timezone"])).date()
     emails, _, rng, sq = filter_email(raw, args, today, cfg)
     if spec.get("emseq_row"):
         emails = [(k, v) for k, v in emails if v[1] == spec["emseq_row"]]
     meta, mkt = raw["meta"], raw.get("mkt", {})
-    first_sent, met, dealt, _, _, enrolled = _email_facts(raw, emails, rng, sq)
-    per = defaultdict(lambda: {"sent": 0, "last": "", "seqs": set(), "replied": False, "opened": False, "clicked": False, "bounced": False, "failed": False})
-    for _, v in emails:
-        if not v[6]:
-            continue
-        p = per[v[6]]
-        p["seqs"].add(v[1])
-        if v[2] == "SENT":
-            p["sent"] += 1
-            p["last"] = max(p["last"], v[0])
-            p["replied"] |= v[5] > 0
-            p["opened"] |= v[3] > 0
-            p["clicked"] |= v[4] > 0
-        p["bounced"] |= v[2] == "BOUNCED"
-        p["failed"] |= v[2] == "FAILED"
-    em = spec.get("em", "emailed")
-    pick = {"emailed": lambda c, p: p["sent"] > 0, "opened": lambda c, p: p["opened"], "clicked": lambda c, p: p["clicked"],
-            "replied": lambda c, p: p["replied"], "bounced": lambda c, p: p["bounced"], "failed": lambda c, p: p["failed"],
-            "meeting": lambda c, p: c in met, "deal": lambda c, p: c in dealt, "unsub": lambda c, p: p["sent"] > 0 and mkt.get(c, {}).get("optout")}
-    if em == "enrolled":
-        ids = sorted(enrolled, key=lambda c: mkt[c].get("seq_last_on") or "", reverse=True)
-        items_all = [{"id": c, "created": mkt[c].get("seq_last_on"), "owner": _owner_name(meta, mkt[c].get("owner")), "kind": _seq_name(meta, mkt[c].get("seq_last")),
-                      "source": f"{mkt[c].get('seq_count', 0)} enrolled", "status": "—"} for c in ids]
-    else:
-        ids = sorted((c for c, p in per.items() if pick.get(em, pick["emailed"])(c, p)), key=lambda c: per[c]["last"], reverse=True)
-        items_all = [{"id": c, "created": per[c]["last"] or None, "owner": _owner_name(meta, mkt.get(c, {}).get("owner")),
-                      "kind": ", ".join(_seq_name(meta, x) for x in sorted(per[c]["seqs"]))[:80], "source": f"{per[c]['sent']:,}",
-                      "status": "Yes" if per[c]["replied"] else "No"} for c in ids]
+    enr = _enrollments(raw, emails)
+    em = spec.get("em", "enrolled")
+    key = {"enrolled": None, "replied": "replied", "noresp": "noresp", "opened": "opened", "clicked": "clicked", "bounced": "bounced", "unsub": "unsub"}.get(em)
+    chosen = [((sid, who), e) for (sid, who), e in enr.items() if key is None or e[key]]
+    chosen.sort(key=lambda kv: kv[1]["last"] or kv[1]["first"], reverse=True)
+    unknown = sum(1 for _, e in chosen if not e["contact"])
+    items_all = [{"id": e["contact"], "created": e["last"] or e["first"], "owner": _owner_name(meta, mkt.get(e["contact"], {}).get("owner")),
+                  "kind": _seq_name(meta, sid), "source": f"{e['sent']:,}", "status": "Yes" if e["replied"] else "No"} for (sid, _), e in chosen if e["contact"]]
     start = max(0, page) * PAGE
-    return {"total": len(items_all), "page": page, "pages": (len(items_all) + PAGE - 1) // PAGE, "items": items_all[start:start + PAGE], "columns": EMAIL_COLS}
+    out = {"total": len(items_all), "page": page, "pages": (len(items_all) + PAGE - 1) // PAGE, "items": items_all[start:start + PAGE],
+           "columns": [["created", "Last sequence email"], ["owner", "Contact owner"], ["kind", "Sequence"], ["source", "Emails sent"], ["status", "Replied"]]}
+    if unknown:
+        out["note"] = f"{unknown:,} of these enrollments have no contact record linked in HubSpot, so they can’t be listed."
+    return out
 
 def compute_mkt(raw, args, today, cfg):
     rows, filters, cpre, apre = filter_mkt(raw, args, today, cfg, apply_sms=False)
@@ -1014,7 +1281,7 @@ def compute_mkt(raw, args, today, cfg):
     filters += sms_filters
     em_rows, em_filters, em_rng, em_seq = filter_email(raw, args, today, cfg)
     filters += em_filters
-    crng = date_range(cpre, today, cfg["week_starts_on"]) if cpre != "any" else None
+    crng = period(args, "cpre", cpre, today, cfg)
     inbound = sum(1 for r in rows if r["kind"] == "inbound")
     outbound = sum(1 for r in rows if r["kind"] == "outbound")
     mk = raw["meta"].get("mkt_kind", {})
@@ -1027,8 +1294,8 @@ def compute_mkt(raw, args, today, cfg):
                      _mkt_tab("outbound", "Outbound marketing", raw, rows, crng, cfg, False, args),
                      {"id": "sms", "title": "SMS campaigns", "blocks": _sms_blocks(raw, sms_rows)},
                      {"id": "email", "title": "Email sequences", "blocks": _email_blocks(raw, em_rows, em_rng, em_seq)}],
-        "summary_by_tab": {"email": [{"kind": "n", "text": sum(1 for _, v in em_rows if v[2] == "SENT")}, {"kind": "t", "text": " sequence emails were sent to "},
-                                     {"kind": "n", "text": len({v[6] for _, v in em_rows if v[2] == "SENT" and v[6]})}, {"kind": "t", "text": " contacts for these filters."}],
+        "summary_by_tab": {"email": [{"kind": "n", "text": len(_enrollments(raw, em_rows))}, {"kind": "t", "text": " sequence enrollments and "},
+                                     {"kind": "n", "text": sum(1 for _, v in em_rows if v[2] == "SENT")}, {"kind": "t", "text": " sent emails match these filters."}],
                            "sms": [{"kind": "n", "text": len(sms_rows)}, {"kind": "t", "text": " contacts with a known SMS Campaign ID match these SMS filters."}]},
         "notes": ["Leads are all contacts from these lead sources, whoever owns them, created (and, if picked, assigned) in the dates above.",
                   "Inbound sources: " + ", ".join(sorted(s for s, k in mk.items() if k == "inbound")) + ". Outbound sources: " + ", ".join(sorted(s for s, k in mk.items() if k == "outbound")) + ".",
@@ -1038,6 +1305,8 @@ def compute_mkt(raw, args, today, cfg):
 
 # ---------------------------------------------------------------- shared
 def _label(preset, verb):
+    if preset == "custom":
+        return "in the chosen date range"
     return dict(PRESETS).get(preset, "at any time")
 
 
@@ -1181,14 +1450,57 @@ HELP = {
         "Unknown": "Contacts whose Last SMS Delivery Status is Unknown (the provider didn’t report back).",
         "No status": "SMS contacts with no Last SMS Delivery Status.",
         "Delivery rate": "Delivered ÷ (delivered + undelivered): confirmed outcomes only, leaving out unknown and submitted.",
+        "Total enrollments": "One per sequence and recipient who got at least one email from it (sent, bounced or failed), like HubSpot’s sequence Insights.",
+        "No response": "Enrollments that didn’t reply, bounce or unsubscribe ÷ total enrollments (HubSpot’s No response).",
+        "No response (contacts)": "Enrollments that didn’t reply, bounce or unsubscribe.",
+        "Opens": "Enrollments that opened at least one of the sequence’s emails.",
+        "Clicks": "Enrollments that clicked at least one of the sequence’s emails.",
+        "Bounce rate": "Enrollments with a bounced email ÷ total enrollments.",
+        "Unsubscribe rate": "Enrollments whose contact is opted out of one-to-one email (Opted out of email: One to One) ÷ total enrollments.",
+        "Unsubscribes": "Enrollments whose contact is opted out of one-to-one email.",
+        "Emails per day": "Sent sequence emails ÷ days with at least one sent email, for the filters picked.",
+        "Busiest day": "The day with the most sent sequence emails.",
+        "Replies per 1,000 emails": "Sent emails that got a reply, per 1,000 sent emails.",
+        "Opens per 1,000 emails": "Sent emails opened at least once, per 1,000 sent emails.",
+        "Clicks per 1,000 emails": "Sent emails clicked at least once, per 1,000 sent emails.",
+        "Bounces per 1,000 emails": "Bounced emails per 1,000 emails attempted (sent + bounced).",
+        "New enrollments (step 1)": "Emails that were the first step of their sequence: new people starting a sequence that day.",
+        "People reached": "Distinct recipients who got a sequence email that day.",
+        "Opened": "Sent emails opened at least once.",
+        "Clicked": "Sent emails clicked at least once.",
+        "Replied": "Sent emails that got a reply.",
+        "Sending days": "Days on which this sender sent at least one sequence email.",
+        "Sending domain": "The domain of the address the email was sent from. darbpay.com is the main domain; the others are secondary sending domains.",
+        "Type": "Main domain (darbpay.com) or a secondary sending domain.",
+        "User": "The email’s owner in HubSpot: the person the sequence sent on behalf of.",
+        "Sending": "Every sequence email this user tried to send: delivered + bounced + failed.",
+        "Delivered": "Sequence emails with send status Sent.",
+        "Delivery rate": "Delivered ÷ sending.",
+        "Delivered per day": "Delivered emails ÷ days this user delivered at least one.",
+        "Total contacts": "Every email counted as a contact reached, so a contact emailed three times counts three times.",
+        "Unique contacts": "Distinct recipients this user emailed.",
+        "Opens": "Distinct contacts who opened at least one of this user’s sequence emails.",
+        "Sender": "The email’s owner in HubSpot (who sent it).",
+        "Used in sequences": "How many sequences use this template.",
+        "Sequences": "The sequences that use this template.",
+        "Step": "The template’s position in the sequence, by when it was first sent (step 1 first).",
+        "Template (subject)": "The email template, shown by its subject line.",
+        "Drop-off from previous step": "How many fewer emails this step had than the step before, as a share of it: contacts who left after replying, bouncing, booking or being unenrolled.",
         "Contacts enrolled": "Contacts whose latest sequence enrolment date falls in the dates picked (and, if a sequence is picked, whose latest sequence is that one). HubSpot keeps only the latest enrolment per contact.",
         "Emails sent": "Outgoing sequence emails with send status Sent, by activity date (hs_timestamp).",
         "Contacts emailed": "Distinct contacts associated with those sent emails.",
-        "Open rate": "Sent emails opened at least once ÷ sent emails.",
-        "Click rate": "Sent emails clicked at least once ÷ sent emails.",
-        "Reply rate": "Distinct emailed contacts with a reply ÷ distinct emailed contacts.",
+        "Open rate": "Enrollments that opened at least one email ÷ total enrollments, like HubSpot’s sequence Insights.",
+        "Click rate": "Enrollments that clicked at least one email ÷ total enrollments.",
+        "Reply rate": "Enrollments with a reply ÷ total enrollments, like HubSpot’s sequence Insights.",
+        "Contacts reached": "Distinct contacts who got any sequence email (sent, bounced or failed). The closest the dashboard can get to HubSpot’s Total enrolled, which HubSpot doesn’t share through its API; contacts enrolled but not yet emailed aren’t included.",
+        "Replies": "Enrollments with at least one reply.",
+        "Reply rate (HubSpot style)": "Replies ÷ contacts reached, like HubSpot’s sequence reply rate (replies ÷ enrolled).",
+        "Reply rate (contacts)": "Distinct contacts who replied ÷ distinct contacts who got a sent email.",
+        "Meeting-link bookings": "Contacts reached who booked a meeting through a HubSpot meeting link (source Meetings (Public)) within 30 days of their first sequence email.",
+        "Meeting rate (HubSpot style)": "Meeting-link bookings ÷ contacts reached, like HubSpot’s sequence meeting rate, which counts meetings booked through the sequence’s meeting link.",
+        "Contacts with any meeting": "Emailed contacts with any meeting (logged, synced or booked) created within 30 days of their first sequence email.",
         "Contacts replied": "Distinct emailed contacts with at least one reply.",
-        "Meetings booked": "Meetings with an emailed contact, created on or after that contact’s first sequence email in the range and within 30 days of it.",
+        "Meetings booked": "Any meeting with an emailed contact (logged, synced or booked), created on or after that contact’s first sequence email and within 30 days of it.",
         "Contacts with meeting": "Emailed contacts with a meeting created within 30 days of their first sequence email.",
         "New deals after outreach": "BD deals associated with an emailed contact, created on or after the contact’s first sequence email and within 60 days of it.",
         "Contacts with new deal": "Emailed contacts with a BD deal created within 60 days of their first sequence email.",

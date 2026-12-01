@@ -30,9 +30,12 @@ BDM_PROPS = ["createdate", "hubspot_owner_assigneddate", "hubspot_owner_id", "le
 MKT_PROPS = ["createdate", "hubspot_owner_assigneddate", "hubspot_owner_id", "hs_lead_status", "lead_source",
              "last_sms_campaign", "last_marketing_sms_click_date__time", "last_marketing_sms_open_date__time",
              "last_sms_sent_date", "sms_campaign_engagement", "sms_original_audience_file", "sms_delivery_status", "sms_campaign_id",
-             "hs_latest_sequence_enrolled", "hs_latest_sequence_enrolled_date", "hs_sequences_enrolled_count", "hs_email_optout"]
-EMAIL_PROPS = ["hs_timestamp", "hs_sequence_id", "hs_email_status", "hs_email_open_count", "hs_email_click_count", "hs_email_reply_count", "hubspot_owner_id"]
-MEETING_PROPS = ["hs_createdate", "hs_meeting_start_time", "hs_meeting_outcome"]
+             "hs_latest_sequence_enrolled", "hs_latest_sequence_enrolled_date", "hs_sequences_enrolled_count", "hs_email_optout",
+             "hs_email_optout_607797412"]
+EMAIL_PROPS = ["hs_timestamp", "hs_sequence_id", "hs_email_status", "hs_email_open_count", "hs_email_click_count", "hs_email_reply_count", "hubspot_owner_id",
+               "hs_email_to_email", "hs_template_id", "hs_email_subject", "hs_email_from_email"]
+ONE_TO_ONE_OPTOUT = "hs_email_optout_607797412"  # "Opted out of email: One to One"
+MEETING_PROPS = ["hs_createdate", "hs_meeting_start_time", "hs_meeting_outcome", "hs_meeting_source"]
 CSM_PROPS = ["hs_createdate", "hubspot_owner_assigneddate", "hubspot_owner_id", "csm_stage", "client_tier", "churn_reason", "monthly_tpv", "active_cards",
              "client_status", "first_transaction_date", "last_transaction_date", "capital_sar"]
 
@@ -40,7 +43,14 @@ CSM_PROPS = ["hs_createdate", "hubspot_owner_assigneddate", "hubspot_owner_id", 
 def data_scope(cfg):
     """What the stored data was pulled for. When an update changes this, the next pull is a full one."""
     return [cfg["history_start"], cfg["teams"], cfg["csm_object"], sorted(cfg["dashboards"]), "csm-activation-v3", cfg.get("marketing"),
-            "mkt-unknown-v2", "mkt-sms-v4", "mkt-email-v1"]
+            "mkt-unknown-v2", "mkt-sms-v4", "mkt-email-v5"]
+
+
+def recipient_key(address):
+    """A one-way fingerprint of a recipient address, so enrollments can be counted without storing the address."""
+    import hashlib
+    a = (address or "").strip().lower().split(";")[0].strip()
+    return hashlib.sha256(("darb-seq:" + a).encode()).hexdigest()[:16] if a else None
 
 
 def now_ms():
@@ -147,12 +157,12 @@ class Store:
                 since = {"sdr": day_ms(cfg["history_start"], tz)}
                 since["bdm"] = since["csm"] = since["sdr"]
                 dates = {"sdr": "createdate", "bdm": "createdate", "csm": "hs_createdate"}
-                data = {"sdr": {}, "bdm": {}, "csm": {}, "mkt": {}, "company_tier": {}, "unknown_daily": {}, "seq_emails": {}, "meetings": {}, "deal_contacts": {}}
+                data = {"sdr": {}, "bdm": {}, "csm": {}, "mkt": {}, "company_tier": {}, "unknown_daily": {}, "seq_emails": {}, "meetings": {}, "deal_contacts": {}, "tpl_subject": {}}
             else:
                 cutoff = self.synced_at() - 10 * 60_000
                 since = {"sdr": cutoff, "bdm": cutoff, "csm": cutoff}
                 dates = {"sdr": "lastmodifieddate", "bdm": "hs_lastmodifieddate", "csm": "hs_lastmodifieddate"}
-                data = {k: dict(self.raw.get(k, {})) for k in ("sdr", "bdm", "csm", "mkt", "company_tier", "unknown_daily", "seq_emails", "meetings", "deal_contacts")}
+                data = {k: dict(self.raw.get(k, {})) for k in ("sdr", "bdm", "csm", "mkt", "company_tier", "unknown_daily", "seq_emails", "meetings", "deal_contacts", "tpl_subject")}
 
             team = cfg["teams"]
             want = set(cfg["dashboards"])
@@ -370,7 +380,12 @@ class Store:
                     continue
                 old = data["seq_emails"].get(str(e["id"]))
                 fresh[str(e["id"])] = [day, str(p.get("hs_sequence_id") or ""), (p.get("hs_email_status") or "").upper(), int(num(p.get("hs_email_open_count"))),
-                                       int(num(p.get("hs_email_click_count"))), int(num(p.get("hs_email_reply_count"))), old[6] if old else None, p.get("hubspot_owner_id") or None]
+                                       int(num(p.get("hs_email_click_count"))), int(num(p.get("hs_email_reply_count"))), old[6] if old else None, p.get("hubspot_owner_id") or None,
+                                       recipient_key(p.get("hs_email_to_email")), str(p.get("hs_template_id") or ""),
+                                       ((p.get("hs_email_from_email") or "").strip().lower().rsplit("@", 1)[-1] or None) if "@" in (p.get("hs_email_from_email") or "") else None]
+                tid = str(p.get("hs_template_id") or "")
+                if tid and tid not in data["tpl_subject"] and p.get("hs_email_subject"):
+                    data["tpl_subject"][tid] = str(p["hs_email_subject"])[:120]  # the template’s subject line, kept once per template
             need = [i for i, v in fresh.items() if not v[6]]
             if need:
                 for eid, cids in hs.associations("emails", "contacts", need).items():
@@ -391,7 +406,8 @@ class Store:
                 created = local_day(p.get("hs_createdate"), tz)
                 if not created or created < cfg["history_start"]:
                     continue
-                mfresh[str(m["id"])] = [created, local_day(p.get("hs_meeting_start_time"), tz), (p.get("hs_meeting_outcome") or "").upper() or None, []]
+                mfresh[str(m["id"])] = [created, local_day(p.get("hs_meeting_start_time"), tz), (p.get("hs_meeting_outcome") or "").upper() or None, [],
+                                        (p.get("hs_meeting_source") or "").upper() or None]
             if mfresh:
                 for mid, cids in hs.associations("meetings", "contacts", list(mfresh)).items():
                     if mid in mfresh:
@@ -442,6 +458,7 @@ class Store:
                 "seq_last_on": local_day(p.get("hs_latest_sequence_enrolled_date"), tz),
                 "seq_count": int(num(p.get("hs_sequences_enrolled_count"))),
                 "optout": str(p.get("hs_email_optout") or "").lower() == "true",
+                "optout11": str(p.get(ONE_TO_ONE_OPTOUT) or "").lower() == "true",
             }
 
     def _bdm(self, got, data, meta, tz, cfg):

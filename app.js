@@ -48,20 +48,43 @@
     const ids0 = d.sections.map((s) => s.id);
     const current = ids0.includes(section) ? section : ids0[0];
     box.replaceChildren(...d.filters.filter((f) => (!f.tabs || f.tabs.includes(current)) && !(f.hide_tabs || []).includes(current)).map((f) => {
+      if (f.multi) return multiFilter(f);
       const lab = el('label');
       lab.append(el('span', 'sr', f.label));
       const sel = el('select');
       sel.setAttribute('aria-label', f.label);
       for (const [v, t] of f.options) sel.append(new Option(t, v));
       sel.value = f.value || '';
-      if (sel.value !== (f.options[0] || [''])[0]) sel.classList.add('set');
-      sel.addEventListener('change', () => {
-        if (sel.value) params.set(f.key, sel.value); else params.delete(f.key);
-        history.replaceState(null, '', `${location.pathname}?${params}${location.hash}`);
-        load();
-      });
+      const allValue = f.date ? (f.options[f.options.length - 1] || [''])[0] : (f.options[0] || [''])[0];
+      if (sel.value !== allValue) sel.classList.add('set');
+      const go = () => { history.replaceState(null, '', `${location.pathname}?${params}${location.hash}`); load(); };
       lab.append(sel);
-      return lab;
+      if (!f.date) {
+        sel.addEventListener('change', () => { if (sel.value) params.set(f.key, sel.value); else params.delete(f.key); go(); });
+        return lab;
+      }
+      // Date filter: a custom range shows From / To boxes with Apply.
+      const range = el('span', 'drange');
+      const from = el('input', 'drange-in'); from.type = 'date'; from.value = f.from || ''; from.setAttribute('aria-label', `${f.label} from`);
+      const to = el('input', 'drange-in'); to.type = 'date'; to.value = f.to || ''; to.setAttribute('aria-label', `${f.label} to`);
+      const ok = el('button', 'drange-go', 'Apply'); ok.type = 'button';
+      range.append(from, el('span', 'drange-sep', '–'), to, ok);
+      range.hidden = sel.value !== 'custom';
+      ok.addEventListener('click', () => {
+        if (!from.value && !to.value) { from.focus(); return; }
+        params.set(f.key, 'custom');
+        if (from.value) params.set(f.key + '_from', from.value); else params.delete(f.key + '_from');
+        if (to.value) params.set(f.key + '_to', to.value); else params.delete(f.key + '_to');
+        go();
+      });
+      sel.addEventListener('change', () => {
+        if (sel.value === 'custom') { range.hidden = false; from.focus(); return; }
+        params.delete(f.key + '_from'); params.delete(f.key + '_to');
+        if (sel.value) params.set(f.key, sel.value); else params.delete(f.key);
+        go();
+      });
+      const wrap = el('span', 'dfilter'); wrap.append(lab, range);
+      return wrap;
     }));
 
     // summary
@@ -110,6 +133,49 @@
 
     if (st.busy) { clearTimeout(timer); timer = setTimeout(load, 20000); }
   }
+
+  // A filter where several values can be ticked. Empty means All; values travel joined with |.
+  function multiFilter(f) {
+    const picked = new Set(Array.isArray(f.value) ? f.value : (f.value ? [f.value] : []));
+    const allOpt = f.options.find((o) => o[0] === '') || ['', 'All'];
+    const opts = f.options.filter((o) => o[0] !== '');
+    const wrap = el('details', 'msel');
+    const sum = el('summary', picked.size ? 'set' : null);
+    const names = opts.filter((o) => picked.has(o[0])).map((o) => o[1]);
+    sum.textContent = !picked.size ? allOpt[1] : (names.length === 1 ? names[0] : `${f.label}: ${names.length} selected`);
+    sum.title = names.join(', ') || allOpt[1];
+    sum.setAttribute('aria-label', `${f.label}: ${sum.textContent}`);
+    const pop = el('div', 'msel-pop');
+    pop.setAttribute('role', 'group'); pop.setAttribute('aria-label', f.label);
+    const search = el('input', 'msel-search'); search.type = 'search'; search.placeholder = `Search ${f.label.toLowerCase()}`;
+    const list = el('div', 'msel-list');
+    const boxes = [];
+    for (const [v, t] of opts) {
+      const row = el('label', 'msel-row');
+      const cb = el('input'); cb.type = 'checkbox'; cb.value = v; cb.checked = picked.has(v);
+      row.append(cb, document.createTextNode(' ' + t));
+      list.append(row); boxes.push([cb, row, t.toLowerCase()]);
+    }
+    search.addEventListener('input', () => { const q = search.value.toLowerCase(); for (const [, row, t] of boxes) row.hidden = q && !t.includes(q); });
+    const bar = el('div', 'msel-bar');
+    const clear = el('button', 'linkbtn', allOpt[1]); clear.type = 'button';
+    const apply = el('button', 'btn', 'Apply'); apply.type = 'button';
+    clear.addEventListener('click', () => { boxes.forEach(([cb]) => { cb.checked = false; }); });
+    apply.addEventListener('click', () => {
+      const vals = boxes.filter(([cb]) => cb.checked).map(([cb]) => cb.value);
+      if (vals.length) params.set(f.key, vals.join('|')); else params.delete(f.key);
+      history.replaceState(null, '', `${location.pathname}?${params}${location.hash}`);
+      wrap.open = false;
+      load();
+    });
+    bar.append(clear, apply);
+    pop.append(search, list, bar);
+    wrap.append(sum, pop);
+    if (opts.length <= 8) search.hidden = true;
+    return wrap;
+  }
+  document.addEventListener('click', (e) => { document.querySelectorAll('details.msel[open]').forEach((d) => { if (!d.contains(e.target)) d.open = false; }); });
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') document.querySelectorAll('details.msel[open]').forEach((d) => { d.open = false; d.querySelector('summary').focus(); }); });
 
   function tiles(list) {
     const g = el('div', 'tiles');
@@ -229,7 +295,7 @@
       const wrap = el('span'); const track = el('span', 'track'); const bar = el('i', toneClass(b.tone || 'slate'));
       bar.style.width = '100%'; track.style.width = (100 * r.value / max) + '%';
       track.append(bar); wrap.append(track);
-      row.append(name, wrap, num('b', null, r.value, null, r.drill, `${b.title} · ${r.label}`));
+      row.append(name, wrap, num('b', null, r.value, b.fmt || null, r.drill, `${b.title} · ${r.label}`));
       list.append(row);
     }
     if (!rows.length) list.append(el('p', 'empty-msg', 'Nothing matches these filters.'));
@@ -334,7 +400,7 @@
         tbody.append(tr);
       }
       const shown = Math.min((page + 1) * 50, data.total);
-      panel.sub.textContent = `${fmt(data.total)} records, newest first. Showing ${fmt(shown)}. Click a name to open it in HubSpot.`;
+      panel.sub.textContent = `${fmt(data.total)} records, newest first. Showing ${fmt(shown)}. Click a name to open it in HubSpot.` + (data.note ? ' ' + data.note : '');
       panel.more.hidden = page + 1 >= data.pages;
     };
     panel.more.onclick = async () => { page += 1; panel.more.disabled = true; await loadPage(); panel.more.disabled = false; };

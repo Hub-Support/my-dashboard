@@ -8,11 +8,15 @@
   <section class="card">
     <h2>Dates and data</h2>
     <dl>
+      <dt>Filters</dt><dd>Every filter except dates lets you tick several values; the report then includes records matching any of them. Leave all unticked (or click All) for everything. Date filters take one period at a time.</dd>
       <dt>Create date</dt><dd>When the record (contact, deal or CSM account) was created in HubSpot.</dd>
       <dt>Owner assign date</dt><dd>When the record was last assigned to its current owner in HubSpot. “Assigned any time” ignores it.</dd>
       <dt>Today, yesterday</dt><dd>Calendar days in Riyadh time (00:00 to 23:59).</dd>
       <dt>This week, last week</dt><dd>Sunday to Saturday, Riyadh time. Last week is the Sunday-to-Saturday before the current one.</dd>
       <dt>This month, last month</dt><dd>Calendar months, Riyadh time.</dd>
+      <dt>This year, last year</dt><dd>Calendar years (1 January to 31 December), Riyadh time. The dashboards keep records from 1 January 2026, so last year shows little or nothing.</dd>
+      <dt>Custom date range</dt><dd>Pick From and To dates and click Apply; both days are included.</dd>
+      <dt>All time</dt><dd>No date limit (everything the dashboards keep, from 1 January 2026).</dd>
       <dt>Data freshness</dt><dd>Numbers come from HubSpot: changes are pulled every hour, at ten past, and everything is rebuilt nightly at 02:00. The time of the last pull is shown under each dashboard’s title line.</dd>
       <dt>Team</dt><dd>A record belongs to a dashboard when its owner’s main HubSpot team is SDRs, BDMs or CSMs.</dd>
     </dl>
@@ -77,16 +81,19 @@
   <section class="card">
     <h2>Email sequences</h2>
     <dl>
-      <dt>Which emails</dt><dd>Email activities with a Sequence ID and direction Outgoing (EMAIL), dated by their activity date (hs_timestamp), not the contact’s enrolment date. Sent emails (status SENT) drive the metrics; Bounced and Failed are counted separately.</dd>
-      <dt>Filters</dt><dd>Email activity date, Sequence and Sender (the email’s owner). Each starts with All. They belong to this report only; the other Marketing filters don’t apply here.</dd>
-      <dt>Contacts enrolled</dt><dd>Contacts whose latest sequence enrolment date falls in the picked dates. HubSpot keeps only the latest enrolment per contact, so earlier enrolments of the same contact aren’t counted.</dd>
-      <dt>Emails sent, contacts emailed</dt><dd>Sent sequence emails, and the distinct contacts they went to.</dd>
-      <dt>Open rate, click rate</dt><dd>Sent emails opened (or clicked) at least once ÷ sent emails.</dd>
-      <dt>Reply rate</dt><dd>Distinct emailed contacts with a reply ÷ distinct emailed contacts.</dd>
-      <dt>Meetings booked</dt><dd>Meetings associated with an emailed contact, created on or after that contact’s first sequence email in the range and within 30 days of it.</dd>
-      <dt>New deals after outreach</dt><dd>BD deals associated with an emailed contact, created on or after the contact’s first sequence email and within 60 days of it.</dd>
-      <dt>Bounced, failed</dt><dd>Sequence emails whose send status is Bounced or Failed.</dd>
-      <dt>Unsubscribed</dt><dd>Emailed contacts currently opted out of email. It shows today’s state, not the month they opted out.</dd>
+      <dt>Which emails</dt><dd>Email activities with a Sequence ID and direction Outgoing (EMAIL), dated by their activity date (hs_timestamp). Filters: Email activity date, Sequence and Sender, each starting with All; the other Marketing filters don’t apply here.</dd>
+      <dt>Total enrollments</dt><dd>One per sequence and recipient who got at least one email from it (sent, bounced or failed), matching HubSpot’s sequence Insights. Recipients are matched by address; the dashboard keeps only a one-way fingerprint of it, never the address.</dd>
+      <dt>Reply rate</dt><dd>Enrollments with a reply ÷ total enrollments.</dd>
+      <dt>No response</dt><dd>Enrollments that didn’t reply, bounce or unsubscribe ÷ total enrollments.</dd>
+      <dt>Open rate, click rate</dt><dd>Enrollments that opened (or clicked) at least one of the sequence’s emails ÷ total enrollments.</dd>
+      <dt>Bounce rate</dt><dd>Enrollments with a bounced email ÷ total enrollments.</dd>
+      <dt>Unsubscribe rate</dt><dd>Enrollments whose contact is opted out of one-to-one email (Opted out of email: One to One) ÷ total enrollments. It shows the contact’s current state.</dd>
+      <dt>Daily email performance</dt><dd>The volume view: what the daily sending produces. Emails per day is sent emails ÷ days with sending; replies, opens, clicks and bounces are shown per 1,000 emails. The table lists each day (or each week, Sunday–Saturday, when the dates span more than 45 days) with rates per email. By sender shows who sends the volume and how it performs.</dd>
+      <dt>Sending domain</dt><dd>The domain of the address each sequence email was sent from (only the domain is kept). darbpay.com is the main domain; join-darb.info, darb-partner.com, meetdarbpay.com, darb-connect.com and getdarbpay.com are secondary sending domains. The Sending domain filter can show all, non-darbpay.com domains only, darbpay.com only, or one domain. By sending domain shows delivery, bounces and open, reply and unsubscribe rates (per unique contact) for each domain.</dd>
+      <dt>By user</dt><dd>Per email owner: sending (delivered + bounced + failed), delivered and delivery rate, bounced and bounce rate, total contacts (every email counts) and unique contacts (distinct recipients), opens (distinct contacts who opened) and open rate, replies (distinct contacts who replied) and reply rate, and unsubscribes (distinct contacts now opted out of one-to-one email) and unsubscribe rate. Open, reply and unsubscribe rates divide by unique contacts.</dd>
+      <dt>Template-wise breakdown</dt><dd>Each template across every sequence that uses it: emails sent, people reached, and open, click, reply and bounce rates per email, plus unsubscribe rate per person reached. Use it to compare subject lines and copy.</dd>
+      <dt>By template</dt><dd>Each sequence’s templates (its steps), in the order they were first sent, shown by subject line. Here the rates are per email: emails opened, clicked, replied to or bounced ÷ emails of that template. Drop-off is how many fewer emails a step had than the one before. The Template filter narrows the whole report to one template.</dd>
+      <dt>Contact lists</dt><dd>Clicking a number lists the contacts behind it. Enrollments whose email isn’t linked to a contact record in HubSpot are counted but can’t be listed; the list says how many.</dd>
     </dl>
   </section>
 
