@@ -96,7 +96,8 @@ class Store:
 
     def _save(self):
         tmp = CACHE.with_suffix(".tmp")
-        tmp.write_text(json.dumps(self.raw, separators=(",", ":")), encoding="utf-8")
+        with tmp.open("w", encoding="utf-8") as f:
+            json.dump(self.raw, f, separators=(",", ":"))
         os.chmod(tmp, 0o600)
         tmp.replace(CACHE)
 
@@ -158,8 +159,8 @@ class Store:
             changed = []
             if "sdr" in want:
                 self.set(message="Pulling SDR leads")
-                got = hs.search("contacts", [{"propertyName": "hubspot_team_id", "operator": "EQ", "value": team["sdr"]}], SDR_PROPS, dates["sdr"], since["sdr"])
-                changed = self._sdr(got, data, meta, tz, cfg)
+                hs.search_each("contacts", [{"propertyName": "hubspot_team_id", "operator": "EQ", "value": team["sdr"]}], SDR_PROPS, dates["sdr"], since["sdr"],
+                               lambda page: changed.extend(self._sdr(page, data, meta, tz, cfg)))
             if changed:
                 self.set(message=f"Linking {len(changed):,} leads to their companies")
                 links = hs.associations("contacts", "companies", changed)
@@ -175,8 +176,8 @@ class Store:
                 if values:
                     self.set(message="Pulling marketing leads")
                     mdate = "createdate" if full else "lastmodifieddate"
-                    got = hs.search("contacts", [{"propertyName": "lead_source", "operator": "IN", "values": values}], MKT_PROPS, mdate, since["sdr"])
-                    self._mkt(got, data, meta, tz, cfg)
+                    hs.search_each("contacts", [{"propertyName": "lead_source", "operator": "IN", "values": values}], MKT_PROPS, mdate, since["sdr"],
+                                   lambda page: self._mkt(page, data, meta, tz, cfg))
                 try:
                     self._sequences(hs, data, meta, tz, cfg, full, since["sdr"])
                     meta["email_error"] = None
@@ -185,18 +186,18 @@ class Store:
                     meta["email_error"] = str(e)
                 self.set(message="Pulling contacts with no lead source")
                 mdate = "createdate" if full else "lastmodifieddate"
-                got = hs.search("contacts", [{"propertyName": "lead_source", "operator": "NOT_HAS_PROPERTY"}], MKT_PROPS, mdate, since["sdr"])
-                self._mkt(got, data, meta, tz, cfg)
+                hs.search_each("contacts", [{"propertyName": "lead_source", "operator": "NOT_HAS_PROPERTY"}], MKT_PROPS, mdate, since["sdr"],
+                               lambda page: self._mkt(page, data, meta, tz, cfg))
 
             if "bdm" in want:
                 self.set(message="Pulling BDM deals")
-                got = hs.search("deals", [{"propertyName": "hubspot_team_id", "operator": "EQ", "value": team["bdm"]}], BDM_PROPS, dates["bdm"], since["bdm"])
-                self._bdm(got, data, meta, tz, cfg)
+                hs.search_each("deals", [{"propertyName": "hubspot_team_id", "operator": "EQ", "value": team["bdm"]}], BDM_PROPS, dates["bdm"], since["bdm"],
+                               lambda page: self._bdm(page, data, meta, tz, cfg))
 
             if "csm" in want:
                 self.set(message="Pulling CSM accounts")
-                got = hs.search(cfg["csm_object"], [{"propertyName": "hubspot_team_id", "operator": "EQ", "value": team["csm"]}], CSM_PROPS, dates["csm"], since["csm"])
-                self._csm(got, data, meta, tz, cfg)
+                hs.search_each(cfg["csm_object"], [{"propertyName": "hubspot_team_id", "operator": "EQ", "value": team["csm"]}], CSM_PROPS, dates["csm"], since["csm"],
+                               lambda page: self._csm(page, data, meta, tz, cfg))
 
             if "mkt" in want and data["bdm"]:
                 self.set(message="Linking deals to contacts")
@@ -358,38 +359,46 @@ class Store:
         """Sequence emails (outgoing, with a sequence ID) and meetings, compact, with their contacts."""
         self.set(message="Pulling sequence emails")
         date = "hs_timestamp" if full else "hs_lastmodifieddate"
-        got = hs.search("emails", [{"propertyName": "hs_sequence_id", "operator": "HAS_PROPERTY"},
-                                   {"propertyName": "hs_email_direction", "operator": "EQ", "value": "EMAIL"}], EMAIL_PROPS, date, since_ms)
-        fresh = {}
-        for e in got:
-            p = e.get("properties") or {}
-            day = local_day(p.get("hs_timestamp"), tz)
-            if not day or day < cfg["history_start"]:
-                continue
-            old = data["seq_emails"].get(str(e["id"]))
-            fresh[str(e["id"])] = [day, str(p.get("hs_sequence_id") or ""), (p.get("hs_email_status") or "").upper(), int(num(p.get("hs_email_open_count"))),
-                                   int(num(p.get("hs_email_click_count"))), int(num(p.get("hs_email_reply_count"))), old[6] if old else None, p.get("hubspot_owner_id") or None]
-        if fresh:
-            self.set(message=f"Linking {len(fresh):,} sequence emails to contacts")
+        seen = [0]
+
+        def handle(page):
+            fresh = {}
+            for e in page:
+                p = e.get("properties") or {}
+                day = local_day(p.get("hs_timestamp"), tz)
+                if not day or day < cfg["history_start"]:
+                    continue
+                old = data["seq_emails"].get(str(e["id"]))
+                fresh[str(e["id"])] = [day, str(p.get("hs_sequence_id") or ""), (p.get("hs_email_status") or "").upper(), int(num(p.get("hs_email_open_count"))),
+                                       int(num(p.get("hs_email_click_count"))), int(num(p.get("hs_email_reply_count"))), old[6] if old else None, p.get("hubspot_owner_id") or None]
             need = [i for i, v in fresh.items() if not v[6]]
-            for eid, cids in hs.associations("emails", "contacts", need).items():
-                if eid in fresh and cids:
-                    fresh[eid][6] = cids[0]
+            if need:
+                for eid, cids in hs.associations("emails", "contacts", need).items():
+                    if eid in fresh and cids:
+                        fresh[eid][6] = cids[0]
             data["seq_emails"].update(fresh)
+            seen[0] += len(page)
+            if seen[0] % 10_000 < 200:
+                self.set(message=f"Pulling sequence emails: {seen[0]:,} so far")
+
+        hs.search_each("emails", [{"propertyName": "hs_sequence_id", "operator": "HAS_PROPERTY"},
+                                  {"propertyName": "hs_email_direction", "operator": "EQ", "value": "EMAIL"}], EMAIL_PROPS, date, since_ms, handle)
         self.set(message="Pulling meetings")
-        got = hs.search("meetings", [], MEETING_PROPS, "hs_createdate" if full else "hs_lastmodifieddate", since_ms)
-        mfresh = {}
-        for m in got:
-            p = m.get("properties") or {}
-            created = local_day(p.get("hs_createdate"), tz)
-            if not created or created < cfg["history_start"]:
-                continue
-            mfresh[str(m["id"])] = [created, local_day(p.get("hs_meeting_start_time"), tz), (p.get("hs_meeting_outcome") or "").upper() or None, []]
-        if mfresh:
-            for mid, cids in hs.associations("meetings", "contacts", list(mfresh)).items():
-                if mid in mfresh:
-                    mfresh[mid][3] = cids[:5]
-            data["meetings"].update(mfresh)
+        def mhandle(page):
+            mfresh = {}
+            for m in page:
+                p = m.get("properties") or {}
+                created = local_day(p.get("hs_createdate"), tz)
+                if not created or created < cfg["history_start"]:
+                    continue
+                mfresh[str(m["id"])] = [created, local_day(p.get("hs_meeting_start_time"), tz), (p.get("hs_meeting_outcome") or "").upper() or None, []]
+            if mfresh:
+                for mid, cids in hs.associations("meetings", "contacts", list(mfresh)).items():
+                    if mid in mfresh:
+                        mfresh[mid][3] = cids[:5]
+                data["meetings"].update(mfresh)
+
+        hs.search_each("meetings", [], MEETING_PROPS, "hs_createdate" if full else "hs_lastmodifieddate", since_ms, mhandle)
 
     def _unknown(self, hs, data, tz, cfg, full):
         """Contacts with an empty Lead source, counted per created day (counts only, no records downloaded).

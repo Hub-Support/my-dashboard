@@ -142,6 +142,22 @@ class HubSpot:
         return str(j.get("objectTypeId") or ""), str(j.get("primaryDisplayProperty") or "")
 
     # ------------------------------------------------------------------ records
+    def search_each(self, obj, filters, props, date_prop, since_ms, handle):
+        """Like search, but hands each page of up to 200 records to handle(page) instead of keeping them all."""
+        last = None
+        while True:
+            f = filters + [{"propertyName": date_prop, "operator": "GTE", "value": str(since_ms)}]
+            if last:
+                f.append({"propertyName": "hs_object_id", "operator": "GT", "value": last})
+            body = {"filterGroups": [{"filters": f}], "sorts": [{"propertyName": "hs_object_id", "direction": "ASCENDING"}],
+                    "properties": props, "limit": 200}
+            got = self.call("POST", f"/crm/v3/objects/{obj}/search", body=body).get("results", [])
+            if got:
+                handle(got)
+            if len(got) < 200:
+                return
+            last = str(got[-1]["id"])
+
     def search(self, obj, filters, props, date_prop, since_ms):
         """Every record matching filters with date_prop >= since_ms.
 
