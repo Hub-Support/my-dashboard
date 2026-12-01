@@ -31,7 +31,11 @@
   let timer = null;
 
   async function load() {
-    const res = await fetch(`/api/data/${encodeURIComponent(dash)}?${params}`, { credentials: 'same-origin' });
+    const q = new URLSearchParams(params);
+    if (section) q.set('_tab', section);   // reports with many tabs build only the one being viewed
+    $('summary').classList.add('loading');
+    const res = await fetch(`/api/data/${encodeURIComponent(dash)}?${q}`, { credentials: 'same-origin' });
+    $('summary').classList.remove('loading');
     if (res.status === 401) { location.href = '/login?next=' + encodeURIComponent(location.pathname); return; }
     const data = await res.json().catch(() => ({ error: 'The server sent an answer the page can’t read.' }));
     if (!res.ok) {
@@ -99,6 +103,7 @@
 
     // sections and sidebar tabs
     const ids = d.sections.map((s) => s.id);
+    if (d.active) section = d.active;
     if (!ids.includes(section)) section = ids[0];
     const tabs = $('tabs');
     tabs.hidden = d.sections.length < 2;
@@ -106,7 +111,11 @@
       const b = el('button', s.id === section ? 'on' : '', s.title);
       b.type = 'button';
       if (s.id === section) b.setAttribute('aria-current', 'page');
-      b.addEventListener('click', () => { section = s.id; history.replaceState(null, '', `${location.pathname}?${params}#${s.id}`); render(d); });
+      b.addEventListener('click', () => {
+        section = s.id;
+        history.replaceState(null, '', `${location.pathname}?${params}#${s.id}`);
+        if (s.lazy) { $('summary').replaceChildren(el('span', 'skel', `Loading ${s.title}…`)); load(); } else render(d);
+      });
       return b;
     }));
     $('sections').replaceChildren(...d.sections.map((s) => {

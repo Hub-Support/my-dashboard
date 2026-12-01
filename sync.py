@@ -90,6 +90,7 @@ class Store:
         self.thread = None
         self.raw = None
         self.state = {"status": "idle", "message": "", "error": None}
+        self.after_pull = []  # functions called with the new data after every successful pull
         self.failed_at = 0.0
         self._load()
 
@@ -225,6 +226,11 @@ class Store:
                             "scope": scope, "meta": meta, **data, "spend": spend, "ad_spend": ad_days}
                 self._save()
             self.set(status="ready", message="")
+            for fn in self.after_pull:
+                try:
+                    fn(self.raw)
+                except Exception as e:  # pre-building views must never break a pull
+                    log.warning("After-pull task failed: %s", type(e).__name__)
             log.info("%s pull done: %s SDR leads, %s deals, %s CSM accounts", "Full" if full else "Change-only",
                      len(data["sdr"]), len(data["bdm"]), len(data["csm"]))
         except HubSpotError as e:

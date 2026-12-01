@@ -43,6 +43,12 @@ def asset_version():
                 break
     return h.hexdigest()[:10]
 
+# Finished dashboard data, kept until the next HubSpot pull (or the next day), so reopening a report is instant.
+from collections import OrderedDict
+from datetime import datetime, timezone
+_results = OrderedDict()
+_results_lock = threading.Lock()
+
 # Record names are read live from HubSpot when someone opens a list, kept in memory for an hour, never written to disk.
 _names = {}
 _names_lock = threading.Lock()
@@ -140,6 +146,28 @@ def create_app(start_sync=True):
                       PERMANENT_SESSION_LIFETIME=timedelta(hours=int(cfg["session_hours"])))
     store = Store()
     app.extensions["store"] = store
+
+    def prewarm(raw):
+        """Builds the default view of every dashboard (and every Marketing tab) right after a pull, so first loads are instant."""
+        cfg_now = load_config()
+        day = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        jobs = [(d, {}) for d in cfg_now["dashboards"]]
+        if "mkt" in cfg_now["dashboards"]:
+            jobs += [("mkt", {"_tab": t}) for t in ("overview", "inbound", "outbound", "sms", "email")]
+        for d in cfg_now["dashboards"]:
+            if d != "mkt":
+                jobs.append((d, {"_tab": "overview"}))
+        for d, args in jobs:
+            out = compute(d, raw, args, cfg_now)
+            with _results_lock:
+                _results[(d, tuple(sorted(args.items())), raw.get("synced_at"), day)] = out
+                while len(_results) > 40:
+                    _results.popitem(last=False)
+        logging.getLogger("darb").info("Pre-built %d dashboard views.", len(jobs))
+
+    store.after_pull.append(prewarm)
+    if store.raw:
+        threading.Thread(target=prewarm, args=(store.raw,), daemon=True).start()
     asset_v = asset_version()
     if start_sync:
         Scheduler(store).start()
@@ -295,10 +323,19 @@ def create_app(start_sync=True):
         raw = store.raw
         if not raw:
             return jsonify(error="No data yet. The first pull from HubSpot is running.", status=store.status()), 503
-        args = {k: v for k, v in request.args.items() if len(v) <= 200}
-        out = compute(dash, raw, args, g.cfg)
-        out["status"] = store.status()
-        return jsonify(out)
+        args = {k: v for k, v in request.args.items() if len(v) <= 2000}
+        key = (dash, tuple(sorted(args.items())), raw.get("synced_at"), datetime.now(timezone.utc).strftime("%Y-%m-%d"))
+        with _results_lock:
+            hit = _results.get(key)
+            if hit is not None:
+                _results.move_to_end(key)
+        if hit is None:
+            hit = compute(dash, raw, args, g.cfg)
+            with _results_lock:
+                _results[key] = hit
+                while len(_results) > 40:
+                    _results.popitem(last=False)
+        return jsonify({**hit, "status": store.status()})
 
     @app.get("/api/drill/<dash>")
     @login_required
