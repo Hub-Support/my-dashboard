@@ -142,9 +142,10 @@ class HubSpot:
         return str(j.get("objectTypeId") or ""), str(j.get("primaryDisplayProperty") or "")
 
     # ------------------------------------------------------------------ records
-    def search_each(self, obj, filters, props, date_prop, since_ms, handle):
-        """Like search, but hands each page of up to 200 records to handle(page) instead of keeping them all."""
-        last = None
+    def search_each(self, obj, filters, props, date_prop, since_ms, handle, start_after=None):
+        """Like search, but hands each page of up to 200 records to handle(page) instead of keeping them all.
+        start_after resumes after that record ID (records come in ID order)."""
+        last = start_after
         while True:
             f = filters + [{"propertyName": date_prop, "operator": "GTE", "value": str(since_ms)}]
             if last:

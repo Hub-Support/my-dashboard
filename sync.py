@@ -23,6 +23,7 @@ from settings import DATA, hubspot_token, load_config
 
 log = logging.getLogger("darb.sync")
 CACHE = DATA / "cache.json"
+PARTIAL = DATA / "partial.json"  # a full pull’s progress, so a restart continues instead of starting over
 CACHE_VERSION = 1
 
 SDR_PROPS = ["createdate", "hubspot_owner_assigneddate", "hubspot_owner_id", "hs_lead_status", "lead_source", "hs_time_to_first_engagement"]
@@ -105,6 +106,27 @@ class Store:
         except (OSError, json.JSONDecodeError):
             log.warning("Cache file unreadable; it will be rebuilt.")
 
+    def _save_partial(self, scope, started, data, prog):
+        try:
+            tmp = PARTIAL.with_suffix(".tmp")
+            with tmp.open("w", encoding="utf-8") as f:
+                json.dump({"scope": scope, "started": started, "saved_at": now_ms(), "prog": prog, "data": data}, f, separators=(",", ":"))
+            os.replace(tmp, PARTIAL)
+        except OSError as e:
+            log.warning("Couldn’t save the pull’s progress: %s", e)
+
+    def _load_partial(self, scope):
+        """The last checkpoint of an unfinished full pull for the same version, if it’s less than a day old."""
+        try:
+            with PARTIAL.open(encoding="utf-8") as f:
+                p = json.load(f)
+        except (OSError, ValueError):
+            return None
+        if p.get("scope") != json.loads(json.dumps(scope)) or now_ms() - p.get("saved_at", 0) > 24 * 3_600_000:
+            PARTIAL.unlink(missing_ok=True)
+            return None
+        return p
+
     def _save(self):
         tmp = CACHE.with_suffix(".tmp")
         with tmp.open("w", encoding="utf-8") as f:
@@ -154,11 +176,16 @@ class Store:
             self.set(status="syncing", error=None, message="Reading owners, pipelines and picklists")
             meta = self._meta(hs, cfg)
 
+            prog = {"done": [], "after": {}}
             if full:
                 since = {"sdr": day_ms(cfg["history_start"], tz)}
                 since["bdm"] = since["csm"] = since["sdr"]
                 dates = {"sdr": "createdate", "bdm": "createdate", "csm": "hs_createdate"}
                 data = {"sdr": {}, "bdm": {}, "csm": {}, "mkt": {}, "company_tier": {}, "unknown_daily": {}, "seq_emails": {}, "meetings": {}, "deal_contacts": {}, "tpl_subject": {}}
+                resumed = self._load_partial(scope)
+                if resumed:
+                    data, prog, started = resumed["data"], resumed["prog"], resumed["started"]
+                    log.info("Resuming the full pull from its last checkpoint (done: %s).", ", ".join(prog["done"]) or "nothing yet")
             else:
                 cutoff = self.synced_at() - 10 * 60_000
                 since = {"sdr": cutoff, "bdm": cutoff, "csm": cutoff}
@@ -168,7 +195,32 @@ class Store:
             team = cfg["teams"]
             want = set(cfg["dashboards"])
             changed = []
-            if "sdr" in want:
+
+            def todo(stage):
+                return not (full and stage in prog["done"])
+
+            def finished(stage):
+                if full:
+                    prog["done"].append(stage)
+                    prog["after"].pop(stage, None)
+                    self._save_partial(scope, started, data, prog)
+
+            def resumable(stage, every=100):
+                """A page handler wrapper that checkpoints every `every` pages of a big full-pull stage."""
+                count = [0]
+
+                def wrap(handler):
+                    def h(page):
+                        handler(page)
+                        if full and page:
+                            count[0] += 1
+                            prog["after"][stage] = str(page[-1]["id"])
+                            if count[0] % every == 0:
+                                self._save_partial(scope, started, data, prog)
+                    return h
+                return wrap, (prog["after"].get(stage) if full else None)
+
+            if "sdr" in want and todo("sdr"):
                 self.set(message="Pulling SDR leads")
                 hs.search_each("contacts", [{"propertyName": "hubspot_team_id", "operator": "EQ", "value": team["sdr"]}], SDR_PROPS, dates["sdr"], since["sdr"],
                                lambda page: changed.extend(self._sdr(page, data, meta, tz, cfg)))
@@ -181,34 +233,45 @@ class Store:
                 for cid in changed:
                     comp = (links.get(cid) or [None])[0]
                     data["sdr"][cid]["tier"] = data["company_tier"].get(comp) if comp else None
+            if "sdr" in want:
+                finished("sdr")
 
             if "mkt" in want:
                 values = sorted(meta["mkt_values"])
-                if values:
-                    self.set(message="Pulling marketing leads")
-                    mdate = "createdate" if full else "lastmodifieddate"
-                    hs.search_each("contacts", [{"propertyName": "lead_source", "operator": "IN", "values": values}], MKT_PROPS, mdate, since["sdr"],
-                                   lambda page: self._mkt(page, data, meta, tz, cfg))
-                try:
-                    self._sequences(hs, data, meta, tz, cfg, full, since["sdr"])
-                    meta["email_error"] = None
-                except HubSpotError as e:  # a missing scope must not stop the rest of the pull
-                    log.error("Sequence emails: %s", e)
-                    meta["email_error"] = str(e)
-                self.set(message="Pulling contacts with no lead source")
                 mdate = "createdate" if full else "lastmodifieddate"
-                hs.search_each("contacts", [{"propertyName": "lead_source", "operator": "NOT_HAS_PROPERTY"}], MKT_PROPS, mdate, since["sdr"],
-                               lambda page: self._mkt(page, data, meta, tz, cfg))
+                if values and todo("mkt_known"):
+                    self.set(message="Pulling marketing leads")
+                    wrap, after = resumable("mkt_known")
+                    hs.search_each("contacts", [{"propertyName": "lead_source", "operator": "IN", "values": values}], MKT_PROPS, mdate, since["sdr"],
+                                   wrap(lambda page: self._mkt(page, data, meta, tz, cfg)), start_after=after)
+                    finished("mkt_known")
+                if todo("sequences"):
+                    try:
+                        wrap, after = resumable("sequences", every=int(os.environ.get("DARB_CKPT_EVERY", "50")))
+                        self._sequences(hs, data, meta, tz, cfg, full, since["sdr"], wrap, after)
+                        meta["email_error"] = None
+                    except HubSpotError as e:  # a missing scope must not stop the rest of the pull
+                        log.error("Sequence emails: %s", e)
+                        meta["email_error"] = str(e)
+                    finished("sequences")
+                if todo("mkt_unknown"):
+                    self.set(message="Pulling contacts with no lead source")
+                    wrap, after = resumable("mkt_unknown")
+                    hs.search_each("contacts", [{"propertyName": "lead_source", "operator": "NOT_HAS_PROPERTY"}], MKT_PROPS, mdate, since["sdr"],
+                                   wrap(lambda page: self._mkt(page, data, meta, tz, cfg)), start_after=after)
+                    finished("mkt_unknown")
 
-            if "bdm" in want:
+            if "bdm" in want and todo("bdm"):
                 self.set(message="Pulling BDM deals")
                 hs.search_each("deals", [{"propertyName": "hubspot_team_id", "operator": "EQ", "value": team["bdm"]}], BDM_PROPS, dates["bdm"], since["bdm"],
                                lambda page: self._bdm(page, data, meta, tz, cfg))
+                finished("bdm")
 
-            if "csm" in want:
+            if "csm" in want and todo("csm"):
                 self.set(message="Pulling CSM accounts")
                 hs.search_each(cfg["csm_object"], [{"propertyName": "hubspot_team_id", "operator": "EQ", "value": team["csm"]}], CSM_PROPS, dates["csm"], since["csm"],
                                lambda page: self._csm(page, data, meta, tz, cfg))
+                finished("csm")
 
             if "mkt" in want and data["bdm"]:
                 self.set(message="Linking deals to contacts")
@@ -225,6 +288,8 @@ class Store:
                 self.raw = {"version": CACHE_VERSION, "synced_at": started, "full_at": started if full else self.raw.get("full_at", 0),
                             "scope": scope, "meta": meta, **data, "spend": spend, "ad_spend": ad_days}
                 self._save()
+            if full:
+                PARTIAL.unlink(missing_ok=True)
             self.set(status="ready", message="")
             for fn in self.after_pull:
                 try:
@@ -371,7 +436,7 @@ class Store:
             changed.append(cid)
         return changed
 
-    def _sequences(self, hs, data, meta, tz, cfg, full, since_ms):
+    def _sequences(self, hs, data, meta, tz, cfg, full, since_ms, wrap=None, after=None):
         """Sequence emails (outgoing, with a sequence ID) and meetings, compact, with their contacts."""
         self.set(message="Pulling sequence emails")
         date = "hs_timestamp" if full else "hs_lastmodifieddate"
@@ -403,7 +468,8 @@ class Store:
                 self.set(message=f"Pulling sequence emails: {seen[0]:,} so far")
 
         hs.search_each("emails", [{"propertyName": "hs_sequence_id", "operator": "HAS_PROPERTY"},
-                                  {"propertyName": "hs_email_direction", "operator": "EQ", "value": "EMAIL"}], EMAIL_PROPS, date, since_ms, handle)
+                                  {"propertyName": "hs_email_direction", "operator": "EQ", "value": "EMAIL"}], EMAIL_PROPS, date, since_ms,
+                       wrap(handle) if wrap else handle, start_after=after)
         self.set(message="Pulling meetings")
         def mhandle(page):
             mfresh = {}
