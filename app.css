@@ -232,3 +232,10 @@ details.msel > summary:focus-visible { outline: 2px solid var(--silver); outline
 .drange-go:focus-visible { outline: 2px solid var(--silver); outline-offset: 2px; }
 
 #summary.loading { opacity: .55; }
+
+/* ---------- numbers with small bars inside table cells ---------- */
+.cellbar { display: flex; align-items: center; justify-content: flex-end; gap: 6px; min-width: 96px; }
+.cellbar-track { flex: 1; height: 8px; background: var(--line); border-radius: 4px; overflow: hidden; display: flex; max-width: 64px; min-width: 40px; }
+.cellbar-track i { display: block; height: 100%; }
+.cellbar b { font-weight: 500; min-width: 44px; text-align: right; font-variant-numeric: tabular-nums; }
+.table tr.tot .cellbar b { font-weight: 600; }

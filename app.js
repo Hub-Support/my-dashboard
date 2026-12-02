@@ -315,6 +315,11 @@
   function table(b) {
     const card = el('div', 'card');
     card.append(el('h3', null, b.title));
+    if (b.parts_legend) {
+      const lg = el('div', 'legend');
+      for (const [name, tone] of b.parts_legend) { const it = el('span'); it.append(el('i', 'sw c-' + tone), document.createTextNode(' ' + name)); lg.append(it); }
+      card.append(lg);
+    }
     const wrap = el('div', 'tablewrap'); const t = el('table', b.compact ? 'table compact' : 'table');
     const hr = el('tr');
     for (const [key, label, kind] of b.columns) {
@@ -325,11 +330,29 @@
     }
     const thead = el('thead'); thead.append(hr);
     const tbody = el('tbody');
+    const maxOf = {};
+    for (const [key, , kind] of b.columns) {
+      if (kind === 'nbar' || kind === 'pbar' || kind === 'sbar') maxOf[key] = Math.max(0, ...b.rows.filter((r) => !r._total).map((r) => r[key] || 0));
+    }
     for (const r of b.rows) {
       const tr = el('tr', r._total ? 'tot' : null);
       for (const [key, label, kind, extra] of b.columns) {
         const td = el('td', kind ? 'n' : null);
-        if (extra && r.drill) td.append(num('span', null, r[key], kind, { ...r.drill, ...extra }, `${r.label} · ${label}`));
+        if (kind === 'nbar' || kind === 'pbar' || kind === 'sbar') {
+          // A number with a small bar, scaled to the largest value in the column (the total row is left out of the scale).
+          const v = r[key] || 0;
+          const max = maxOf[key] || 1;
+          const cell = el('div', 'cellbar');
+          const track = el('span', 'cellbar-track');
+          if (kind === 'sbar' && Array.isArray(r[key + '_parts'])) {
+            r[key + '_parts'].forEach((p, i) => { if (!p) return; const seg = el('i', 'c-' + ((b.parts_legend || [])[i] || [, 'slate'])[1]); seg.style.width = (100 * p / max) + '%'; seg.title = `${(b.parts_legend || [])[i]?.[0] || ''}: ${fmt(p)}`; track.append(seg); });
+          } else {
+            const seg = el('i', kind === 'pbar' ? 'c-slate' : 'c-ok'); seg.style.width = (100 * v / max) + '%'; track.append(seg);
+          }
+          if (r._total) track.style.visibility = 'hidden';
+          cell.append(track, el('b', null, fmt(r[key], kind === 'pbar' ? 'pct' : null)));
+          td.append(cell);
+        } else if (extra && r.drill) td.append(num('span', null, r[key], kind, { ...r.drill, ...extra }, `${r.label} · ${label}`));
         else td.textContent = fmt(r[key], kind);
         tr.append(td);
       }

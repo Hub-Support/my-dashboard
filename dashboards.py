@@ -1226,23 +1226,16 @@ def _user_blocks(raw, allv):
                  "bounce_rate": _pct2(tot["bounced"], tot["sending"]), "reply_rate": _pct2(tot["replies"], all_unique),
                  "open_rate": _pct2(tot["opens"], all_unique),
                  "unsub_rate": _pct2(tot["unsubs"], all_unique), "per_day": None, "_total": True, "drill": None}
+    for r in rows + [total_row]:
+        r["sending_parts"] = [r["delivered"], r["bounced"], r["failed"]]
     return [
-        {"type": "stack", "title": "Sending by user", "legend": [("d", "Delivered", "ok"), ("b", "Bounced", "bad"), ("f", "Failed", "warn")],
-         "rows": [{"label": r["label"], "parts": [r["delivered"], r["bounced"], r["failed"]], "total": r["sending"], "drill": None} for r in top]},
-        {"type": "stack", "title": "Contacts by user", "legend": [("u", "Unique contacts", "slate"), ("r", "Repeat emails to the same contacts", "silver")],
-         "rows": [{"label": r["label"], "parts": [r["unique"], r["repeat"]], "total": r["total_contacts"], "drill": None} for r in top]},
-        {"type": "bars", "title": "Open rate by user (contacts who opened ÷ unique contacts)", "fmt": "pct",
-         "rows": [{"label": r["label"], "value": r["open_rate"] or 0, "drill": None} for r in sorted(top, key=lambda r: -(r["open_rate"] or 0))]},
-        {"type": "bars", "title": "Replies by user (contacts who replied)", "tone": "ok",
-         "rows": [{"label": r["label"], "value": r["replies"], "drill": None} for r in sorted(top, key=lambda r: -r["replies"])]},
-        {"type": "bars", "title": "Unsubscribes by user", "tone": "warn",
-         "rows": [{"label": r["label"], "value": r["unsubs"], "drill": None} for r in sorted(top, key=lambda r: -r["unsubs"])]},
-        {"type": "table", "title": "By user: exact numbers", "compact": True, "columns": [
-            ["label", "User"], ["sending", "Sending", "n"], ["delivered", "Delivered", "n"], ["delivery_rate", "Delivery rate", "pct"],
-            ["bounced", "Bounced", "n"], ["bounce_rate", "Bounce rate", "pct"], ["per_day", "Delivered per day", "n"],
-            ["total_contacts", "Total contacts", "n"], ["unique", "Unique contacts", "n"],
-            ["opens", "Opens", "n"], ["open_rate", "Open rate", "pct"],
-            ["replies", "Replies", "n"], ["reply_rate", "Reply rate", "pct"], ["unsubs", "Unsubscribes", "n"], ["unsub_rate", "Unsubscribe rate", "pct"]],
+        {"type": "table", "title": "Performance by user", "compact": True, "bars": True, "parts_legend": [["Delivered", "ok"], ["Bounced", "bad"], ["Failed", "warn"]],
+         "columns": [
+            ["label", "User"], ["sending", "Sending", "sbar"], ["delivery_rate", "Delivery rate", "pct"], ["bounce_rate", "Bounce rate", "pct"],
+            ["unique", "Unique contacts", "nbar"],
+            ["open_rate", "Open rate", "pbar"], ["opens", "Opens", "n"],
+            ["replies", "Replies", "nbar"], ["reply_rate", "Reply rate", "pct"],
+            ["unsubs", "Unsubscribes", "nbar"], ["unsub_rate", "Unsubscribe rate", "pct"], ["per_day", "Delivered per day", "n"]],
          "rows": rows + [total_row]},
     ]
 
