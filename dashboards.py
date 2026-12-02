@@ -1014,6 +1014,10 @@ def _email_blocks(raw, emails, rng, sq, enr=None):
         warn = [{"type": "message", "tone": "error", "text": f"Sequence emails couldn’t be read from HubSpot: {meta['email_error']} "
                  "Add the missing scope to the HubSpot private app (see the README), then rebuild from the admin panel."}]
     if not emails:
+        allm = raw.get("seq_emails", {})
+        if allm and not any(len(v) > 10 and v[10] for v in allm.values()):
+            return warn + [{"type": "message", "text": "Sending domains haven’t been fetched from HubSpot yet, so the Sending domain filter can’t match anything. "
+                            "They arrive with the next full pull; until then, pick All sending domains."}]
         return warn + [{"type": "message", "text": "No sequence emails match these filters. Pick All in the Email filters to see every sequence."}]
     enr = enr if enr is not None else _enrollments(raw, emails)
     sent_by_seq = Counter(v[1] for _, v in emails if v[2] == "SENT")
