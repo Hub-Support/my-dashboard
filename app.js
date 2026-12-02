@@ -403,7 +403,7 @@
     panel.body.replaceChildren();
     panel.more.hidden = true;
     panel.close.focus();
-    let cols = COLS[dash];
+    let cols = COLS[dash] || [['created', 'Date'], ['owner', 'Owner']];
     const t = el('table', 'table');
     const thead = el('thead');
     const tbody = el('tbody');

@@ -20,7 +20,8 @@ import time
 import auth
 import cf_access
 from hubspot_client import HubSpot, HubSpotError
-from dashboards import DASHBOARDS, PAGE, compute, date_range, drill, email_drill
+import cadence
+from dashboards import DASHBOARDS, PAGE, cad_drill, compute, date_range, drill, email_drill
 from settings import BASE, hubspot_token, load_config, secret_key
 from sync import Scheduler, Store
 
@@ -53,7 +54,7 @@ _results_lock = threading.Lock()
 _names = {}
 _names_lock = threading.Lock()
 _hs = None
-OBJECT_TYPE = {"sdr": ("contacts", "0-1"), "mkt": ("contacts", "0-1"), "bdm": ("deals", "0-3")}
+OBJECT_TYPE = {"sdr": ("contacts", "0-1"), "mkt": ("contacts", "0-1"), "cad": ("contacts", "0-1"), "bdm": ("deals", "0-3")}
 
 
 def record_names(dash, ids, meta, cfg):
@@ -62,7 +63,7 @@ def record_names(dash, ids, meta, cfg):
         obj, props = cfg["csm_object"], [meta.get("csm_name_prop") or "company_name", "verified_company_name"]
     else:
         obj = OBJECT_TYPE[dash][0]
-        props = ["firstname", "lastname"] if dash in ("sdr", "mkt") else ["dealname"]
+        props = ["firstname", "lastname"] if dash in ("sdr", "mkt", "cad") else ["dealname"]
     now = time.time()
     with _names_lock:
         missing = [i for i in ids if (obj, i) not in _names or now - _names[(obj, i)][1] > 3600]
@@ -77,7 +78,7 @@ def record_names(dash, ids, meta, cfg):
         with _names_lock:
             for rec in got:
                 p = rec.get("properties") or {}
-                if dash in ("sdr", "mkt"):
+                if dash in ("sdr", "mkt", "cad"):
                     name = " ".join(x for x in (p.get("firstname"), p.get("lastname")) if x)
                 else:
                     name = next((p.get(k) for k in props if p.get(k)), "")
@@ -362,12 +363,14 @@ def create_app(start_sync=True):
             if page == 0:
                 auth.audit(g.email, "open_list", "mkt unknown lead source")
             return jsonify(out)
-        if dash == "mkt" and args.get("_tab") == "email":
+        if dash == "cad":
+            out = cad_drill(raw, args, {str(k): str(v) for k, v in spec.items()}, page, g.cfg)
+        elif dash == "mkt" and args.get("_tab") == "email":
             out = email_drill(raw, args, {str(k): str(v) for k, v in spec.items()}, page, g.cfg)
         else:
             out = drill(dash, raw, args, {str(k): str(v) for k, v in spec.items()}, page, g.cfg)
         names = record_names(dash, [i["id"] for i in out["items"]], raw["meta"], g.cfg)
-        fallback = {"sdr": "Contact", "mkt": "Contact", "bdm": "Deal", "csm": "Account"}[dash]
+        fallback = {"sdr": "Contact", "mkt": "Contact", "cad": "Contact", "bdm": "Deal", "csm": "Account"}.get(dash, "Record")
         for i in out["items"]:
             i["name"] = names.get(i["id"]) or f"{fallback} {i['id']}"
             i["url"] = record_url(dash, i["id"], raw["meta"], g.cfg)
@@ -402,7 +405,13 @@ def create_app(start_sync=True):
     @admin_required
     def admin():
         meta = (store.raw or {}).get("meta", {})
-        return render_template("admin.html", users=sorted(auth.all_users().items()), log=auth.recent_audit(), status=store.status(),
+        raw = store.raw or {}
+        cset = cadence.load_settings()
+        groups = sorted(((gid, g) for gid, g in raw.get("wa_groups", {}).items()), key=lambda kv: -kv[1].get("count", 0))[:80]
+        seq_ids = sorted({v[1] for v in raw.get("seq_emails", {}).values() if v[1]})
+        seq_names = meta.get("seq_names", {})
+        seqs = sorted(((sid, seq_names.get(sid) or f"Sequence {sid}") for sid in seq_ids), key=lambda x: x[1].lower())
+        return render_template("admin.html", cad_on="cad" in g.cfg["dashboards"], cad_settings=cset, cad_groups=groups, cad_seqs=seqs, users=sorted(auth.all_users().items()), log=auth.recent_audit(), status=store.status(),
                                ads=meta.get("ads") or {}, sheet=meta.get("sheet") or {"status": "off"})
 
     @app.post("/admin/users")
@@ -425,6 +434,27 @@ def create_app(start_sync=True):
         auth.audit(g.email, "save_user", f"{email} role={role} dashboards={','.join(request.form.getlist('dashboards'))} active={active}")
         flash(f"Saved {email}.", "ok")
         return redirect(url_for("admin"))
+
+    @app.post("/admin/cadence")
+    @admin_required
+    def admin_cadence():
+        cset = cadence.load_settings()
+        templates = {}
+        for k, v in request.form.items():
+            if k.startswith("tname_"):
+                gid = k[6:]
+                name = v.strip()[:80]
+                cad = request.form.get("tcad_" + gid, "").strip()
+                if name or cad:
+                    templates[gid] = {"name": name, "cadence": cad if cad in cset["cadences"] else ""}
+        cset["templates"] = templates
+        cset["sequences"] = {c: request.form.getlist("seq_" + str(i)) for i, c in enumerate(cset["cadences"])}
+        cadence.save_settings(cset)
+        with _results_lock:
+            _results.clear()
+        auth.audit(g.email, "cadence_setup", f"{len(templates)} templates, {sum(len(v) for v in cset['sequences'].values())} sequences")
+        flash("Activation cadence setup saved.")
+        return redirect(url_for("admin") + "#cadence")
 
     @app.post("/admin/users/delete")
     @admin_required

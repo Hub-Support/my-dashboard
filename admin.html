@@ -31,6 +31,48 @@
     </table></div>
   </section>
 
+  {% if cad_on %}
+  <section class="card" id="cadence">
+    <h2>Activation cadence setup</h2>
+    <p class="muted">The app groups the WhatsApp messages the cadence workflows send by their text. Name each group with its template and pick its cadence, and tick the sequences each cadence enrolls contacts into. Groups appear after the first pull that reads WhatsApp threads.</p>
+    <form method="post" action="{{ url_for('admin_cadence') }}">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <h3>WhatsApp templates</h3>
+      {% if cad_groups %}
+      <div class="tablewrap"><table class="table compact">
+        <thead><tr><th>Message starts with</th><th class="n">Messages</th><th>Template name</th><th>Cadence</th></tr></thead>
+        <tbody>
+        {% for gid, grp in cad_groups %}
+          {% set lab = cad_settings.templates.get(gid, {}) %}
+          <tr>
+            <td dir="auto" style="max-width:420px">{{ grp.sample[:160] }}</td>
+            <td class="n">{{ '{:,}'.format(grp.count or 0) }}</td>
+            <td><input name="tname_{{ gid }}" value="{{ lab.get('name', '') }}" placeholder="e.g. t1-card-ordered-not-funded" maxlength="80"></td>
+            <td><select name="tcad_{{ gid }}">
+              <option value="">—</option>
+              {% for c in cad_settings.cadences %}<option value="{{ c }}" {% if lab.get('cadence') == c %}selected{% endif %}>{{ c }}</option>{% endfor %}
+            </select></td>
+          </tr>
+        {% endfor %}
+        </tbody>
+      </table></div>
+      {% else %}<p class="muted">No WhatsApp workflow messages read yet.</p>{% endif %}
+      <h3>Sequences per cadence</h3>
+      <div class="cadseq">
+      {% for c in cad_settings.cadences %}
+        {% set i = loop.index0 %}
+        <fieldset><legend>{{ c }}</legend>
+          {% for sid, sname in cad_seqs %}
+          <label class="check"><input type="checkbox" name="seq_{{ i }}" value="{{ sid }}" {% if sid in cad_settings.sequences.get(c, []) %}checked{% endif %}> {{ sname }}</label>
+          {% else %}<p class="muted">No sequences read yet.</p>{% endfor %}
+        </fieldset>
+      {% endfor %}
+      </div>
+      <button type="submit" class="btn">Save cadence setup</button>
+    </form>
+  </section>
+  {% endif %}
+
   {% if not user_list %}
   <section class="card">
     <h2>People and access</h2>

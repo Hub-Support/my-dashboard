@@ -17,6 +17,7 @@ from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 import ad_spend
+import cadence
 import google_sheet
 from hubspot_client import HubSpot, HubSpotError
 from settings import DATA, hubspot_token, load_config
@@ -44,7 +45,7 @@ CSM_PROPS = ["hs_createdate", "hubspot_owner_assigneddate", "hubspot_owner_id", 
 def data_scope(cfg):
     """What the stored data was pulled for. When an update changes this, the next pull is a full one."""
     return [cfg["history_start"], cfg["teams"], cfg["csm_object"], sorted(cfg["dashboards"]), "csm-activation-v3", cfg.get("marketing"),
-            "mkt-unknown-v2", "mkt-sms-v4", "mkt-email-v5"]
+            "mkt-unknown-v2", "mkt-sms-v4", "mkt-email-v5", "cad-v1"]
 
 
 def recipient_key(address):
@@ -181,7 +182,8 @@ class Store:
                 since = {"sdr": day_ms(cfg["history_start"], tz)}
                 since["bdm"] = since["csm"] = since["sdr"]
                 dates = {"sdr": "createdate", "bdm": "createdate", "csm": "hs_createdate"}
-                data = {"sdr": {}, "bdm": {}, "csm": {}, "mkt": {}, "company_tier": {}, "unknown_daily": {}, "seq_emails": {}, "meetings": {}, "deal_contacts": {}, "tpl_subject": {}}
+                data = {"sdr": {}, "bdm": {}, "csm": {}, "mkt": {}, "company_tier": {}, "unknown_daily": {}, "seq_emails": {}, "meetings": {}, "deal_contacts": {}, "tpl_subject": {},
+                        "wa_threads": {}, "wa_groups": {}}
                 resumed = self._load_partial(scope)
                 if resumed:
                     data, prog, started = resumed["data"], resumed["prog"], resumed["started"]
@@ -190,7 +192,7 @@ class Store:
                 cutoff = self.synced_at() - 10 * 60_000
                 since = {"sdr": cutoff, "bdm": cutoff, "csm": cutoff}
                 dates = {"sdr": "lastmodifieddate", "bdm": "hs_lastmodifieddate", "csm": "hs_lastmodifieddate"}
-                data = {k: dict(self.raw.get(k, {})) for k in ("sdr", "bdm", "csm", "mkt", "company_tier", "unknown_daily", "seq_emails", "meetings", "deal_contacts", "tpl_subject")}
+                data = {k: dict(self.raw.get(k, {})) for k in ("sdr", "bdm", "csm", "mkt", "company_tier", "unknown_daily", "seq_emails", "meetings", "deal_contacts", "tpl_subject", "wa_threads", "wa_groups")}
 
             team = cfg["teams"]
             want = set(cfg["dashboards"])
@@ -260,6 +262,18 @@ class Store:
                     hs.search_each("contacts", [{"propertyName": "lead_source", "operator": "NOT_HAS_PROPERTY"}], MKT_PROPS, mdate, since["sdr"],
                                    wrap(lambda page: self._mkt(page, data, meta, tz, cfg)), start_after=after)
                     finished("mkt_unknown")
+
+            if ("cad" in want or "mkt" in want) and todo("whatsapp"):
+                self.set(message="Reading WhatsApp threads")
+                since_iso = datetime.fromtimestamp(since["sdr"] / 1000, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+                try:
+                    cadence.pull_whatsapp(hs, data, tz, local_day, since_iso, cfg["history_start"],
+                                          progress=lambda n: self.set(message=f"Reading WhatsApp threads: {n:,} so far"))
+                    meta["wa_error"] = None
+                except HubSpotError as e:  # e.g. the conversations.read scope is missing; the rest carries on
+                    log.error("WhatsApp: %s", e)
+                    meta["wa_error"] = str(e)
+                finished("whatsapp")
 
             if "bdm" in want and todo("bdm"):
                 self.set(message="Pulling BDM deals")

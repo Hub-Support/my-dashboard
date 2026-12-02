@@ -239,3 +239,11 @@ details.msel > summary:focus-visible { outline: 2px solid var(--silver); outline
 .cellbar-track i { display: block; height: 100%; }
 .cellbar b { font-weight: 500; min-width: 44px; text-align: right; font-variant-numeric: tabular-nums; }
 .table tr.tot .cellbar b { font-weight: 600; }
+
+/* ---------- activation cadence setup ---------- */
+#cadence input[type=text], #cadence input:not([type]), #cadence select { font: inherit; font-size: 13px; padding: 6px 8px; border: 1px solid var(--line); border-radius: 8px; width: 100%; background: var(--panel); color: var(--text); }
+.cadseq { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 12px; margin-bottom: 14px; }
+.cadseq fieldset { border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; max-height: 260px; overflow-y: auto; }
+.cadseq legend { font-weight: 600; padding: 0 4px; }
+.cadseq .check { display: flex; gap: 8px; align-items: flex-start; font-size: 13px; padding: 3px 0; }
+#cadence h3 { margin: 14px 0 8px; font-size: 15px; }
