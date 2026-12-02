@@ -16,6 +16,64 @@ SETTINGS = DATA / "cadence.json"
 WHATSAPP = "1007"
 CADENCES = ["KYB Cadence", "Card Ordered cadence", "Funded, No transaction Cadence", "CRN - DOC - Cadence"]
 REPLY_HOURS = 72
+
+# Known templates, recognised by words their text always contains (names and company names vary).
+# A label set in the admin panel always wins over these.
+TEMPLATE_RULES = [
+    {"name": "t1-card-ordered-not-funded", "cadence": "Card Ordered cadence", "all": ["حبينا", "نذكرك", "جاهزة", "شحن", "المحفظة"]},
+    {"name": "Card Order T+6", "cadence": "Card Ordered cadence", "all": ["نسهّل", "الرصيد"]},
+    {"name": "Card Order T+6", "cadence": "Card Ordered cadence", "all": ["نسهل", "الرصيد"]},
+    {"name": "t12-card-ordered-not-funded", "cadence": "Card Ordered cadence", "all": ["تذكير", "درب", "بطاقة", "جاهزة", "شحن"]},
+]
+# Sequences each cadence enrolls into, by name (matched without case or spaces). Ticks in the admin panel win.
+SEQUENCE_NAMES = {
+    "Card Ordered cadence": ["Card ordered T+3 Cadence", "Carded Not funded T+7", "Card ordered T+9 Cadence", "Carded Not Funded Reocurring after 13"],
+}
+# Automatic away messages from customers’ own WhatsApp Business accounts, which aren’t real replies.
+AWAY_WORDS = ["شكرا لك على تواصلك", "شكراً لك على تواصلك", "شكرا لتواصلك", "شكراً لتواصلك", "نشكرك على تواصلك", "سيتم الرد", "سوف يتم الرد",
+              "سنرد عليك", "أوقات العمل", "اوقات العمل", "ساعات العمل", "thank you for contacting", "thank you for reaching out",
+              "we will reply", "will get back to you", "مرحباً بكم في", "مرحبا بكم في", "مرحبًا بك في", "أهلاً وسهلاً بك في", "حياك الله في"]
+
+
+def is_away_message(text):
+    t = (text or "").strip().lower()
+    return len(t) > 60 and any(w.lower() in t for w in AWAY_WORDS)
+
+
+def rule_label(sample_text):
+    w = words(sample_text)
+    for r in TEMPLATE_RULES:
+        if all(any(k in x for x in w) for k in r["all"]):
+            return {"name": r["name"], "cadence": r["cadence"], "auto": True}
+    return None
+
+
+def effective_labels(settings, groups):
+    """Admin labels, falling back to the known-template rules for groups nobody labelled."""
+    out = {}
+    for gid, g in groups.items():
+        lab = settings.get("templates", {}).get(gid)
+        if lab and (lab.get("name") or lab.get("cadence")):
+            out[gid] = lab
+        else:
+            auto = rule_label(g.get("sample", ""))
+            if auto:
+                out[gid] = auto
+    return out
+
+
+def effective_sequences(settings, seq_names):
+    """Ticked sequences per cadence, falling back to the known names for cadences nobody ticked."""
+    norm = lambda x: re.sub(r"\s+", "", (x or "").lower())
+    by_name = {norm(n): sid for sid, n in (seq_names or {}).items()}
+    out = {}
+    for c in settings.get("cadences", CADENCES):
+        ticked = settings.get("sequences", {}).get(c) or []
+        if ticked:
+            out[c] = list(ticked)
+        else:
+            out[c] = [by_name[norm(n)] for n in SEQUENCE_NAMES.get(c, []) if norm(n) in by_name]
+    return out
 _lock = threading.Lock()
 
 _WORD = re.compile(r"[\u0600-\u06FF]+|[a-zA-Z]+")
@@ -107,8 +165,9 @@ def pull_whatsapp(hs, data, tz, local_day, since_iso, history_start, progress=No
                     if msg.get("direction") == "OUTGOING" and by.startswith("S-"):
                         day = local_day(msg.get("createdAt"), tz)
                         if day and day >= history_start:
-                            sent.append([day, ms, grouper.assign(msg.get("text") or "")])
-                    elif msg.get("direction") == "INCOMING" and ms:
+                            st = str((msg.get("status") or {}).get("statusType") or "").upper() or None
+                            sent.append([day, ms, grouper.assign(msg.get("text") or ""), st])
+                    elif msg.get("direction") == "INCOMING" and ms and not is_away_message(msg.get("text")):
                         replies.append(ms)
                 mafter = m.get("paging", {}).get("next", {}).get("after")
                 if not mafter:

@@ -45,7 +45,7 @@ CSM_PROPS = ["hs_createdate", "hubspot_owner_assigneddate", "hubspot_owner_id", 
 def data_scope(cfg):
     """What the stored data was pulled for. When an update changes this, the next pull is a full one."""
     return [cfg["history_start"], cfg["teams"], cfg["csm_object"], sorted(cfg["dashboards"]), "csm-activation-v3", cfg.get("marketing"),
-            "mkt-unknown-v2", "mkt-sms-v4", "mkt-email-v5", "cad-v1"]
+            "mkt-unknown-v2", "mkt-sms-v4", "mkt-email-v5", "cad-v2"]
 
 
 def recipient_key(address):

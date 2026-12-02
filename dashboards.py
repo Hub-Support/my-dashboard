@@ -1370,11 +1370,13 @@ def _cad_messages(raw, rng, picked_cads, settings):
     """Workflow WhatsApp messages in the date range: (cadence, group, contact, day, replied, thread) per message.
     A message counts as replied when the contact wrote back within 72 hours."""
     import cadence
-    labels = settings.get("templates", {})
+    labels = cadence.effective_labels(settings, raw.get("wa_groups", {}))
     out = []
     for tid, t in raw.get("wa_threads", {}).items():
         rep_ms = t.get("replies") or []
-        for day, ms, gid in t.get("sent", []):
+        for row in t.get("sent", []):
+            day, ms, gid = row[0], row[1], row[2]
+            status = row[3] if len(row) > 3 else None
             if not in_range(day, rng):
                 continue
             lab = labels.get(gid) or {}
@@ -1382,8 +1384,21 @@ def _cad_messages(raw, rng, picked_cads, settings):
             if picked_cads and cad not in picked_cads:
                 continue
             replied = any(ms < r <= ms + cadence.REPLY_HOURS * 3_600_000 for r in rep_ms)
-            out.append((cad, gid, t.get("contact"), day, replied, tid))
+            out.append((cad, gid, t.get("contact"), day, replied, tid, status))
     return out
+
+
+def _dlv(items):
+    """Delivered (or read) messages; None when HubSpot didn’t give statuses."""
+    if not any(m[6] for m in items):
+        return None
+    return sum(1 for m in items if m[6] in ("DELIVERED", "READ"))
+
+
+def _read(items):
+    if not any(m[6] for m in items):
+        return None
+    return sum(1 for m in items if m[6] == "READ")
 
 
 def filter_cad(raw, args, today, cfg):
@@ -1403,9 +1418,10 @@ def compute_cad(raw, args, today, cfg):
     meta = raw["meta"]
     settings, rng, when, picked_cads, filters = filter_cad(raw, args, today, cfg)
     msgs = _cad_messages(raw, rng, picked_cads, settings)
+    import cadence
     groups = raw.get("wa_groups", {})
-    labels = settings.get("templates", {})
-    seqmap = settings.get("sequences", {})
+    labels = cadence.effective_labels(settings, groups)
+    seqmap = cadence.effective_sequences(settings, meta.get("seq_names", {}))
     cads = [c for c in (settings.get("cadences") or []) if not picked_cads or c in picked_cads]
     # sequence emails of each cadence’s sequences
     allm = raw.get("seq_emails", {})
@@ -1417,7 +1433,7 @@ def compute_cad(raw, args, today, cfg):
         enr = _enrollments(raw, em) if em else {}
         st = _seq_stats(list(enr.values()), sum(1 for _, v in em if v[2] == "SENT")) if em else None
         reached = {m[2] for m in cm if m[2]}
-        rows.append({"label": c, "wa_sent": len(cm), "wa_contacts": len(reached), "wa_replied": sum(1 for m in cm if m[4]),
+        rows.append({"label": c, "wa_sent": len(cm), "wa_delivered": _dlv(cm), "wa_read": _read(cm), "wa_contacts": len(reached), "wa_replied": sum(1 for m in cm if m[4]),
                      "wa_reply_rate": _pct2(sum(1 for m in cm if m[4]), len(cm)), "em_enrolled": st["enrolled"] if st else 0,
                      "em_sent": st["sent"] if st else 0, "em_open_rate": st["open_rate"] if st else None, "em_reply_rate": st["reply_rate"] if st else None,
                      "em_bounce_rate": st["bounce_rate"] if st else None, "seqs": len(seqmap.get(c, [])), "drill": D(cad=c)})
@@ -1450,19 +1466,21 @@ def compute_cad(raw, args, today, cfg):
         by_tpl[m[1]].append(m)
     for gid, items in sorted(by_tpl.items(), key=lambda kv: -len(kv[1])):
         lab = labels.get(gid) or {}
-        trows.append({"label": lab.get("name") or "Not labelled yet", "cadence": lab.get("cadence") or "—", "sample": (groups.get(gid, {}).get("sample") or "")[:90],
-                      "sent": len(items), "contacts": len({m[2] for m in items if m[2]}), "replied": sum(1 for m in items if m[4]),
+        trows.append({"label": lab.get("name") or "Not labelled yet", "cadence": lab.get("cadence") or "—", "sample": (groups.get(gid, {}).get("sample") or "")[:48] + "…",
+                      "sent": len(items), "delivered": _dlv(items), "read": _read(items), "contacts": len({m[2] for m in items if m[2]}), "replied": sum(1 for m in items if m[4]),
                       "reply_rate": _pct2(sum(1 for m in items if m[4]), len(items)), "drill": D(tpl=gid)})
     blocks += [
         {"type": "tiles", "title": "Activation cadences", "tiles": tiles},
         {"type": "table", "title": "By cadence", "compact": True, "columns": [
-            ["label", "Cadence"], ["wa_sent", "WhatsApp sent", "n", {"wa": "sent"}], ["wa_contacts", "WhatsApp contacts", "n"], ["wa_replied", "WhatsApp replies", "n", {"wa": "replied"}],
+            ["label", "Cadence"], ["wa_sent", "WhatsApp sent", "n", {"wa": "sent"}], ["wa_delivered", "Delivered", "n"], ["wa_read", "Read", "n"],
+            ["wa_contacts", "WhatsApp contacts", "n"], ["wa_replied", "WhatsApp replies", "n", {"wa": "replied"}],
             ["wa_reply_rate", "WhatsApp reply rate", "pct"], ["seqs", "Sequences", "n"], ["em_enrolled", "Email enrollments", "n"], ["em_sent", "Emails sent", "n"],
             ["em_open_rate", "Email open rate", "pct"], ["em_reply_rate", "Email reply rate", "pct"], ["em_bounce_rate", "Email bounce rate", "pct"]], "rows": rows},
         {"type": "stack", "title": "Messages per week", "legend": [("w", "WhatsApp", "ok"), ("e", "Email", "slate")],
          "rows": [{"label": f"wk {w}", "parts": v, "total": sum(v), "drill": None} for w, v in sorted(weeks.items())][-26:]},
         {"type": "table", "title": "WhatsApp templates", "compact": True, "columns": [
-            ["label", "Template"], ["cadence", "Cadence"], ["sample", "Message starts with"], ["sent", "Sent", "n", {"wa": "sent"}], ["contacts", "Contacts", "n"],
+            ["label", "Template"], ["cadence", "Cadence"], ["sample", "Message starts with"], ["sent", "Sent", "n", {"wa": "sent"}], ["delivered", "Delivered", "n"],
+            ["read", "Read", "n"], ["contacts", "Contacts", "n"],
             ["replied", "Replies", "n", {"wa": "replied"}], ["reply_rate", "Reply rate", "pct"]], "rows": trows},
     ]
     return {"filters": filters,
@@ -1470,7 +1488,7 @@ def compute_cad(raw, args, today, cfg):
                         ("b", _label(when, "sent")), ("t", ".")],
             "sections": [{"id": "overview", "title": "Overview", "blocks": blocks}],
             "notes": ["WhatsApp messages are those the cadence workflows sent (system-sent messages on the contact’s WhatsApp thread), grouped into templates by their text.",
-                      "A WhatsApp message counts as replied when the contact wrote back within 72 hours; automatic replies from a contact’s own business account count too.",
+                      "A WhatsApp message counts as replied when the contact wrote back within 72 hours; automatic away messages from a contact’s own business account are left out.",
                       "Emails come from the sequences each cadence enrolls contacts into, as set in the admin panel."]}
 
 
@@ -1485,7 +1503,8 @@ def cad_drill(raw, args, spec, page, cfg):
     if spec.get("wa") == "replied":
         msgs = [m for m in msgs if m[4]]
     meta, mkt = raw["meta"], raw.get("mkt", {})
-    labels = settings.get("templates", {})
+    import cadence
+    labels = cadence.effective_labels(settings, raw.get("wa_groups", {}))
     per = {}
     for m in msgs:
         if not m[2]:
@@ -1639,7 +1658,9 @@ HELP = {
         "Type": "Inbound or outbound.",
         "WhatsApp messages sent": "WhatsApp messages the cadence workflows sent in the dates above.",
         "Contacts reached on WhatsApp": "Distinct contacts who got at least one of those messages.",
-        "WhatsApp reply rate": "Messages the contact answered within 72 hours ÷ messages sent.",
+        "WhatsApp reply rate": "Messages the contact answered within 72 hours ÷ messages sent. Automatic away messages from customers’ business accounts don’t count.",
+        "Delivered": "Messages WhatsApp confirmed as delivered (or read).",
+        "Read": "Messages WhatsApp confirmed as read.",
         "Sequence emails sent": "Sent emails from the sequences linked to the cadences.",
         "Email enrollments": "Contacts enrolled in those sequences (one per sequence and recipient).",
         "WhatsApp sent": "WhatsApp messages sent by the cadence.",

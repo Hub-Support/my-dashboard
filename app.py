@@ -411,6 +411,9 @@ def create_app(start_sync=True):
         seq_ids = sorted({v[1] for v in raw.get("seq_emails", {}).values() if v[1]})
         seq_names = meta.get("seq_names", {})
         seqs = sorted(((sid, seq_names.get(sid) or f"Sequence {sid}") for sid in seq_ids), key=lambda x: x[1].lower())
+        eff = cadence.effective_labels(cset, raw.get("wa_groups", {}))
+        cset = {**cset, "templates": {**{k: v for k, v in eff.items()}, **{k: v for k, v in cset.get("templates", {}).items() if v.get("name") or v.get("cadence")}},
+                "sequences": cadence.effective_sequences(cset, meta.get("seq_names", {}))}
         return render_template("admin.html", cad_on="cad" in g.cfg["dashboards"], cad_settings=cset, cad_groups=groups, cad_seqs=seqs, users=sorted(auth.all_users().items()), log=auth.recent_audit(), status=store.status(),
                                ads=meta.get("ads") or {}, sheet=meta.get("sheet") or {"status": "off"})
 
