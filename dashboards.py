@@ -1367,26 +1367,29 @@ def _cad_settings():
 
 
 def _cad_messages(raw, rng, picked_cads, settings):
-    """Workflow WhatsApp messages in the date range: (cadence, group, contact, day, replied, thread) per message.
-    A message counts as replied when the contact wrote back within 72 hours."""
+    """Workflow WhatsApp messages in the date range:
+    (cadence, template key, contact, day, replied, thread, status, group) per message. Shared template texts are
+    attributed to a cadence by what the contact received around them (see cadence.attribute)."""
     import cadence
-    labels = cadence.effective_labels(settings, raw.get("wa_groups", {}))
+    groups = raw.get("wa_groups", {})
+    admin = {g: v for g, v in settings.get("templates", {}).items() if v.get("name") or v.get("cadence")}
     out = []
     for tid, t in raw.get("wa_threads", {}).items():
+        sent = t.get("sent", [])
+        if not sent:
+            continue
         rep_ms = t.get("replies") or []
-        for row in t.get("sent", []):
+        who = cadence.attribute(sent, groups, admin)
+        for row, (cad, name) in zip(sent, who):
             day, ms, gid = row[0], row[1], row[2]
-            status = row[3] if len(row) > 3 else None
             if not in_range(day, rng):
                 continue
-            lab = labels.get(gid) or {}
-            cad = lab.get("cadence") or "Not labelled yet"
             if picked_cads and cad not in picked_cads:
                 continue
+            status = row[3] if len(row) > 3 else None
             replied = any(ms < r <= ms + cadence.REPLY_HOURS * 3_600_000 for r in rep_ms)
-            out.append((cad, gid, t.get("contact"), day, replied, tid, status))
+            out.append((cad, f"{name}|{cad}", t.get("contact"), day, replied, tid, status, gid))
     return out
-
 
 def _dlv(items):
     """Delivered (or read) messages; None when HubSpot didn’t give statuses."""
@@ -1464,11 +1467,12 @@ def compute_cad(raw, args, today, cfg):
     by_tpl = defaultdict(list)
     for m in msgs:
         by_tpl[m[1]].append(m)
-    for gid, items in sorted(by_tpl.items(), key=lambda kv: -len(kv[1])):
-        lab = labels.get(gid) or {}
-        trows.append({"label": lab.get("name") or "Not labelled yet", "cadence": lab.get("cadence") or "—", "sample": (groups.get(gid, {}).get("sample") or "")[:48] + "…",
+    for key, items in sorted(by_tpl.items(), key=lambda kv: (kv[0].split("|")[1], -len(kv[1]))):
+        name, cad = key.split("|", 1)
+        gid = Counter(m[7] for m in items).most_common(1)[0][0]
+        trows.append({"label": name, "cadence": cad if cad != "Not labelled yet" else "—", "sample": (groups.get(gid, {}).get("sample") or "")[:48] + "…",
                       "sent": len(items), "delivered": _dlv(items), "read": _read(items), "contacts": len({m[2] for m in items if m[2]}), "replied": sum(1 for m in items if m[4]),
-                      "reply_rate": _pct2(sum(1 for m in items if m[4]), len(items)), "drill": D(tpl=gid)})
+                      "reply_rate": _pct2(sum(1 for m in items if m[4]), len(items)), "drill": D(tpl=key)})
     blocks += [
         {"type": "tiles", "title": "Activation cadences", "tiles": tiles},
         {"type": "table", "title": "By cadence", "compact": True, "columns": [
@@ -1510,7 +1514,7 @@ def cad_drill(raw, args, spec, page, cfg):
         if not m[2]:
             continue
         p = per.setdefault(m[2], {"last": "", "n": 0, "replied": False, "cads": set()})
-        p["last"] = max(p["last"], m[3]); p["n"] += 1; p["replied"] |= m[4]; p["cads"].add((labels.get(m[1]) or {}).get("name") or m[0])
+        p["last"] = max(p["last"], m[3]); p["n"] += 1; p["replied"] |= m[4]; p["cads"].add(m[1].split("|")[0])
     ids = sorted(per, key=lambda c: per[c]["last"], reverse=True)
     items_all = [{"id": c, "created": per[c]["last"], "owner": _owner_name(meta, mkt.get(c, {}).get("owner")), "kind": ", ".join(sorted(per[c]["cads"]))[:80],
                   "source": f"{per[c]['n']:,}", "status": "Yes" if per[c]["replied"] else "No"} for c in ids]

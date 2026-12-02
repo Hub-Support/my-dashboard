@@ -17,16 +17,29 @@ WHATSAPP = "1007"
 CADENCES = ["KYB Cadence", "Card Ordered cadence", "Funded, No transaction Cadence", "CRN - DOC - Cadence"]
 REPLY_HOURS = 72
 
-# Known templates, recognised by words their text always contains (names and company names vary).
-# A label set in the admin panel always wins over these.
-TEMPLATE_RULES = [
-    {"name": "t1-card-ordered-not-funded", "cadence": "Card Ordered cadence", "all": ["حبينا", "نذكرك", "جاهزة", "شحن", "المحفظة"]},
-    {"name": "Card Order T+6", "cadence": "Card Ordered cadence", "all": ["نسهّل", "الرصيد"]},
-    {"name": "Card Order T+6", "cadence": "Card Ordered cadence", "all": ["نسهل", "الرصيد"]},
-    {"name": "t12-card-ordered-not-funded", "cadence": "Card Ordered cadence", "all": ["تذكير", "درب", "بطاقة", "جاهزة", "شحن"]},
+# Known template texts (“kinds”), recognised by words they always contain; names and company names vary.
+KIND_RULES = [
+    {"kind": "funded_t2", "all": ["الرصيد", "وصل", "جاهزة", "استخدام"]},
+    {"kind": "card_reminder", "all": ["حبينا", "نذكرك", "شحن", "المحفظة"]},   # KYB-t4-updated = t1-card-ordered-not-funded (same text)
+    {"kind": "card_t6", "all": ["نسه", "الرصيد"]},
+    {"kind": "t12_card", "all": ["تذكير", "بطاقة", "جاهزة", "وقت"]},
+    {"kind": "kyb10", "all": ["تذكير", "بطاقة", "جاهزة", "مصروف"]},
 ]
+# What each kind is called in each cadence.
+KIND_NAMES = {
+    ("funded_t2", "KYB Cadence"): "Funded, No transaction T+2",
+    ("funded_t2", "Funded, No transaction Cadence"): "Funded, No transaction T+2",
+    ("card_reminder", "KYB Cadence"): "KYB-t4-updated",
+    ("card_reminder", "Card Ordered cadence"): "t1-card-ordered-not-funded",
+    ("card_t6", "KYB Cadence"): "Card Order T+6",
+    ("card_t6", "Card Ordered cadence"): "Card Order T+6",
+    ("t12_card", "Card Ordered cadence"): "t12-card-ordered-not-funded",
+    ("kyb10", "KYB Cadence"): "kyb-10-updated",
+}
+DAY = 86_400_000
 # Sequences each cadence enrolls into, by name (matched without case or spaces). Ticks in the admin panel win.
 SEQUENCE_NAMES = {
+    "KYB Cadence": ["KYB Candence T+3", "KYB Candence T+7", "KYB Cadence T+3", "KYB Cadence T+7"],
     "Card Ordered cadence": ["Card ordered T+3 Cadence", "Carded Not funded T+7", "Card ordered T+9 Cadence", "Carded Not Funded Reocurring after 13"],
 }
 # Automatic away messages from customers’ own WhatsApp Business accounts, which aren’t real replies.
@@ -40,25 +53,71 @@ def is_away_message(text):
     return len(t) > 60 and any(w.lower() in t for w in AWAY_WORDS)
 
 
-def rule_label(sample_text):
+def kind_of(sample_text):
     w = words(sample_text)
-    for r in TEMPLATE_RULES:
+    for r in KIND_RULES:
         if all(any(k in x for x in w) for k in r["all"]):
-            return {"name": r["name"], "cadence": r["cadence"], "auto": True}
+            return r["kind"]
     return None
 
 
+def attribute(sent, groups, admin):
+    """(cadence, template name) for each workflow message on one contact’s thread, in the order given.
+    Admin labels win. Texts shared by two cadences are decided by what the contact received around them,
+    following the workflows’ steps:
+      KYB:          T+1 Funded T+2 · T+4 KYB-t4 (= card reminder text) · T+5 Card Order T+6 · T+9 kyb-10
+      Card Ordered: T+0 t1 (= card reminder text) · T+6 Card Order T+6 · T+12 t12"""
+    order = sorted(range(len(sent)), key=lambda i: sent[i][1])
+    kinds = {}
+    out = [None] * len(sent)
+    for i in order:
+        gid = sent[i][2]
+        lab = admin.get(gid)
+        if lab and (lab.get("name") or lab.get("cadence")):
+            out[i] = (lab.get("cadence") or "Not labelled yet", lab.get("name") or "Not labelled yet")
+        else:
+            kinds[i] = kind_of(groups.get(gid, {}).get("sample", ""))
+    def near(i, kind_set, before, after):
+        t = sent[i][1]
+        return [j for j in order if j != i and kinds.get(j) in kind_set and t - before * DAY <= sent[j][1] <= t + after * DAY]
+    cad = {}
+    for i in order:  # unique kinds first
+        k = kinds.get(i)
+        if k == "kyb10":
+            cad[i] = "KYB Cadence"
+        elif k == "t12_card":
+            cad[i] = "Card Ordered cadence"
+    for i in order:  # Funded T+2: KYB when KYB steps follow it, otherwise the Funded cadence
+        if kinds.get(i) == "funded_t2":
+            cad[i] = "KYB Cadence" if near(i, {"card_reminder", "kyb10"}, 0, 10) else "Funded, No transaction Cadence"
+    for i in order:  # card reminder: KYB-t4 when Funded T+2 (KYB) came 1–6 days before, otherwise Card Ordered’s t1
+        if kinds.get(i) == "card_reminder":
+            prev = [j for j in near(i, {"funded_t2"}, 6, 0) if cad.get(j) == "KYB Cadence"]
+            cad[i] = "KYB Cadence" if prev else "Card Ordered cadence"
+    for i in order:  # Card Order T+6: same cadence as the card reminder just before it
+        if kinds.get(i) == "card_t6":
+            prev = sorted(near(i, {"card_reminder"}, 8, 0), key=lambda j: sent[j][1])
+            cad[i] = cad.get(prev[-1], "Card Ordered cadence") if prev else "Card Ordered cadence"
+    for i in order:
+        if out[i] is None:
+            k, c = kinds.get(i), cad.get(i)
+            out[i] = (c, KIND_NAMES.get((k, c))) if c and KIND_NAMES.get((k, c)) else ("Not labelled yet", "Not labelled yet")
+    return out
+
+
 def effective_labels(settings, groups):
-    """Admin labels, falling back to the known-template rules for groups nobody labelled."""
+    """Admin labels, falling back to the known kinds (named generically, since some are shared) for the setup page."""
     out = {}
     for gid, g in groups.items():
         lab = settings.get("templates", {}).get(gid)
         if lab and (lab.get("name") or lab.get("cadence")):
             out[gid] = lab
         else:
-            auto = rule_label(g.get("sample", ""))
-            if auto:
-                out[gid] = auto
+            k = kind_of(g.get("sample", ""))
+            names = sorted({n for (kk, c), n in KIND_NAMES.items() if kk == k})
+            cads = sorted({c for (kk, c) in KIND_NAMES if kk == k})
+            if k:
+                out[gid] = {"name": " / ".join(names), "cadence": cads[0] if len(cads) == 1 else "", "auto": True, "shared": len(cads) > 1}
     return out
 
 
@@ -100,8 +159,11 @@ class Grouper:
 
     def assign(self, text):
         w = words(text)
+        k = kind_of(text)  # never merge two different known templates, however alike they read
         best, score = None, 0.0
         for g, s in self._sets.items():
+            if k != self.groups[g].get("kind", kind_of(self.groups[g].get("sample", ""))):
+                continue
             sc = similarity(w, s)
             if sc > score:
                 best, score = g, sc
@@ -110,7 +172,8 @@ class Grouper:
             return best
         gid = hashlib.sha1(" ".join(sorted(w)).encode()).hexdigest()[:10]
         sample = re.sub(r"\s+", " ", text or "").strip()[:220]
-        self.groups[gid] = {"words": sorted(w), "sample": sample, "count": 1}
+        gid = gid if gid not in self.groups else hashlib.sha1((gid + (k or "")).encode()).hexdigest()[:10]
+        self.groups[gid] = {"words": sorted(w), "sample": sample, "count": 1, "kind": k}
         self._sets[gid] = w
         return gid
 
