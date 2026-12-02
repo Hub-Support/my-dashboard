@@ -19,6 +19,9 @@ REPLY_HOURS = 72
 
 # Known template texts (“kinds”), recognised by words they always contain; names and company names vary.
 KIND_RULES = [
+    {"kind": "crn_t4", "all": ["حبينا", "حفظنا", "تسجيل"]},                  # checked before crn_t1: t4 repeats T1’s wording
+    {"kind": "crn_t1", "all": ["حفظنا", "تسجيل", "التحقق"]},
+    {"kind": "crn_t5", "all": ["تسجيل", "نفاذ", "مستند"]},
     {"kind": "funded_t2", "all": ["الرصيد", "وصل", "جاهزة", "استخدام"]},
     {"kind": "card_reminder", "all": ["حبينا", "نذكرك", "شحن", "المحفظة"]},   # KYB-t4-updated = t1-card-ordered-not-funded (same text)
     {"kind": "card_t6", "all": ["نسه", "الرصيد"]},
@@ -35,11 +38,15 @@ KIND_NAMES = {
     ("card_t6", "Card Ordered cadence"): "Card Order T+6",
     ("t12_card", "Card Ordered cadence"): "t12-card-ordered-not-funded",
     ("kyb10", "KYB Cadence"): "kyb-10-updated",
+    ("crn_t1", "CRN - DOC - Cadence"): "arabic_kyb_reminder T1",
+    ("crn_t4", "CRN - DOC - Cadence"): "CRN - t4 updated",
+    ("crn_t5", "CRN - DOC - Cadence"): "arabic_kyb_reminder T5 - 2nd reminder",
 }
 DAY = 86_400_000
 # Sequences each cadence enrolls into, by name (matched without case or spaces). Ticks in the admin panel win.
 SEQUENCE_NAMES = {
     "KYB Cadence": ["KYB Candence T+3", "KYB Candence T+7", "KYB Cadence T+3", "KYB Cadence T+7"],
+    "CRN - DOC - Cadence": ["Cadence CRN more then 3 days", "CRN- Doc Cadence T+7", "CRN- Doc Cadence T+10"],
     "Card Ordered cadence": ["Card ordered T+3 Cadence", "Carded Not funded T+7", "Card ordered T+9 Cadence", "Carded Not Funded Reocurring after 13"],
 }
 # Automatic away messages from customers’ own WhatsApp Business accounts, which aren’t real replies.
@@ -85,6 +92,8 @@ def attribute(sent, groups, admin):
         k = kinds.get(i)
         if k == "kyb10":
             cad[i] = "KYB Cadence"
+        elif k in ("crn_t1", "crn_t4", "crn_t5"):
+            cad[i] = "CRN - DOC - Cadence"
         elif k == "t12_card":
             cad[i] = "Card Ordered cadence"
     for i in order:  # Funded T+2: KYB when KYB steps follow it, otherwise the Funded cadence
