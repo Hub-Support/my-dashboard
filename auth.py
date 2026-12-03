@@ -97,6 +97,8 @@ def check_password(email, password, ip):
 
 
 def can_open(user, dash):
+    if dash == "adm":  # the admin audit shows users, logins and security events: admins only, whatever is ticked
+        return bool(user) and user.get("role") == "admin"
     return bool(user) and (user.get("role") == "admin" or dash in user.get("dashboards", []))
 
 

@@ -17,6 +17,7 @@ from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 import ad_spend
+import admin_audit
 import cadence
 import google_sheet
 from hubspot_client import HubSpot, HubSpotError
@@ -192,7 +193,7 @@ class Store:
                 cutoff = self.synced_at() - 10 * 60_000
                 since = {"sdr": cutoff, "bdm": cutoff, "csm": cutoff}
                 dates = {"sdr": "lastmodifieddate", "bdm": "hs_lastmodifieddate", "csm": "hs_lastmodifieddate"}
-                data = {k: dict(self.raw.get(k, {})) for k in ("sdr", "bdm", "csm", "mkt", "company_tier", "unknown_daily", "seq_emails", "meetings", "deal_contacts", "tpl_subject", "wa_threads", "wa_groups")}
+                data = {k: dict(self.raw.get(k, {})) for k in ("sdr", "bdm", "csm", "mkt", "company_tier", "unknown_daily", "seq_emails", "meetings", "deal_contacts", "tpl_subject", "wa_threads", "wa_groups", "adm")}
 
             team = cfg["teams"]
             want = set(cfg["dashboards"])
@@ -274,6 +275,9 @@ class Store:
                     log.error("WhatsApp: %s", e)
                     meta["wa_error"] = str(e)
                 finished("whatsapp")
+
+            if "adm" in want:  # small and quick, so it’s read in full at every pull; each part fails on its own
+                admin_audit.pull_admin(hs, data, now_ms(), progress=lambda m: self.set(message=m))
 
             if "bdm" in want and todo("bdm"):
                 self.set(message="Pulling BDM deals")

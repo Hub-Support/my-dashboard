@@ -10,6 +10,7 @@ DASHBOARDS = {
     "bdm": {"title": "BDM", "blurb": "Deals per BDM: stages, pipelines, lead source, contact owner and client tier."},
     "mkt": {"title": "Marketing", "blurb": "Inbound and outbound marketing: leads, demos, deals and won by lead source, with spend and cost per lead for inbound."},
     "cad": {"title": "Activation cadence", "blurb": "The four activation cadence workflows: WhatsApp messages sent and replied to, sequence emails sent, opened and replied to, per cadence and template."},
+    "adm": {"title": "Admin audit", "blurb": "Admins only: HubSpot users and permissions, logins, security activity, API use, custom properties and lists."},
     "csm": {"title": "CSM", "blurb": "CSM accounts by owner, stage, client tier and churn reason, with KYB-to-transaction activation and Monthly TPV."},
 }
 
@@ -1522,6 +1523,194 @@ def cad_drill(raw, args, spec, page, cfg):
     return {"total": len(items_all), "page": page, "pages": (len(items_all) + PAGE - 1) // PAGE, "items": items_all[start:start + PAGE],
             "columns": [["created", "Last WhatsApp"], ["owner", "Contact owner"], ["kind", "Templates"], ["source", "Messages"], ["status", "Replied"]]}
 
+
+# ---------------------------------------------------------------- Admin audit
+from admin_audit import PROPERTY_OBJECTS
+
+SENS = {"non_sensitive": "Non-sensitive", "sensitive": "Sensitive", "highly_sensitive": "Highly sensitive"}
+LIST_TYPES = {"SNAPSHOT": "Snapshot", "DYNAMIC": "Active", "MANUAL": "Static"}
+OBJ_NAMES = {"0-1": "Contacts", "0-2": "Companies", "0-3": "Deals", "0-5": "Tickets"}
+
+
+def _adm_facts(raw, today_ms):
+    a = raw.get("adm") or {}
+    users = a.get("users") or []
+    by_id = {u["id"]: u for u in users}
+    by_email = {(u.get("email") or "").lower(): u for u in users}
+    last_ok, ok30, fail30, countries30 = {}, defaultdict(int), defaultdict(int), defaultdict(set)
+    for ms, uid, email, ok, cc in a.get("logins") or []:
+        u = by_id.get(uid) or by_email.get((email or "").lower())
+        if not u:
+            continue
+        if ok:
+            last_ok[u["id"]] = max(last_ok.get(u["id"], 0), ms)
+        if ms >= today_ms - 30 * 86_400_000:
+            (ok30 if ok else fail30)[u["id"]] += 1
+            if ok and cc:
+                countries30[u["id"]].add(cc)
+    def age(u):
+        t = last_ok.get(u["id"])
+        return None if not t else (today_ms - t) / 86_400_000
+    checks = [
+        ("Super admins", "Full access, including users and billing. Keep this short.", [u for u in users if u.get("super")]),
+        ("No permission set", "Permissions set by hand drift from the standard sets.", [u for u in users if not u.get("roles") and not u.get("super")]),
+        ("No primary team", "Team reports and team-based access miss them.", [u for u in users if not u.get("team")]),
+        ("No login in 30 days", "A licence, or a path in, nobody uses.", [u for u in users if age(u) is None or age(u) > 30]),
+        ("No login in 90 days", "Strong candidates to deactivate.", [u for u in users if age(u) is None or age(u) > 90]),
+        ("Only failed logins (30 d)", "Locked out, or someone else trying the account.", [u for u in users if fail30.get(u["id"]) and not ok30.get(u["id"])]),
+        ("Logins from 3+ countries (30 d)", "Travel or VPN, or a shared or stolen login.", [u for u in users if len(countries30.get(u["id"], ())) >= 3]),
+    ]
+    return a, users, by_id, age, checks
+
+
+def compute_adm(raw, args, today, cfg):
+    import time as _time
+    now_ms = int(_time.time() * 1000)
+    a, users, by_id, age, checks = _adm_facts(raw, now_ms)
+    roles, teams, errors = a.get("roles") or {}, a.get("teams") or {}, a.get("errors") or {}
+    name_of = lambda uid: (by_id.get(uid) or {}).get("name") or (f"User {uid}" if uid else "—")
+    warn = [{"type": "message", "tone": "error", "text": "Some admin data couldn’t be read from HubSpot (" + "; ".join(f"{k}: {v}" for k, v in errors.items())[:600]
+             + "). Add the scopes listed in the README to the HubSpot private app."}] if errors else []
+    if not users and not errors:
+        warn.append({"type": "message", "text": "No admin data yet. It’s read at the next pull."})
+    # ---- users and permissions
+    logins = a.get("logins") or []
+    fail7 = sum(1 for x in logins if not x[3] and x[0] >= now_ms - 7 * 86_400_000)
+    sec = a.get("security") or []
+    api = a.get("api") or {}
+    today_key = max(api) if api else None
+    api_today = api.get(today_key) if today_key else None
+    in30 = sum(1 for u in users if age(u) is not None and age(u) <= 30)
+    tiles = [{"label": "Users", "value": len(users), "note": f"{in30:,} logged in in the last 30 days", "tone": "hero", "drill": D(adm="all")},
+             {"label": "Super admins", "value": sum(1 for u in users if u.get("super")), "note": f"{_pct(sum(1 for u in users if u.get('super')), len(users)) or 0}% of users", "drill": D(adm="check", i="0")},
+             {"label": "Failed logins", "value": fail7, "note": "Last 7 days", "tone": "bad" if fail7 else None},
+             {"label": "API calls today", "value": _pct(api_today["used"], api_today["limit"]) if api_today and api_today["limit"] else None, "fmt": "pct",
+              "note": f"{api_today['used']:,} of {api_today['limit']:,} allowed" if api_today else "Not read yet"},
+             {"label": "Security events", "value": len(sec), "note": "Last 90 days", "tone": "warn"}]
+    by_role = defaultdict(lambda: [0, 0, 0])
+    for u in users:
+        for r in (u.get("roles") or ["__none__"]):
+            g = age(u)
+            by_role[roles.get(r, "No permission set") if r != "__none__" else "No permission set"][0 if g is not None and g <= 30 else 1 if g is not None and g <= 90 else 2] += 1
+    role_rows = [{"label": k, "parts": v, "total": sum(v), "drill": None} for k, v in sorted(by_role.items(), key=lambda kv: -sum(kv[1]))]
+    check_rows = [{"label": n, "users": len(us), "why": why, "drill": D(adm="check", i=str(i))} for i, (n, why, us) in enumerate(checks)]
+    rtab = []
+    for rid, rname in sorted(roles.items(), key=lambda kv: -sum(1 for u in users if kv[0] in (u.get("roles") or []))):
+        mem = [u for u in users if rid in (u.get("roles") or [])]
+        rtab.append({"label": rname, "users": len(mem), "supers": sum(1 for u in mem if u.get("super")), "drill": D(adm="role", r=rid)})
+    ttab = [{"label": t["name"], "primary": sum(1 for u in users if u.get("team") == tid), "secondary": sum(1 for u in users if tid in (u.get("teams2") or [])), "drill": D(adm="team", t=tid)}
+            for tid, t in sorted(teams.items(), key=lambda kv: -sum(1 for u in users if u.get("team") == kv[0]))]
+    overview = warn + [
+        {"type": "tiles", "title": "Users and permissions", "tiles": tiles},
+        {"type": "stack", "title": f"Users by permission set ({len(users)} users)", "legend": [("a", "Logged in last 30 days", "ok"), ("b", "Last login 30–90 days", "warn"), ("c", "No login in 90 days", "bad")], "rows": role_rows},
+        {"type": "table", "title": "User checks", "compact": True, "columns": [["label", "Check"], ["users", "Users", "n", {}], ["why", "Why it matters"]], "rows": check_rows},
+        {"type": "table", "title": "Permission sets", "compact": True, "columns": [["label", "Permission set"], ["users", "Users", "n", {}], ["supers", "Super admins", "n"]], "rows": rtab},
+        {"type": "table", "title": "Teams", "compact": True, "columns": [["label", "Team"], ["primary", "Primary members", "n", {}], ["secondary", "Secondary members", "n"]], "rows": ttab},
+    ]
+    # ---- logins, security, API
+    weeks = defaultdict(lambda: [0, 0])
+    for ms, uid, email, ok, cc in logins:
+        d0 = datetime.fromtimestamp(ms / 1000, ZoneInfo(cfg["timezone"])).date()
+        weeks[(d0 - timedelta(days=(d0.weekday() + 1) % 7)).isoformat()][0 if ok else 1] += 1
+    sec_types = Counter(x[1] for x in sec)
+    today_start = int(datetime.combine(today, datetime.min.time(), ZoneInfo(cfg["timezone"])).timestamp() * 1000)
+    aud_today = [x for x in (a.get("audit") or []) if x[0] >= today_start]
+    aud_rows = [{"label": datetime.fromtimestamp(x[0] / 1000, ZoneInfo(cfg["timezone"])).strftime("%H:%M"), "who": x[4] or name_of(x[5]),
+                 "what": " · ".join(y for y in (x[1], x[2], x[3]) if y).replace("_", " ").title(), "drill": None} for x in sorted(aud_today, reverse=True)[:60]]
+    supers = {u["id"] for u in users if u.get("super")}
+    props = a.get("props") or []
+    since30 = now_ms - 30 * 86_400_000
+    changes = defaultdict(lambda: [0, 0, 0])
+    for x in sec:
+        if x[2] and x[2] not in supers:
+            changes[x[2]][0] += 1
+    for p in props:
+        if p["created"] >= since30 and p["created_by"] and p["created_by"] not in supers:
+            changes[p["created_by"]][1] += 1
+        elif p["updated"] >= since30 and p["updated_by"] and p["updated_by"] not in supers:
+            changes[p["updated_by"]][2] += 1
+    ch_rows = [{"label": name_of(uid), "parts": v, "total": sum(v), "drill": None} for uid, v in sorted(changes.items(), key=lambda kv: -sum(kv[1]))[:20]]
+    api_rows = [{"label": d, "value": v["used"], "drill": None} for d, v in sorted(api.items())][-30:]
+    security_blocks = warn[:1] + [
+        {"type": "stack", "title": f"Logins per week ({len(logins):,} in 90 days; {sum(1 for x in logins if not x[3]):,} failed)",
+         "legend": [("ok", "Succeeded", "ok"), ("no", "Failed", "bad")], "rows": [{"label": f"wk {w}", "parts": v, "total": sum(v), "drill": None} for w, v in sorted(weeks.items())]},
+        {"type": "bars", "title": f"Security events by type ({len(sec):,} in 90 days)", "tone": "warn",
+         "rows": [{"label": t.replace("_", " ").title(), "value": n, "drill": None} for t, n in sec_types.most_common(12)]},
+        {"type": "table", "title": f"Audit events today ({len(aud_today):,})", "compact": True, "columns": [["label", "Time"], ["who", "Who"], ["what", "What"]], "rows": aud_rows}
+        if aud_rows else {"type": "message", "text": "No audit events yet today."},
+        {"type": "stack", "title": "Changes by people who aren’t super admins (security events: 90 days; properties: 30 days)",
+         "legend": [("s", "Security events", "slate"), ("c", "Properties created", "ok"), ("u", "Properties changed", "warn")], "rows": ch_rows}
+        if ch_rows else {"type": "message", "text": "No changes by people who aren’t super admins."},
+        {"type": "bars", "title": "API calls per day" + (f" (daily limit {api_today['limit']:,})" if api_today else ""), "rows": api_rows}
+        if api_rows else {"type": "message", "text": "API usage is recorded once a day from the first pull on."},
+    ]
+    # ---- properties and lists
+    recent = sorted([p for p in props if max(p["created"], p["updated"]) >= since30], key=lambda p: -max(p["created"], p["updated"]))
+    fmt_day = lambda ms: datetime.fromtimestamp(ms / 1000, ZoneInfo(cfg["timezone"])).strftime("%Y-%m-%d") if ms else "—"
+    prow = [{"label": p["label"] or p["name"], "object": p["object"].title(), "sens": SENS.get(p["sensitivity"], p["sensitivity"]), "created": fmt_day(p["created"]),
+             "cby": name_of(p["created_by"]), "changed": fmt_day(p["updated"]), "uby": name_of(p["updated_by"]), "drill": None} for p in recent[:25]]
+    marked = sum(1 for p in recent if p["sensitivity"] != "non_sensitive")
+    lists = a.get("lists") or []
+    old = now_ms - 180 * 86_400_000
+    ltype = defaultdict(lambda: [0, 0])
+    for l in lists:
+        ltype[LIST_TYPES.get(l["type"], l["type"].title() or "Other")][1 if l["updated"] < old else 0] += 1
+    stale = sorted([l for l in lists if l["updated"] < old], key=lambda l: -l["size"])[:20]
+    lrows = [{"label": l["name"], "object": OBJ_NAMES.get(l["object"], l["object"]), "type": LIST_TYPES.get(l["type"], l["type"]), "size": l["size"],
+              "updated": fmt_day(l["updated"]), "by": name_of(l["updated_by"]), "drill": None} for l in stale]
+    props_blocks = warn[:1] + [
+        {"type": "tiles", "title": "Properties, objects and lists", "tiles": [
+            {"label": "Custom properties", "value": len(props), "note": f"Across {', '.join(o.title() for o in PROPERTY_OBJECTS)}"},
+            {"label": "Created or changed (30 days)", "value": len(recent), "note": f"{marked:,} marked sensitive", "tone": "warn" if marked else None},
+            {"label": "Lists", "value": len(lists), "note": f"{sum(1 for l in lists if l['updated'] < old):,} not changed in 180 days ({_pct(sum(1 for l in lists if l['updated'] < old), len(lists)) or 0}%)"}]},
+        {"type": "table", "title": f"Custom properties created or changed in the last 30 days ({len(recent):,}{'; latest 25 shown' if len(recent) > 25 else ''})", "compact": True, "columns": [
+            ["label", "Property"], ["object", "Object"], ["sens", "Sensitivity"], ["created", "Created"], ["cby", "Created by"], ["changed", "Last changed"], ["uby", "Changed by"]], "rows": prow}
+        if prow else {"type": "message", "text": "No custom properties were created or changed in the last 30 days."},
+        {"type": "stack", "title": "Lists by type", "legend": [("n", "Changed in the last 180 days", "ok"), ("o", "Not changed in 180 days", "silver")],
+         "rows": [{"label": k, "parts": v, "total": sum(v), "drill": None} for k, v in sorted(ltype.items(), key=lambda kv: -sum(kv[1]))]},
+        {"type": "table", "title": "Biggest lists not changed in 180 days", "compact": True, "columns": [
+            ["label", "List"], ["object", "Object"], ["type", "Type"], ["size", "Size", "n"], ["updated", "Last updated"], ["by", "Updated by"]], "rows": lrows}
+        if lrows else {"type": "message", "text": "Every list was changed in the last 180 days."},
+    ]
+    return {"filters": [],
+            "summary": [("n", len(users)), ("t", " HubSpot users, "), ("n", sum(1 for u in users if u.get("super"))), ("t", " super admins and "),
+                        ("n", len(sec)), ("t", " security events in the last 90 days.")],
+            "sections": [{"id": "overview", "title": "Users and permissions", "blocks": overview},
+                         {"id": "security", "title": "Logins, security and API", "blocks": security_blocks},
+                         {"id": "props", "title": "Properties and lists", "blocks": props_blocks}],
+            "notes": ["Logins, security events and the audit log come from HubSpot’s account activity (Enterprise), kept for 90 days.",
+                      "Last login counts successful logins only. API calls are recorded once a day at each pull.",
+                      "Properties are custom ones on contacts, companies, deals and tickets; HubSpot’s own properties are left out."]}
+
+
+def adm_drill(raw, args, spec, page, cfg):
+    """The users behind a number on the Admin audit."""
+    import time as _time
+    now_ms = int(_time.time() * 1000)
+    a, users, by_id, age, checks = _adm_facts(raw, now_ms)
+    roles, teams = a.get("roles") or {}, a.get("teams") or {}
+    kind = spec.get("adm", "all")
+    if kind == "check":
+        i = int(spec.get("i", "0"))
+        chosen = checks[i][2] if 0 <= i < len(checks) else []
+    elif kind == "role":
+        chosen = [u for u in users if spec.get("r") in (u.get("roles") or [])]
+    elif kind == "team":
+        chosen = [u for u in users if u.get("team") == spec.get("t")]
+    else:
+        chosen = users
+    portal = raw["meta"].get("portal")
+    def last(u):
+        g = age(u)
+        return "No login in 90 days" if g is None else ("today" if g < 1 else f"{int(g)} days ago")
+    items_all = [{"id": u["id"], "name": u.get("name") or u.get("email"), "url": f"https://app.hubspot.com/settings/{portal}/users" if portal else None,
+                  "created": last(u), "owner": u.get("email") or "", "kind": ", ".join(roles.get(r, r) for r in u.get("roles") or []) or ("Super admin" if u.get("super") else "—"),
+                  "source": (teams.get(u.get("team") or "", {}) or {}).get("name") or "—", "status": "Yes" if u.get("super") else "No"}
+                 for u in sorted(chosen, key=lambda u: (u.get("name") or "").lower())]
+    start = max(0, page) * PAGE
+    return {"total": len(items_all), "page": page, "pages": (len(items_all) + PAGE - 1) // PAGE, "items": items_all[start:start + PAGE], "named": True,
+            "columns": [["created", "Last login"], ["owner", "Email"], ["kind", "Permission set"], ["source", "Primary team"], ["status", "Super admin"]]}
+
 # ---------------------------------------------------------------- shared
 def _label(preset, verb):
     if preset == "custom":
@@ -1533,7 +1722,7 @@ def _bars(counter):
     return [{"label": k, "value": v} for k, v in counter.most_common()]
 
 
-COMPUTE = {"sdr": compute_sdr, "bdm": compute_bdm, "csm": compute_csm, "mkt": compute_mkt, "cad": compute_cad}
+COMPUTE = {"sdr": compute_sdr, "bdm": compute_bdm, "csm": compute_csm, "mkt": compute_mkt, "cad": compute_cad, "adm": compute_adm}
 FILTER = {"sdr": filter_sdr, "bdm": filter_bdm, "csm": filter_csm, "mkt": filter_mkt}
 DRILL_FIELDS = {
     "sdr": {"owner", "group", "tier", "source", "status"},

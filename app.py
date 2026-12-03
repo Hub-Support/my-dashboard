@@ -21,7 +21,7 @@ import auth
 import cf_access
 from hubspot_client import HubSpot, HubSpotError
 import cadence
-from dashboards import DASHBOARDS, PAGE, cad_drill, compute, date_range, drill, email_drill
+from dashboards import DASHBOARDS, PAGE, adm_drill, cad_drill, compute, date_range, drill, email_drill
 from settings import BASE, REFRESH_CHOICES, hubspot_token, load_config, save_schedule, secret_key
 from sync import Scheduler, Store
 
@@ -362,6 +362,11 @@ def create_app(start_sync=True):
                 return out
             if page == 0:
                 auth.audit(g.email, "open_list", "mkt unknown lead source")
+            return jsonify(out)
+        if dash == "adm":
+            out = adm_drill(raw, args, {str(k): str(v) for k, v in spec.items()}, page, g.cfg)
+            if page == 0:
+                auth.audit(g.email, "open_list", f"adm {json.dumps(spec, sort_keys=True)[:200]}")
             return jsonify(out)
         if dash == "cad":
             out = cad_drill(raw, args, {str(k): str(v) for k, v in spec.items()}, page, g.cfg)

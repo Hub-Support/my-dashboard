@@ -109,6 +109,19 @@
   </section>
 
   <section class="card">
+    <h2>Admin audit</h2>
+    <dl>
+      <dt>Who can see it</dt><dd>Admins of these dashboards only, whatever is ticked for other people.</dd>
+      <dt>Users and permissions</dt><dd>HubSpot users, their permission sets, primary and secondary teams, and super admins. Last login is the latest successful login in HubSpot’s login history (90 days).</dd>
+      <dt>User checks</dt><dd>Super admins; users with no permission set or no primary team; no login in 30 or 90 days; only failed logins in 30 days; successful logins from 3 or more countries in 30 days.</dd>
+      <dt>Logins and security events</dt><dd>HubSpot’s login history and security activity for the last 90 days (an Enterprise feature). Audit events today come from HubSpot’s audit log.</dd>
+      <dt>Changes by people who aren’t super admins</dt><dd>Security events (90 days) and custom properties created or changed (30 days) by users who aren’t super admins.</dd>
+      <dt>API calls</dt><dd>The private apps’ daily API calls against the daily limit, recorded once a day at each pull.</dd>
+      <dt>Properties and lists</dt><dd>Custom properties on contacts, companies, deals and tickets, with their data sensitivity; lists by type and how many weren’t changed in 180 days.</dd>
+    </dl>
+  </section>
+
+  <section class="card">
     <h2>CSM</h2>
     <dl>
       <dt>Accounts</dt><dd>Records of the CSMs object owned by the CSM team, in the picked dates.</dd>
