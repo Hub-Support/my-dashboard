@@ -609,9 +609,14 @@ class Scheduler:
             log.info("Stored data is missing or was pulled for an older version; starting a full pull now.")
             self.store.start(full=True)
         next_change = self._next(datetime.now(tz), cfg)
+        every = cfg["sync_minutes"]
         while not self.stop.wait(30):
             cfg = load_config()
             now = datetime.now(tz)
+            if cfg["sync_minutes"] != every:  # the schedule was changed in the admin panel
+                every = cfg["sync_minutes"]
+                next_change = self._next(now, cfg)
+                log.info("Refresh schedule changed: changes every %s minutes.", every)
             self.store.expire_stale(cfg)
             if time.time() - self.store.failed_at < 15 * 60:
                 continue  # after a failed pull, wait 15 minutes before trying again
@@ -624,12 +629,15 @@ class Scheduler:
     @staticmethod
     def _next(now, cfg):
         step = timedelta(minutes=max(5, int(cfg["sync_minutes"])))
-        t = now.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(minutes=int(cfg["sync_offset_minutes"]))
+        every = int(step.total_seconds() // 60)
+        t = now.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(minutes=int(cfg["sync_offset_minutes"]) % every)
         while t <= now:
             t += step
         return t
 
     def _full_due(self, now, cfg):
+        if not cfg.get("full_rebuild_on", True):
+            return False
         h, m = (int(x) for x in cfg["full_rebuild_at"].split(":"))
         slot = now.replace(hour=h, minute=m, second=0, microsecond=0)
         if now < slot:

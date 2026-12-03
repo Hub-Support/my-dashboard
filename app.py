@@ -22,7 +22,7 @@ import cf_access
 from hubspot_client import HubSpot, HubSpotError
 import cadence
 from dashboards import DASHBOARDS, PAGE, cad_drill, compute, date_range, drill, email_drill
-from settings import BASE, hubspot_token, load_config, secret_key
+from settings import BASE, REFRESH_CHOICES, hubspot_token, load_config, save_schedule, secret_key
 from sync import Scheduler, Store
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -414,7 +414,9 @@ def create_app(start_sync=True):
         eff = cadence.effective_labels(cset, raw.get("wa_groups", {}))
         cset = {**cset, "templates": {**{k: v for k, v in eff.items()}, **{k: v for k, v in cset.get("templates", {}).items() if v.get("name") or v.get("cadence")}},
                 "sequences": cadence.effective_sequences(cset, meta.get("seq_names", {}))}
-        return render_template("admin.html", cad_on="cad" in g.cfg["dashboards"], cad_settings=cset, cad_groups=groups, cad_seqs=seqs, users=sorted(auth.all_users().items()), log=auth.recent_audit(), status=store.status(),
+        cfg_now = load_config()
+        schedule = {"sync_minutes": cfg_now["sync_minutes"], "full_rebuild_at": cfg_now["full_rebuild_at"], "full_rebuild_on": cfg_now.get("full_rebuild_on", True)}
+        return render_template("admin.html", schedule=schedule, refresh_choices=REFRESH_CHOICES, cad_on="cad" in g.cfg["dashboards"], cad_settings=cset, cad_groups=groups, cad_seqs=seqs, users=sorted(auth.all_users().items()), log=auth.recent_audit(), status=store.status(),
                                ads=meta.get("ads") or {}, sheet=meta.get("sheet") or {"status": "off"})
 
     @app.post("/admin/users")
@@ -437,6 +439,24 @@ def create_app(start_sync=True):
         auth.audit(g.email, "save_user", f"{email} role={role} dashboards={','.join(request.form.getlist('dashboards'))} active={active}")
         flash(f"Saved {email}.", "ok")
         return redirect(url_for("admin"))
+
+    @app.post("/admin/schedule")
+    @admin_required
+    def admin_schedule():
+        try:
+            minutes = int(request.form.get("sync_minutes", "60"))
+        except ValueError:
+            minutes = 60
+        if minutes not in REFRESH_CHOICES:
+            minutes = 60
+        at = request.form.get("full_rebuild_at", "02:00")
+        on = at != "off"
+        if not on or not (len(at) == 5 and at[2] == ":" and at[:2].isdigit() and int(at[:2]) < 24):
+            at = "02:00"
+        save_schedule(minutes, on, at)
+        auth.audit(g.email, "schedule", f"every {minutes} min; full rebuild {'at ' + at if on else 'off'}")
+        flash(f"Refresh schedule saved: changes every {minutes} minutes" + (f", full rebuild daily at {at}." if on else ", no daily full rebuild."))
+        return redirect(url_for("admin") + "#schedule")
 
     @app.post("/admin/cadence")
     @admin_required

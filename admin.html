@@ -17,6 +17,26 @@
     </div>
   </section>
 
+  <section class="card" id="schedule">
+    <h2>Refresh schedule</h2>
+    <p class="muted">How often the dashboards pull changes from HubSpot, and when the daily full rebuild runs. A changes-only pull takes about a minute; a full rebuild takes 45–60 minutes, and the dashboards keep showing the previous data meanwhile. Changes apply within a minute, without a restart.</p>
+    <form method="post" action="{{ url_for('admin_schedule') }}" class="sched">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <label>Pull changes
+        <select name="sync_minutes">
+          {% for m in refresh_choices %}<option value="{{ m }}" {% if m == schedule.sync_minutes %}selected{% endif %}>{% if m < 60 %}every {{ m }} minutes{% elif m == 60 %}every hour{% else %}every {{ m // 60 }} hours{% endif %}</option>{% endfor %}
+        </select>
+      </label>
+      <label>Daily full rebuild
+        <select name="full_rebuild_at">
+          <option value="off" {% if not schedule.full_rebuild_on %}selected{% endif %}>Off</option>
+          {% for h in range(24) %}{% set t = '%02d:00' % h %}<option value="{{ t }}" {% if schedule.full_rebuild_on and t == schedule.full_rebuild_at %}selected{% endif %}>at {{ t }} (Riyadh)</option>{% endfor %}
+        </select>
+      </label>
+      <button type="submit" class="btn">Save schedule</button>
+    </form>
+  </section>
+
   <section class="card">
     <h2>Marketing spend</h2>
     <div class="tablewrap"><table class="table">

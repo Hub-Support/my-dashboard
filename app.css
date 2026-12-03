@@ -247,3 +247,8 @@ details.msel > summary:focus-visible { outline: 2px solid var(--silver); outline
 .cadseq legend { font-weight: 600; padding: 0 4px; }
 .cadseq .check { display: flex; gap: 8px; align-items: flex-start; font-size: 13px; padding: 3px 0; }
 #cadence h3 { margin: 14px 0 8px; font-size: 15px; }
+
+/* ---------- refresh schedule ---------- */
+.sched { display: flex; flex-wrap: wrap; gap: 14px; align-items: flex-end; }
+.sched label { display: flex; flex-direction: column; gap: 6px; font-size: 13px; color: var(--muted); }
+.sched select { font: inherit; font-size: 14px; color: var(--text); background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; min-width: 200px; }

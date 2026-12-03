@@ -45,7 +45,36 @@ def load_config():
         raise SystemExit("auth_mode must be password, header or cloudflare.")
     if cfg["auth_mode"] == "cloudflare" and not (cfg.get("cf_team_domain") and cfg.get("cf_aud")):
         raise SystemExit("auth_mode cloudflare needs CF_ACCESS_TEAM_DOMAIN and CF_ACCESS_AUD (from the Cloudflare Access application).")
+    sched = load_schedule()  # the refresh schedule set in the admin panel wins over config.json
+    cfg["sync_minutes"] = sched.get("sync_minutes", cfg.get("sync_minutes", 60))
+    cfg["full_rebuild_at"] = sched.get("full_rebuild_at", cfg.get("full_rebuild_at", "02:00"))
+    cfg["full_rebuild_on"] = sched.get("full_rebuild_on", True)
     return cfg
+
+
+SCHEDULE = DATA / "schedule.json"
+REFRESH_CHOICES = [15, 30, 60, 120, 240]
+
+
+def load_schedule():
+    try:
+        s = json.loads(SCHEDULE.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    out = {}
+    if s.get("sync_minutes") in REFRESH_CHOICES:
+        out["sync_minutes"] = s["sync_minutes"]
+    if isinstance(s.get("full_rebuild_at"), str) and len(s["full_rebuild_at"]) == 5 and s["full_rebuild_at"][2] == ":":
+        out["full_rebuild_at"] = s["full_rebuild_at"]
+    if isinstance(s.get("full_rebuild_on"), bool):
+        out["full_rebuild_on"] = s["full_rebuild_on"]
+    return out
+
+
+def save_schedule(sync_minutes, full_rebuild_on, full_rebuild_at):
+    tmp = SCHEDULE.with_suffix(".tmp")
+    tmp.write_text(json.dumps({"sync_minutes": sync_minutes, "full_rebuild_on": full_rebuild_on, "full_rebuild_at": full_rebuild_at}), encoding="utf-8")
+    tmp.replace(SCHEDULE)
 
 
 def auth_norm(email):
