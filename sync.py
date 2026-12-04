@@ -272,7 +272,7 @@ class Store:
                 since_iso = datetime.fromtimestamp(since["sdr"] / 1000, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
                 try:
                     cadence.pull_whatsapp(hs, data, tz, local_day, since_iso, cfg["history_start"],
-                                          progress=lambda n: self.set(message=f"Reading WhatsApp threads: {n:,} so far"))
+                                          progress=lambda m: self.set(message=f"Reading WhatsApp threads: {m}"))
                     meta["wa_error"] = None
                 except HubSpotError as e:  # e.g. the conversations.read scope is missing; the rest carries on
                     log.error("WhatsApp: %s", e)

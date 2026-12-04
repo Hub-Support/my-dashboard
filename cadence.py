@@ -206,52 +206,72 @@ def save_settings(s):
         tmp.replace(SETTINGS)
 
 
+def _whatsapp_inboxes(hs):
+    """The inboxes that hold WhatsApp channel accounts, so only those threads are listed. [] if HubSpot won’t say."""
+    try:
+        j = hs.call("GET", "/conversations/v3/conversations/channel-accounts", params={"channelId": WHATSAPP, "limit": 100})
+    except Exception:  # an older API or a missing scope: fall back to scanning every inbox
+        return []
+    return sorted({str(a.get("inboxId")) for a in j.get("results", []) if a.get("inboxId")})
+
+
 def pull_whatsapp(hs, data, tz, local_day, since_iso, history_start, progress=None):
     """Reads WhatsApp threads changed since since_iso and records, per thread, the workflow messages
     (system-sent, outgoing) and the times the contact wrote back. data["wa_threads"][thread] =
-    {"contact": id, "sent": [[day, ms, group], ...], "replies": [ms, ...]}; groups live in data["wa_groups"]."""
+    {"contact": id, "sent": [[day, ms, group, status], ...], "replies": [ms, ...]}; groups live in data["wa_groups"].
+    Only the WhatsApp inboxes are listed when HubSpot names them; otherwise every inbox is scanned for WhatsApp threads."""
     grouper = Grouper(data.get("wa_groups"))
     threads = data.setdefault("wa_threads", {})
-    after, seen = None, 0
-    while True:
-        params = {"limit": 500, "sort": "latestMessageTimestamp", "latestMessageTimestampAfter": since_iso}
-        if after:
-            params["after"] = after
-        j = hs.call("GET", "/conversations/v3/conversations/threads", params=params)
-        for t in j.get("results", []):
-            if str(t.get("originalChannelId")) != WHATSAPP:
-                continue
-            tid = str(t["id"])
-            sent, replies = [], []
-            mafter = None
-            while True:
-                mp = {"limit": 500}
-                if mafter:
-                    mp["after"] = mafter
-                m = hs.call("GET", f"/conversations/v3/conversations/threads/{tid}/messages", params=mp)
-                for msg in m.get("results", []):
-                    if msg.get("type") != "MESSAGE":
-                        continue
-                    ms = _ms(msg.get("createdAt"))
-                    by = str(msg.get("createdBy") or "")
-                    if msg.get("direction") == "OUTGOING" and by.startswith("S-"):
-                        day = local_day(msg.get("createdAt"), tz)
-                        if day and day >= history_start:
-                            st = str((msg.get("status") or {}).get("statusType") or "").upper() or None
-                            sent.append([day, ms, grouper.assign(msg.get("text") or ""), st])
-                    elif msg.get("direction") == "INCOMING" and ms and not is_away_message(msg.get("text")):
-                        replies.append(ms)
-                mafter = m.get("paging", {}).get("next", {}).get("after")
-                if not mafter:
-                    break
-            if sent or tid in threads:
-                threads[tid] = {"contact": str(t.get("associatedContactId") or "") or None, "sent": sent, "replies": sorted(replies)}
-            seen += 1
-            if progress and seen % 200 == 0:
-                progress(seen)
-        after = j.get("paging", {}).get("next", {}).get("after")
-        if not after:
-            break
+    found, checked = 0, 0
+    inboxes = _whatsapp_inboxes(hs) or [None]
+    for inbox in inboxes:
+        after, seen_cursors = None, set()
+        while True:
+            params = {"limit": 500, "sort": "latestMessageTimestamp", "latestMessageTimestampAfter": since_iso}
+            if inbox:
+                params["inboxId"] = inbox
+            if after:
+                params["after"] = after
+            j = hs.call("GET", "/conversations/v3/conversations/threads", params=params)
+            for t in j.get("results", []):
+                checked += 1
+                if str(t.get("originalChannelId")) != WHATSAPP:
+                    continue
+                tid = str(t["id"])
+                sent, replies = [], []
+                mafter, mseen = None, set()
+                while True:
+                    mp = {"limit": 500}
+                    if mafter:
+                        mp["after"] = mafter
+                    m = hs.call("GET", f"/conversations/v3/conversations/threads/{tid}/messages", params=mp)
+                    for msg in m.get("results", []):
+                        if msg.get("type") != "MESSAGE":
+                            continue
+                        ms = _ms(msg.get("createdAt"))
+                        by = str(msg.get("createdBy") or "")
+                        if msg.get("direction") == "OUTGOING" and by.startswith("S-"):
+                            day = local_day(msg.get("createdAt"), tz)
+                            if day and day >= history_start:
+                                st = str((msg.get("status") or {}).get("statusType") or "").upper() or None
+                                sent.append([day, ms, grouper.assign(msg.get("text") or ""), st])
+                        elif msg.get("direction") == "INCOMING" and ms and not is_away_message(msg.get("text")):
+                            replies.append(ms)
+                    mafter = m.get("paging", {}).get("next", {}).get("after")
+                    if not mafter or mafter in mseen:  # end, or HubSpot repeating a page
+                        break
+                    mseen.add(mafter)
+                if sent or tid in threads:
+                    threads[tid] = {"contact": str(t.get("associatedContactId") or "") or None, "sent": sent, "replies": sorted(replies)}
+                found += 1
+                if progress and found % 100 == 0:
+                    progress(f"{found:,} WhatsApp found, {checked:,} threads checked")
+            if progress:
+                progress(f"{found:,} WhatsApp found, {checked:,} threads checked")
+            after = j.get("paging", {}).get("next", {}).get("after")
+            if not after or after in seen_cursors:  # end, or HubSpot repeating a page
+                break
+            seen_cursors.add(after)
     data["wa_groups"] = grouper.groups
 
 
