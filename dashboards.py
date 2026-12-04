@@ -2045,7 +2045,7 @@ def _hsh_obj(raw):
     return _HSH_CACHE["obj"]
 
 
-def _hsh_object_section(raw, info, meta, keep, obj, title, noun):
+def _hsh_object_section(raw, info, meta, keep, obj, title, noun, one=None):
     """One report for companies, BD deals or CSM records: checks, stage rules and owners."""
     import hs_health
     recs = info.get(obj) or {}
@@ -2060,11 +2060,12 @@ def _hsh_object_section(raw, info, meta, keep, obj, title, noun):
     healthy = sum(1 for rid in ids if not ev[rid]["fails"])
     main = [k for k, _, _ in checks][:4]
     lab = {k: l for k, l, _ in checks}
+    one = one or noun[:-1]
     blocks = [{"type": "tiles", "title": title, "tiles": [
         {"label": noun.capitalize(), "value": n, "note": f"{healthy:,} pass every check", "tone": "hero", "drill": D(obj=obj, chk="")}] + [
         {"label": lab[k], "value": cnt.get(k, 0), "note": f"{_pct2(cnt.get(k, 0), n) or 0}% of {noun}", "tone": "bad" if cnt.get(k) else "ok", "drill": D(obj=obj, chk=k)} for k in main]},
         {"type": "table", "title": f"{noun.capitalize()} checks", "compact": True, "no_total": True,
-         "help_cols": {"Check": f"A rule every {noun[:-1] if noun.endswith('s') else noun} should meet.", "Records": "Records that break the rule. Click to list them.", "What it means": "Why it matters and what to do."},
+         "help_cols": {"Check": f"A rule every {one} should meet.", "Records": "Records that break the rule. Click to list them.", "What it means": "Why it matters and what to do."},
          "columns": [["label", "Check"], ["n", "Records", "n", {}], ["why", "What it means"]],
          "rows": [{"label": l, "n": cnt.get(k, 0), "why": w, "drill": D(obj=obj, chk=k)} for k, l, w in checks]}]
     if obj in ("deals", "csms"):
@@ -2093,7 +2094,18 @@ def _hsh_object_section(raw, info, meta, keep, obj, title, noun):
         for k in ev[rid]["fails"]:
             by_owner[o][k] += 1
     cols = [k for k, _, _ in checks if k != "no_owner"][:6]
-    blocks.append({"type": "table", "title": f"Checks by {noun[:-1] if noun.endswith('s') else noun} owner", "compact": True,
+    if obj == "companies":
+        buckets = Counter()
+        for rid in ids:
+            k = ev[rid]["n_contacts"] or 0
+            buckets["3 or more" if k >= 3 else str(k)] += 1
+        names = {"0": "No synced contact", "1": "One synced contact", "2": "Two synced contacts", "3 or more": "Three or more"}
+        blocks.append({"type": "table", "title": "Synced contacts per company", "compact": True,
+                       "help_cols": {"Contacts linked": "How many contacts with a KYC ID are linked to the company. One is the rule.",
+                                     "Companies": "Companies with that many synced contacts. Click to list them.", "Share": "Companies ÷ all companies here."},
+                       "columns": [["label", "Contacts linked"], ["n", "Companies", "n", {}], ["share", "Share", "pct"]],
+                       "rows": [{"label": names[k], "n": buckets.get(k, 0), "share": _pct2(buckets.get(k, 0), n), "drill": D(obj=obj, nc=k)} for k in ("1", "0", "2", "3 or more")]})
+    blocks.append({"type": "table", "title": f"Checks by {one} owner", "compact": True,
                    "help_cols": {"Owner": "The record owner.", "Records": f"{noun.capitalize()} this person owns.", **{lab[k]: w for k, _, w in checks}},
                    "columns": [["label", "Owner"], ["n", "Records", "n", {}]] + [[k, lab[k], "n", {"chk": k}] for k in cols],
                    "rows": [{"label": _owner_name(meta, o), "n": v["n"], **{k: v.get(k, 0) for k in cols}, "drill": D(obj=obj, owner=o or "__none__")}
@@ -2167,9 +2179,9 @@ def compute_hsh(raw, args, today, cfg):
     return {"filters": filters,
             "summary": [("n", n), ("t", " synced contacts; "), ("n", n - healthy), ("t", " fail at least one check.")],
             "sections": [{"id": "contacts", "title": "Contacts", "blocks": blocks},
-                         {"id": "companies", "title": "Companies", "blocks": _hsh_object_section(raw, info, meta, keep, "companies", "Companies with a client ID or CRN, or linked to a synced contact", "companies")},
-                         {"id": "deals", "title": "Deals", "blocks": _hsh_object_section(raw, info, meta, keep, "deals", "Deals in the BD pipeline", "deals")},
-                         {"id": "csm", "title": "CSM", "blocks": _hsh_object_section(raw, info, meta, keep, "csms", "CSM records", "CSM records")}],
+                         {"id": "companies", "title": "Companies", "blocks": _hsh_object_section(raw, info, meta, keep, "companies", "Companies with a client ID or CRN, or linked to a synced contact", "companies", "company")},
+                         {"id": "deals", "title": "Deals", "blocks": _hsh_object_section(raw, info, meta, keep, "deals", "Deals in the BD pipeline", "deals", "deal")},
+                         {"id": "csm", "title": "CSM", "blocks": _hsh_object_section(raw, info, meta, keep, "csms", "CSM records", "CSM records", "CSM record")}],
             "notes": ["Companies, Deals and CSM follow the page filters through their linked contact; records with no synced contact are always included.",
                       "Contacts managed by the BigQuery → HubSpot sync: every contact with a KYC ID. They’re read in full, with their company, deal and CSM links, at every pull.",
                       "A deal is expected once the contact has an account (an account created date or a client ID). A CSM record is expected once KYB is approved or the client is ACTIVE, and never while the client is PENDING.",
@@ -2190,6 +2202,9 @@ def hsh_drill(raw, args, spec, page, cfg):
             ids = [r for r in ids if (recs[r].get("owner") or "__none__") == spec["owner"]]
         if spec.get("chk"):
             ids = [r for r in ids if spec["chk"] in ev[r]["fails"]]
+        if spec.get("nc"):
+            want = spec["nc"]
+            ids = [r for r in ids if ("3 or more" if (ev[r]["n_contacts"] or 0) >= 3 else str(ev[r]["n_contacts"] or 0)) == want]
         if spec.get("exp"):
             ids = [r for r in ids if ev[r]["expected"] and ev[r]["expected"]["key"] == spec["exp"] and ({"stage_mismatch", "too_early"} & ev[r]["fails"])]
         portal = meta.get("portal") or str(cfg.get("portal_id") or "")
@@ -2206,6 +2221,8 @@ def hsh_drill(raw, args, spec, page, cfg):
                 return f"Company: {_owner_name(meta, rec.get('owner'))} · Contact: {_owner_name(meta, c.get('hubspot_owner_id'))}"
             if k == "name_mismatch":
                 return f"Company: {rec.get('name') or '—'} · Verified: {c.get('verified_company_name')}"
+            if k == "many_contacts" or spec.get("nc"):
+                return f"{e['n_contacts'] or 0} synced contacts · Client ID {rec.get('client_id') or '—'}"
             if k == "dup_client":
                 return f"Client ID {rec.get('client_id')}"
             if k == "dup_crn":

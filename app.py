@@ -10,7 +10,7 @@ from datetime import timedelta
 from functools import wraps
 from urllib.parse import urlparse
 
-from flask import Flask, abort, flash, g, jsonify, redirect, render_template, request, send_from_directory, session, url_for
+from flask import Response, Flask, abort, flash, g, jsonify, redirect, render_template, request, send_from_directory, session, url_for
 from jinja2 import FileSystemLoader
 
 import json
@@ -136,6 +136,16 @@ def record_url(dash, rid, meta, cfg):
 
 CSP = ("default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; "
        "frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'")
+
+
+EXPORT_LOCK = threading.Lock()
+# The lists’ columns where the page supplies them (kept in step with COLS in static/app.js)
+LIST_COLUMNS = {
+    "mkt": [["created", "Created"], ["owner", "Owner"], ["kind", "Type"], ["source", "Lead source"], ["status", "Lead status"], ["sms", "Last SMS campaign"], ["sms_sent", "Last SMS sent"], ["sms_dlv", "Delivery status"]],
+    "sdr": [["created", "Created"], ["owner", "SDR"], ["status", "Lead status"], ["source", "Lead source"], ["tier", "Tier"]],
+    "bdm": [["created", "Created"], ["owner", "BDM"], ["stage", "Stage"], ["pipeline", "Pipeline"], ["source", "Lead source"], ["tier", "Tier"], ["amount", "Amount (SAR)"]],
+    "csm": [["owner", "CSM"], ["stage", "Stage"], ["tier", "Tier"], ["client_status", "Client status"], ["first_tx", "First transaction"], ["last_tx", "Last transaction"], ["capital", "CR capital (SAR)"], ["tpv", "Monthly TPV (SAR)"]],
+}
 
 
 def create_app(start_sync=True):
@@ -338,44 +348,21 @@ def create_app(start_sync=True):
                     _results.popitem(last=False)
         return jsonify({**hit, "status": store.status()})
 
-    @app.get("/api/drill/<dash>")
-    @login_required
-    def drill_list(dash):
-        if dash not in g.cfg["dashboards"]:
-            abort(404)
-        if not auth.can_open(g.user, dash):
-            return jsonify(error="You don’t have access to this dashboard."), 403
-        raw = store.raw
-        if not raw:
-            return jsonify(error="No data yet."), 503
-        try:
-            spec = json.loads(request.args.get("d", "{}")[:1000])
-            page = int(request.args.get("page", "0"))
-        except (ValueError, TypeError):
-            return jsonify(error="That list link is broken."), 400
-        if not isinstance(spec, dict):
-            return jsonify(error="That list link is broken."), 400
-        args = {k: v for k, v in request.args.items() if k not in ("d", "page") and len(v) <= 200}
+    def build_list(dash, raw, args, spec, page):
+        """One page of a record list, with names and HubSpot links. Returns (dict, None) or (None, error response)."""
         if dash == "mkt" and str(spec.get("unknown")) == "yes":
             out = unknown_list(raw, args, page, g.cfg)
-            if isinstance(out, tuple):
-                return out
-            if page == 0:
-                auth.audit(g.email, "open_list", "mkt unknown lead source")
-            return jsonify(out)
+            return (None, out) if isinstance(out, tuple) else (out, None)
         if dash == "adm":
-            out = adm_drill(raw, args, {str(k): str(v) for k, v in spec.items()}, page, g.cfg)
-            if page == 0:
-                auth.audit(g.email, "open_list", f"adm {json.dumps(spec, sort_keys=True)[:200]}")
-            return jsonify(out)
+            return adm_drill(raw, args, {str(k): str(v) for k, v in spec.items()}, page, g.cfg), None
         if dash == "hsh":
             out = hsh_drill(raw, args, {str(k): str(v) for k, v in spec.items()}, page, g.cfg)
             if out.get("named"):
-                return jsonify(out)
+                return out, None
         elif dash == "sgn":
             out = sgn_drill(raw, args, {str(k): str(v) for k, v in spec.items()}, page, g.cfg)
             if out.get("named"):
-                return jsonify(out)
+                return out, None
         elif dash == "cad":
             out = cad_drill(raw, args, {str(k): str(v) for k, v in spec.items()}, page, g.cfg)
         elif dash == "mkt" and args.get("_tab") == "email":
@@ -387,9 +374,77 @@ def create_app(start_sync=True):
         for i in out["items"]:
             i["name"] = names.get(i["id"]) or f"{fallback} {i['id']}"
             i["url"] = record_url(dash, i["id"], raw["meta"], g.cfg)
+        return out, None
+
+    def list_request(dash):
+        """Checks access and reads the list’s filters. Returns (raw, args, spec, page, None) or an error response."""
+        if dash not in g.cfg["dashboards"]:
+            abort(404)
+        if not auth.can_open(g.user, dash):
+            return None, None, None, None, (jsonify(error="You don’t have access to this dashboard."), 403)
+        raw = store.raw
+        if not raw:
+            return None, None, None, None, (jsonify(error="No data yet."), 503)
+        try:
+            spec = json.loads(request.args.get("d", "{}")[:1000])
+            page = int(request.args.get("page", "0"))
+        except (ValueError, TypeError):
+            return None, None, None, None, (jsonify(error="That list link is broken."), 400)
+        if not isinstance(spec, dict):
+            return None, None, None, None, (jsonify(error="That list link is broken."), 400)
+        args = {k: v for k, v in request.args.items() if k not in ("d", "page", "title") and len(v) <= 200}
+        return raw, args, spec, page, None
+
+    @app.get("/api/drill/<dash>")
+    @login_required
+    def drill_list(dash):
+        raw, args, spec, page, err = list_request(dash)
+        if err:
+            return err
+        out, err = build_list(dash, raw, args, spec, page)
+        if err:
+            return err
         if page == 0:
             auth.audit(g.email, "open_list", f"{dash} {json.dumps(spec, sort_keys=True)[:200]}")
         return jsonify(out)
+
+    @app.get("/api/drill-export/<dash>")
+    @login_required
+    def drill_export(dash):
+        """The whole list as a CSV file (every page), with the HubSpot link and record ID of each row."""
+        import csv, io, re as _re
+        import dashboards as dmod
+        raw, args, spec, _, err = list_request(dash)
+        if err:
+            return err
+        rows, columns, page, limit = [], None, 0, 20000
+        with EXPORT_LOCK:  # bigger pages for the export only
+            saved, dmod.PAGE = dmod.PAGE, 500
+            try:
+                while True:
+                    out, err = build_list(dash, raw, args, spec, page)
+                    if err:
+                        return err
+                    columns = columns or out.get("columns") or LIST_COLUMNS.get(dash) or [["created", "Date"], ["owner", "Owner"]]
+                    rows += out["items"]
+                    page += 1
+                    if page >= out.get("pages", 1) or len(rows) >= limit:
+                        break
+            finally:
+                dmod.PAGE = saved
+        buf = io.StringIO()
+        w = csv.writer(buf)
+        linked = [c[0] for c in columns if any(isinstance(it.get(c[0]), dict) and it[c[0]].get("url") for it in rows)]  # e.g. Sheet row
+        w.writerow(["Name"] + [c[1] for c in columns] + [f"{c[1]} link" for c in columns if c[0] in linked] + ["Link", "Record ID"])
+        cell = lambda v: (v.get("text") if isinstance(v, dict) else ("" if v is None else v))
+        for it in rows[:limit]:
+            w.writerow([it.get("name") or ""] + [cell(it.get(c[0])) for c in columns]
+                       + [(it.get(k) or {}).get("url", "") if isinstance(it.get(k), dict) else "" for k in linked]
+                       + [it.get("url") or "", it.get("id") or ""])
+        title = _re.sub(r"[^\w\- ]+", "", request.args.get("title", "") or dash)[:60].strip().replace(" ", "-") or dash
+        auth.audit(g.email, "export_list", f"{dash} {len(rows)} rows {json.dumps(spec, sort_keys=True)[:150]}")
+        return Response("\ufeff" + buf.getvalue(), mimetype="text/csv; charset=utf-8",
+                        headers={"Content-Disposition": f'attachment; filename="{title}.csv"', "Cache-Control": "no-store"})
 
     @app.get("/api/status")
     @login_required

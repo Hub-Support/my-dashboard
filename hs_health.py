@@ -84,6 +84,7 @@ OBJECT_CHECKS = {
         ("dup_client", "Same client ID as another company", "Each client ID should be on exactly one company."),
         ("dup_crn", "Same CRN as another company", "Each CRN should be on exactly one company."),
         ("no_contact", "No synced contact", "The company has a client ID or CRN but no contact with a KYC ID is linked to it."),
+        ("many_contacts", "More than one synced contact", "Each company should have one synced contact (one KYC record). Several usually means a resubmitted KYC or contacts linked to the wrong company."),
     ],
     "deals": [
         ("no_owner", "No owner", "Every deal should be assigned to a BD team member."),
@@ -112,9 +113,11 @@ def evaluate_objects(hsh):
     """Per company, deal and CSM record: the checks it fails, the contact it belongs to and what was expected."""
     contacts = hsh.get("contacts") or {}
     link = {"companies": {}, "deals": {}, "csms": {}}
+    n_contacts = Counter()
     for cid, c in sorted(contacts.items()):
-        for x in c.get("companies") or []:
+        for x in set(c.get("companies") or []):
             link["companies"].setdefault(x, cid)
+            n_contacts[x] += 1
         for x in c.get("deals") or []:
             link["deals"].setdefault(x, cid)
         for x in c.get("csm") or []:
@@ -142,6 +145,8 @@ def evaluate_objects(hsh):
                 fails.add("dup_crn")
             if not c and client_stage:
                 fails.add("no_contact")
+            if obj == "companies" and n_contacts[rid] > 1:
+                fails.add("many_contacts")
             if obj == "companies" and c:
                 if c.get("hubspot_owner_id") and r.get("owner") and str(r["owner"]) != str(c["hubspot_owner_id"]):
                     fails.add("owner_mismatch")
@@ -159,7 +164,7 @@ def evaluate_objects(hsh):
                     fails.add("too_early")
                 elif exp["csm"] and r.get("stage") not in exp["csm"]:
                     fails.add("stage_mismatch")
-            res[rid] = {"fails": fails, "contact": cid, "expected": exp}
+            res[rid] = {"fails": fails, "contact": cid, "expected": exp, "n_contacts": n_contacts[rid] if obj == "companies" else None}
         out[obj] = res
     return out
 

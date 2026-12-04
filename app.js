@@ -440,13 +440,16 @@
     const sub = el('p', 'drill-sub');
     const body = el('div', 'tablewrap');
     const more = el('button', 'btn ghost', 'Show more'); more.type = 'button'; more.hidden = true;
-    box.append(head, sub, body, more);
+    const exp = el('a', 'btn ghost', 'Export to CSV'); exp.setAttribute('download', '');
+    exp.title = 'Download the whole list (every row, not just the ones shown) with HubSpot links, to open in Excel or Google Sheets';
+    const actions = el('div', 'drill-actions'); actions.append(more, exp);
+    box.append(head, sub, body, actions);
     wrap.append(shade, box);
     document.body.append(wrap);
     const hide = () => { wrap.hidden = true; if (lastFocus) lastFocus.focus(); };
     shade.addEventListener('click', hide); close.addEventListener('click', hide);
     document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !wrap.hidden) hide(); });
-    return { wrap, h, sub, body, more, close };
+    return { wrap, h, sub, body, more, exp, close };
   }
 
   async function openList(spec, title, count) {
@@ -496,6 +499,10 @@
       panel.sub.textContent = `${fmt(data.total)} records, newest first. Showing ${fmt(shown)}.` + (data.named && data.note ? '' : ' Click a name to open it in HubSpot.') + (data.note ? ' ' + data.note : '');
       panel.more.hidden = page + 1 >= data.pages;
     };
+    {
+      const q = new URLSearchParams(params); q.set('d', JSON.stringify(spec)); q.set('_tab', section); q.set('title', title);
+      panel.exp.href = `/api/drill-export/${encodeURIComponent(dash)}?${q}`;
+    }
     panel.more.onclick = async () => { page += 1; panel.more.disabled = true; await loadPage(); panel.more.disabled = false; };
     await loadPage();
   }

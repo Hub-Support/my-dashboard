@@ -270,3 +270,6 @@ details.msel > summary:focus-visible { outline: 2px solid var(--silver); outline
 .drill-box .tablewrap { overflow-x: auto; max-width: 100%; }
 .drill-box .tablewrap table { min-width: max-content; }
 .drill-box .tablewrap td, .drill-box .tablewrap th { white-space: nowrap; }
+
+.drill-actions { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+.drill-actions a.btn { text-decoration: none; }
