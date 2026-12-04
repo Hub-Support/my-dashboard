@@ -2113,6 +2113,79 @@ def _hsh_object_section(raw, info, meta, keep, obj, title, noun, one=None):
     return blocks
 
 
+
+def _capital_band(v):
+    if v is None:
+        return "No CR capital"
+    return ("Under 100K" if v < 100_000 else "100K–1M" if v < 1_000_000 else "1M–5M" if v < 5_000_000 else
+            "5M–15M" if v < 15_000_000 else "15M and above")
+
+
+CAPITAL_BANDS = ["15M and above", "5M–15M", "1M–5M", "100K–1M", "Under 100K", "No CR capital"]
+
+
+def _hsh_profile_section(raw, info, meta, keep):
+    """Company profile: client tier, CR capital, deals, contacts and activities per company."""
+    recs = info.get("companies") or {}
+    ev = _hsh_obj(raw)["companies"]
+    ids = [rid for rid in recs if not ev[rid]["contact"] or ev[rid]["contact"] in keep]
+    if not ids:
+        return [{"type": "message", "text": "No companies were read from HubSpot."}]
+    n = len(ids)
+    tot = lambda key, sub: sum(recs[r].get(key) or 0 for r in sub)
+    caps = sorted(recs[r]["capital"] for r in ids if recs[r].get("capital") is not None)
+    median = caps[len(caps) // 2] if caps else None
+    no_act = sum(1 for r in ids if not recs[r].get("n_activities"))
+    blocks = [{"type": "tiles", "title": "Company profile", "tiles": [
+        {"label": "Companies", "value": n, "note": f"{sum(1 for r in ids if recs[r].get('tier')):,} with a client tier", "tone": "hero", "drill": D(obj="profile")},
+        {"label": "Deals", "value": tot("n_deals", ids), "note": f"{tot('n_deals', ids) / n:.1f} per company"},
+        {"label": "Contacts", "value": tot("n_contacts", ids), "note": f"{tot('n_contacts', ids) / n:.1f} per company"},
+        {"label": "Activities", "value": tot("n_activities", ids), "note": f"{tot('n_activities', ids) / n:.1f} per company"},
+        {"label": "Never contacted", "value": no_act, "note": f"{_pct2(no_act, n) or 0}% of companies have no activity", "tone": "bad" if no_act else "ok", "drill": D(obj="profile", act="0")},
+        {"label": "Median CR capital", "value": round(median) if median is not None else None, "fmt": "sar", "note": f"{len(caps):,} companies have a CR capital"}]}]
+
+    def group_table(title, key_of, order, label):
+        g = defaultdict(list)
+        for r in ids:
+            g[key_of(recs[r])].append(r)
+        keys = [k for k in order if k in g] + sorted(k for k in g if k not in order)
+        rows_ = []
+        for k in keys:
+            sub = g[k]
+            cs = [recs[r]["capital"] for r in sub if recs[r].get("capital") is not None]
+            rows_.append({"label": k, "n": len(sub), "capital": round(sum(cs) / len(cs)) if cs else None, "deals": tot("n_deals", sub),
+                          "contacts": tot("n_contacts", sub), "acts": tot("n_activities", sub), "acts_avg": round(tot("n_activities", sub) / len(sub), 1),
+                          "none": sum(1 for r in sub if not recs[r].get("n_activities")), "drill": D(obj="profile", grp=label, v=k)})
+        rows_.append({"label": "All companies", "n": n, "capital": round(sum(caps) / len(caps)) if caps else None, "deals": tot("n_deals", ids),
+                      "contacts": tot("n_contacts", ids), "acts": tot("n_activities", ids), "acts_avg": round(tot("n_activities", ids) / n, 1),
+                      "none": no_act, "_total": True, "drill": None})
+        return {"type": "table", "title": title, "compact": True,
+                "help_cols": {label: f"The company’s {label.lower()}.", "Companies": "Companies in this group. Click to list them, with each company’s figures.",
+                              "Average CR capital": "Average CR Capital (SAR) of the companies that have one.",
+                              "Deals": "Deals linked to these companies (HubSpot’s Number of Associated Deals).",
+                              "Contacts": "Contacts linked to these companies (Number of Associated Contacts).",
+                              "Activities": "Calls, chats, emails, meetings, SMS and WhatsApp logged on these companies (Number of times contacted).",
+                              "Activities per company": "Activities ÷ companies.", "Never contacted": "Companies with no activity logged. Click to list them."},
+                "columns": [["label", label], ["n", "Companies", "n", {}], ["capital", "Average CR capital", "sar"], ["deals", "Deals", "n"], ["contacts", "Contacts", "n"],
+                            ["acts", "Activities", "n"], ["acts_avg", "Activities per company", "n"], ["none", "Never contacted", "n", {"act": "0"}]],
+                "rows": rows_}
+    tiers = sorted({recs[r].get("tier") for r in ids if recs[r].get("tier")})
+    blocks.append(group_table("By client tier", lambda c: c.get("tier") or "No tier", tiers + ["No tier"], "Client tier"))
+    blocks.append(group_table("By CR capital", lambda c: _capital_band(c.get("capital")), CAPITAL_BANDS, "CR capital band"))
+    act_b = Counter()
+    for r in ids:
+        a = recs[r].get("n_activities") or 0
+        act_b["0" if a == 0 else "1–5" if a <= 5 else "6–20" if a <= 20 else "21–50" if a <= 50 else "51+"] += 1
+    blocks.append({"type": "bars", "title": "Companies by number of activities",
+                   "rows": [{"label": k, "value": act_b.get(k, 0), "drill": D(obj="profile", ab=k)} for k in ["0", "1–5", "6–20", "21–50", "51+"]]})
+    dc = Counter()
+    for r in ids:
+        k = recs[r].get("n_contacts") or 0
+        dc["0" if k == 0 else "1" if k == 1 else "2–3" if k <= 3 else "4+"] += 1
+    blocks.append({"type": "bars", "title": "Companies by number of contacts",
+                   "rows": [{"label": k, "value": dc.get(k, 0), "drill": D(obj="profile", cb=k)} for k in ["0", "1", "2–3", "4+"]]})
+    return blocks
+
 def compute_hsh(raw, args, today, cfg):
     import hs_health
     info, meta, keep, filters, when = filter_hsh(raw, args, today, cfg)
@@ -2180,6 +2253,7 @@ def compute_hsh(raw, args, today, cfg):
             "summary": [("n", n), ("t", " synced contacts; "), ("n", n - healthy), ("t", " fail at least one check.")],
             "sections": [{"id": "contacts", "title": "Contacts", "blocks": blocks},
                          {"id": "companies", "title": "Companies", "blocks": _hsh_object_section(raw, info, meta, keep, "companies", "Companies with a client ID or CRN, or linked to a synced contact", "companies", "company")},
+                         {"id": "profile", "title": "Company profile", "blocks": _hsh_profile_section(raw, info, meta, keep)},
                          {"id": "deals", "title": "Deals", "blocks": _hsh_object_section(raw, info, meta, keep, "deals", "Deals in the BD pipeline", "deals", "deal")},
                          {"id": "csm", "title": "CSM", "blocks": _hsh_object_section(raw, info, meta, keep, "csms", "CSM records", "CSM records", "CSM record")}],
             "notes": ["Companies, Deals and CSM follow the page filters through their linked contact; records with no synced contact are always included.",
@@ -2193,6 +2267,33 @@ def hsh_drill(raw, args, spec, page, cfg):
     today = datetime.now(ZoneInfo(cfg["timezone"])).date()
     info, meta, keep, _, _ = filter_hsh(raw, args, today, cfg)
     obj = spec.get("obj")
+    if obj == "profile":
+        recs = info.get("companies") or {}
+        ev = _hsh_obj(raw)["companies"]
+        ids = [rid for rid in recs if not ev[rid]["contact"] or ev[rid]["contact"] in keep]
+        if spec.get("grp") == "Client tier":
+            ids = [r for r in ids if (recs[r].get("tier") or "No tier") == spec.get("v")]
+        elif spec.get("grp") == "CR capital band":
+            ids = [r for r in ids if _capital_band(recs[r].get("capital")) == spec.get("v")]
+        if spec.get("act") == "0":
+            ids = [r for r in ids if not recs[r].get("n_activities")]
+        if spec.get("ab"):
+            band = lambda a: "0" if a == 0 else "1–5" if a <= 5 else "6–20" if a <= 20 else "21–50" if a <= 50 else "51+"
+            ids = [r for r in ids if band(recs[r].get("n_activities") or 0) == spec["ab"]]
+        if spec.get("cb"):
+            cband = lambda k: "0" if k == 0 else "1" if k == 1 else "2–3" if k <= 3 else "4+"
+            ids = [r for r in ids if cband(recs[r].get("n_contacts") or 0) == spec["cb"]]
+        portal = meta.get("portal") or str(cfg.get("portal_id") or "")
+        ids.sort(key=lambda r: (recs[r].get("capital") or 0), reverse=True)
+        items_all = [{"id": r, "name": recs[r].get("name") or f"Company {r}", "url": f"https://app.hubspot.com/contacts/{portal}/record/0-2/{r}" if portal else None,
+                      "owner": _owner_name(meta, recs[r].get("owner")), "tier": recs[r].get("tier") or "—", "capital": recs[r].get("capital"),
+                      "deals": recs[r].get("n_deals") or 0, "contacts": recs[r].get("n_contacts") or 0, "acts": recs[r].get("n_activities") or 0,
+                      "last": recs[r].get("last_activity") or "—", "cid": recs[r].get("client_id") or "—"} for r in ids]
+        start = max(0, page) * PAGE
+        return {"total": len(items_all), "page": page, "pages": (len(items_all) + PAGE - 1) // PAGE, "items": items_all[start:start + PAGE], "named": True,
+                "note": "Sorted by CR capital, largest first.", "sorted": True,
+                "columns": [["owner", "Owner"], ["tier", "Client tier"], ["capital", "CR capital", "sar"], ["deals", "Deals", "n"], ["contacts", "Contacts", "n"],
+                            ["acts", "Activities", "n"], ["last", "Last activity"], ["cid", "Client ID"]]}
     if obj in ("companies", "deals", "csms"):
         recs = info.get(obj) or {}
         ev = _hsh_obj(raw)[obj]

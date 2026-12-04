@@ -496,7 +496,7 @@
         tbody.append(tr);
       }
       const shown = Math.min((page + 1) * 50, data.total);
-      panel.sub.textContent = `${fmt(data.total)} records, newest first. Showing ${fmt(shown)}.` + (data.named && data.note ? '' : ' Click a name to open it in HubSpot.') + (data.note ? ' ' + data.note : '');
+      panel.sub.textContent = `${fmt(data.total)} records${data.sorted ? '' : ', newest first'}. Showing ${fmt(shown)}.` + (data.named && data.note ? '' : ' Click a name to open it in HubSpot.') + (data.note ? ' ' + data.note : '');
       panel.more.hidden = page + 1 >= data.pages;
     };
     {

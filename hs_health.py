@@ -23,7 +23,8 @@ CONTACT_PROPS = ["kyc_id", "client_id", "national_unified_number", "verified_com
                  "date_of_card_order", "expense_card_order_date", "date_of_wallet_top_up", "wallet_top_up_approved_date",
                  "date_of_first_transaction", "last_transaction_date", "registration_date", "client_status_changed_at"]
 
-COMPANY_PROPS = ["name", "hubspot_owner_id", "client_id", "crn__commercial_registration_number", "funnel_stage", "createdate"]
+COMPANY_PROPS = ["name", "hubspot_owner_id", "client_id", "crn__commercial_registration_number", "funnel_stage", "createdate",
+                 "client_tier", "cr_capital_sar", "num_associated_deals", "num_associated_contacts", "num_contacted_notes", "notes_last_updated"]
 DEAL_PROPS = ["dealname", "dealstage", "hubspot_owner_id", "client_id", "crn", "createdate"]
 CSM_PROPS = ["company_name", "verified_company_name", "csm_stage", "hubspot_owner_id", "client_id", "crn__commercial_registration_number", "hs_createdate"]
 
@@ -235,8 +236,16 @@ def pull(hs, cfg, progress=None):
         rec["csm"] = None if to_csm is None else to_csm.get(cid, [])
     # companies: those linked to synced contacts, plus every company with a client ID or CRN
     def comp_rec(p):
+        def num(k):
+            try:
+                return float(p.get(k)) if p.get(k) not in (None, "") else None
+            except ValueError:
+                return None
         return {"name": p.get("name"), "owner": p.get("hubspot_owner_id"), "client_id": _id(p.get("client_id")),
-                "crn": _id(p.get("crn__commercial_registration_number")), "funnel_stage": p.get("funnel_stage"), "created": _day(p.get("createdate"))}
+                "crn": _id(p.get("crn__commercial_registration_number")), "funnel_stage": p.get("funnel_stage"), "created": _day(p.get("createdate")),
+                "tier": p.get("client_tier") or None, "capital": num("cr_capital_sar"), "n_deals": int(num("num_associated_deals") or 0),
+                "n_contacts": int(num("num_associated_contacts") or 0), "n_activities": int(num("num_contacted_notes") or 0),
+                "last_activity": _day(p.get("notes_last_updated"))}
     say("HubSpot health: reading companies")
     companies = {}
     for flt in ("client_id", "crn__commercial_registration_number"):
