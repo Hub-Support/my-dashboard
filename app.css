@@ -150,7 +150,7 @@ input[type=email], input[type=password], input[type=text], select.plain { font: 
 .track i.seg:hover { filter: brightness(1.15); }
 .drill { position: fixed; inset: 0; z-index: 50; }
 .drill-shade { position: absolute; inset: 0; background: rgba(17, 21, 33, .45); }
-.drill-box { position: absolute; top: 0; right: 0; height: 100%; width: min(980px, 100%); background: var(--paper); box-shadow: -8px 0 24px rgba(0,0,0,.18); padding: 20px 24px; display: flex; flex-direction: column; gap: 12px; overflow-y: auto; }
+.drill-box { position: absolute; top: 0; right: 0; height: 100%; width: min(1280px, 100%); background: var(--paper); box-shadow: -8px 0 24px rgba(0,0,0,.18); padding: 20px 24px; display: flex; flex-direction: column; gap: 12px; overflow-y: auto; }
 .drill-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
 .drill-head h2 { font-size: 20px; }
 .drill-close { all: unset; cursor: pointer; font-size: 28px; line-height: 1; padding: 4px 10px; border-radius: 8px; }
@@ -265,3 +265,8 @@ details.msel > summary:focus-visible { outline: 2px solid var(--silver); outline
 .linesvg .ln-slate { stroke: var(--slate); } .linesvg .pt.ln-slate { fill: var(--slate); }
 .linesvg .ln-bad { stroke: var(--bad); } .linesvg .pt.ln-bad { fill: var(--bad); }
 .linesvg .ln-silver { stroke: var(--silver-2); } .linesvg .pt.ln-silver { fill: var(--silver-2); }
+
+/* wide record lists scroll sideways inside the panel instead of being cut off */
+.drill-box .tablewrap { overflow-x: auto; max-width: 100%; }
+.drill-box .tablewrap table { min-width: max-content; }
+.drill-box .tablewrap td, .drill-box .tablewrap th { white-space: nowrap; }

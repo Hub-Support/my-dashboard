@@ -2262,12 +2262,31 @@ def hsh_drill(raw, args, spec, page, cfg):
             return "—"
         u = sd.sheet_row_url(r)
         return {"text": f"{r:,}", "url": u} if u else {"text": f"{r:,}"}
+    deals, csms = info.get("deals") or {}, info.get("csms") or {}
+    sheet_by_hs = {}
+    for r in (raw.get("signups") or {}).get("rows") or []:
+        if r.get("hs_id"):
+            sheet_by_hs.setdefault(r["hs_id"], r)
+
+    def deal_stage(i):
+        st = [hs_health.DEAL_STAGES.get(deals[d]["stage"], "Other pipeline") for d in keep[i].get("deals") or [] if d in deals]
+        return " · ".join(st) if st else ("Other pipeline" if keep[i].get("deals") else "No deal")
+
+    def csm_stage(i):
+        lst = keep[i].get("csm")
+        if lst is None:
+            return "—"
+        st = [hs_health.CSM_STAGES.get(csms[m]["stage"], csms[m]["stage"] or "No stage") for m in lst if m in csms]
+        return " · ".join(st) if st else ("No CSM record" if not lst else "—")
     ids.sort(key=lambda i: keep[i].get("createdate") or "", reverse=True)
     items_all = [{"id": i, "created": keep[i].get("createdate"), "owner": _owner_name(meta, keep[i].get("hubspot_owner_id")),
-                  "kind": keep[i].get("client_status") or "—", "source": keep[i].get("funnel_stage") or "—", "status": detail(i), "row": sheet_cell(i)} for i in ids]
+                  "kind": keep[i].get("client_status") or "—", "source": keep[i].get("funnel_stage") or "—",
+                  "deal": deal_stage(i), "csm": csm_stage(i), "lt_hs": keep[i].get("last_transaction_date") or "—",
+                  "lt_sheet": (sheet_by_hs.get(i) or {}).get("last_transaction_date") or "—", "row": sheet_cell(i)} for i in ids]
     start = max(0, page) * PAGE
     return {"total": len(items_all), "page": page, "pages": (len(items_all) + PAGE - 1) // PAGE, "items": items_all[start:start + PAGE],
-            "columns": [["created", "Created"], ["owner", "Owner"], ["kind", "Client status"], ["source", "Funnel stage"], ["status", "Detail"], ["row", "Sheet row"]]}
+            "columns": [["created", "Created"], ["owner", "Owner"], ["kind", "Client status"], ["source", "Funnel stage"], ["deal", "Deal stage"],
+                        ["csm", "CSM stage"], ["lt_hs", "Last transaction (HubSpot)"], ["lt_sheet", "Last transaction (sheet)"], ["row", "Sheet row"]]}
 
 # ---------------------------------------------------------------- shared
 def _label(preset, verb):
