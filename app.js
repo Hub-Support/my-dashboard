@@ -483,11 +483,17 @@
         if (it.url) { const a = el('a', 'rec', it.name); a.href = it.url; a.target = '_blank'; a.rel = 'noopener noreferrer'; td.append(a); }
         else td.textContent = it.name;
         tr.append(td);
-        for (const [key, , kind] of cols) tr.append(el('td', kind ? 'n' : null, fmt(it[key], kind)));
+        for (const [key, , kind] of cols) {
+          const v = it[key];
+          if (v && typeof v === 'object' && v.url) {  // a cell that opens something, e.g. the client’s row in the sheet
+            const td2 = el('td', kind ? 'n' : null); const a = el('a', 'rec', v.text); a.href = v.url; a.target = '_blank'; a.rel = 'noopener noreferrer';
+            td2.append(a); tr.append(td2);
+          } else tr.append(el('td', kind ? 'n' : null, v && typeof v === 'object' ? v.text : fmt(v, kind)));
+        }
         tbody.append(tr);
       }
       const shown = Math.min((page + 1) * 50, data.total);
-      panel.sub.textContent = `${fmt(data.total)} records, newest first. Showing ${fmt(shown)}. Click a name to open it in HubSpot.` + (data.note ? ' ' + data.note : '');
+      panel.sub.textContent = `${fmt(data.total)} records, newest first. Showing ${fmt(shown)}.` + (data.named && data.note ? '' : ' Click a name to open it in HubSpot.') + (data.note ? ' ' + data.note : '');
       panel.more.hidden = page + 1 >= data.pages;
     };
     panel.more.onclick = async () => { page += 1; panel.more.disabled = true; await loadPage(); panel.more.disabled = false; };

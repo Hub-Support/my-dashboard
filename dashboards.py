@@ -10,6 +10,7 @@ DASHBOARDS = {
     "bdm": {"title": "BDM", "blurb": "Deals per BDM: stages, pipelines, lead source, contact owner and client tier."},
     "mkt": {"title": "Marketing", "blurb": "Inbound and outbound marketing: leads, demos, deals and won by lead source, with spend and cost per lead for inbound."},
     "cad": {"title": "Activation cadence", "blurb": "The four activation cadence workflows: WhatsApp messages sent and replied to, sequence emails sent, opened and replied to, per cadence and template."},
+    "hsh": {"title": "HubSpot health", "blurb": "Data quality in HubSpot: contacts without an owner, company, deal or CSM record, duplicates, and what differs from the client data sheet."},
     "sgn": {"title": "Signups & activation", "blurb": "Signups per day and every step after it: Nafath, KYB, card orders, wallet top-ups and first transactions, from the client data sheet."},
     "adm": {"title": "Admin audit", "blurb": "Admins only: HubSpot users and permissions, logins, security activity, API use, custom properties and lists."},
     "csm": {"title": "CSM", "blurb": "CSM accounts by owner, stage, client tier and churn reason, with KYB-to-transaction activation and Monthly TPV."},
@@ -1972,13 +1973,17 @@ def sgn_drill(raw, args, spec, page, cfg):
                 return "Not checked yet" if v is None else ("Found in HubSpot" if v == "found" else ("Merged into another contact" if v.startswith("merged:") else "Not found in HubSpot"))
             rows = [r for r in signed if st(r) == spec["hs"]]
             if spec["hs"] in ("Not found in HubSpot", "No HubSpot ID in the sheet"):
-                items_all = [{"id": r.get("hs_id") or f"row{k}", "name": f"HubSpot ID {r['hs_id']}" if r.get("hs_id") else "No HubSpot ID", "url": None,
+                import signup_data as sd
+                items_all = [{"id": r.get("hs_id") or f"row{r.get('row')}", "name": f"Row {r.get('row'):,}" if r.get("row") else "Row —", "url": sd.sheet_row_url(r.get("row")),
                               "created": r.get("date_of_account_creation"), "owner": r.get("business_type") or "—", "kind": r.get("client_status") or "—",
-                              "source": r.get("funnel_stage") or "—", "status": r.get("date_of_first_transaction") or "—"} for k, r in enumerate(rows)]
+                              "source": r.get("funnel_stage") or "—", "status": r.get("date_of_first_transaction") or "—",
+                              "hsid": f"HubSpot ID {r['hs_id']}" if r.get("hs_id") else "No HubSpot ID"} for r in rows]
                 start = max(0, page) * PAGE
+                linked = bool(sd.sheet_row_url(2))
                 return {"total": len(items_all), "page": page, "pages": (len(items_all) + PAGE - 1) // PAGE, "items": items_all[start:start + PAGE], "named": True,
-                        "note": "These have no HubSpot record to open. Find them in the data sheet by signup date and status.",
-                        "columns": [["created", "Signed up"], ["owner", "Business type"], ["kind", "Client status"], ["source", "Funnel stage"], ["status", "First transaction"]]}
+                        "note": ("These have no HubSpot record. Click a row to open it in the sheet." if linked else
+                                 "These have no HubSpot record. The row is the line in the sheet; add SIGNUP_SHEET_EDIT_URL in Railway to make it open the sheet."),
+                        "columns": [["hsid", "HubSpot"], ["created", "Signed up"], ["owner", "Business type"], ["kind", "Client status"], ["source", "Funnel stage"], ["status", "First transaction"]]}
         elif spec.get("co"):
             rows = [r for r in signed if r.get(spec["co"])]
         elif spec.get("cat"):
@@ -1988,11 +1993,177 @@ def sgn_drill(raw, args, spec, page, cfg):
             rows = signed
     rows = [r for r in rows if r.get("hs_id")]
     rows.sort(key=lambda r: r.get("date_of_account_creation") or "", reverse=True)
+    import signup_data as sd
+    def sheet_cell(r):
+        if not r.get("row"):
+            return "—"
+        u = sd.sheet_row_url(r["row"])
+        return {"text": f"{r['row']:,}", "url": u} if u else {"text": f"{r['row']:,}"}
     items_all = [{"id": r["hs_id"], "created": r.get("date_of_account_creation"), "owner": r.get("business_type") or "—", "kind": r.get("client_status") or "—",
-                  "source": r.get("funnel_stage") or "—", "status": r.get("date_of_first_transaction") or "—"} for r in rows]
+                  "source": r.get("funnel_stage") or "—", "status": r.get("date_of_first_transaction") or "—", "row": sheet_cell(r)} for r in rows]
     start = max(0, page) * PAGE
     return {"total": len(items_all), "page": page, "pages": (len(items_all) + PAGE - 1) // PAGE, "items": items_all[start:start + PAGE],
-            "columns": [["created", "Signed up"], ["owner", "Business type"], ["kind", "Client status"], ["source", "Funnel stage"], ["status", "First transaction"]]}
+            "columns": [["row", "Sheet row"], ["created", "Signed up"], ["owner", "Business type"], ["kind", "Client status"], ["source", "Funnel stage"], ["status", "First transaction"]]}
+
+
+# ---------------------------------------------------------------- HubSpot health
+def filter_hsh(raw, args, today, cfg):
+    info = raw.get("hsh") or {}
+    meta = raw.get("meta") or {"owners": {}}
+    contacts = info.get("contacts") or {}
+    opts = date_options("Contact created", all_value="", all_label="All contacts (any create date)")
+    when = args.get("hcdate") if args.get("hcdate") in {o[0] for o in opts} else ""
+    rng = period(args, "hcdate", when, today, cfg)
+    def choices(key, label, all_label, namer=lambda v: v):
+        c = Counter((x.get(key) or "__none__") for x in contacts.values())
+        return {"key": key, "label": label, "multi": True, "value": picked(args, key),
+                "options": [_opt("", all_label)] + [_opt(k, "None" if k == "__none__" else namer(k)) for k, _ in c.most_common(80)]}
+    filters = [date_filter("hcdate", "Contact created", opts, when, args),
+               choices("hubspot_owner_id", "Owner", "All owners", lambda o: _owner_name(meta, o)),
+               choices("client_status", "Client status", "All client statuses"), choices("funnel_stage", "Funnel stage", "All funnel stages")]
+    sel = {f["key"]: f["value"] for f in filters[1:] if f["value"]}
+    keep = {cid: c for cid, c in contacts.items() if (not rng or (c.get("createdate") and in_range(c["createdate"], rng)))
+            and all(_match(c.get(k), v) for k, v in sel.items())}
+    return info, meta, keep, filters, when
+
+
+_HSH_CACHE = {}
+
+
+def _hsh_eval(raw):
+    import hs_health
+    info = raw.get("hsh") or {}
+    key = (info.get("read_at"), (raw.get("signups") or {}).get("read_at"))
+    if _HSH_CACHE.get("key") != key:
+        _HSH_CACHE.clear()
+        _HSH_CACHE.update(key=key, ev=hs_health.evaluate(info, (raw.get("signups") or {}).get("rows")))
+    return _HSH_CACHE["ev"]
+
+
+def compute_hsh(raw, args, today, cfg):
+    import hs_health
+    info, meta, keep, filters, when = filter_hsh(raw, args, today, cfg)
+    blocks = []
+    if info.get("error"):
+        blocks.append({"type": "message", "tone": "error", "text": f"HubSpot couldn’t be read for this report: {info['error']}"})
+    if not info.get("contacts"):
+        blocks.append({"type": "message", "text": "No data yet. The contacts are read at the next pull."})
+        return {"filters": filters, "summary": [("n", 0), ("t", " contacts.")], "sections": [{"id": "contacts", "title": "Contacts", "blocks": blocks}]}
+    ev = _hsh_eval(raw)
+    n = len(keep)
+    cnt = Counter(k for cid in keep for k in ev[cid]["fails"])
+    labels = {k: l for k, l, _ in hs_health.CHECKS}
+    whys = {k: w for k, _, w in hs_health.CHECKS}
+    if not info.get("csm_available"):
+        blocks.append({"type": "message", "text": "The CSM records couldn’t be read, so the CSM checks are left out. The private app needs read access to the CSM object."})
+    tile = lambda k, tone="bad": {"label": labels[k], "value": cnt.get(k, 0), "note": f"{_pct2(cnt.get(k, 0), n) or 0}% of contacts", "tone": tone if cnt.get(k) else "ok", "drill": D(chk=k)}
+    healthy = sum(1 for cid in keep if not ev[cid]["fails"])
+    blocks.append({"type": "tiles", "title": "Contacts managed by the sync (with a KYC ID)", "tiles": [
+        {"label": "Contacts", "value": n, "note": f"{healthy:,} pass every check", "tone": "hero", "drill": D(chk="")},
+        tile("no_owner"), tile("no_company"), tile("no_deal"), tile("no_csm"), tile("owner_mismatch", "warn"), tile("sheet_diff", "warn")]})
+    check_rows = [{"label": l, "n": cnt.get(k, 0), "why": w, "drill": D(chk=k)} for k, l, w in hs_health.CHECKS
+                  if not (k in ("no_csm", "csm_pending", "many_csm") and not info.get("csm_available"))]
+    blocks.append({"type": "table", "title": "Contact checks", "compact": True, "no_total": True,
+                   "help_cols": {"Check": "A rule every synced contact should meet.", "Contacts": "Contacts that break the rule. Click to list them.",
+                                 "What it means": "Why it matters and what to do."},
+                   "columns": [["label", "Check"], ["n", "Contacts", "n", {}], ["why", "What it means"]], "rows": check_rows})
+    # sheet vs HubSpot, field by field
+    rows_cmp = []
+    for f, l, kind in hs_health.COMPARE:
+        compared = differ = 0
+        for cid in keep:
+            e = ev[cid]
+            if e["row"] is None:
+                continue
+            compared += 1
+            if f in e["diffs"]:
+                differ += 1
+        rows_cmp.append({"label": l, "compared": compared, "differ": differ, "share": _pct2(differ, compared), "drill": D(fld=f)})
+    rows_cmp.sort(key=lambda r: -r["differ"])
+    blocks.append({"type": "table", "title": "Data sheet vs HubSpot, field by field", "compact": True, "no_total": True,
+                   "help_cols": {"Field": "A field the sync writes from the data sheet to the contact.",
+                                 "Compared": "Contacts with a row in the data sheet (matched by HubSpot Record ID).",
+                                 "Differ": "Contacts whose HubSpot value differs from the sheet. A blank in the sheet isn’t compared; dates a day apart count as the same (time zone).",
+                                 "% differ": "Differ ÷ compared."},
+                   "columns": [["label", "Field"], ["compared", "Compared", "n"], ["differ", "Differ", "n", {}], ["share", "% differ", "pct"]], "rows": rows_cmp})
+    # by owner
+    by_owner = defaultdict(Counter)
+    for cid, c in keep.items():
+        o = c.get("hubspot_owner_id") or None
+        by_owner[o]["n"] += 1
+        for k in ev[cid]["fails"]:
+            by_owner[o][k] += 1
+    owner_cols = ["no_company", "no_deal", "no_csm", "owner_mismatch", "name_mismatch", "sheet_diff"]
+    blocks.append({"type": "table", "title": "Checks by contact owner", "compact": True,
+                   "help_cols": {"Owner": "The contact owner.", "Contacts": "Synced contacts this person owns.", **{labels[k]: whys[k] for k in owner_cols}},
+                   "columns": [["label", "Owner"], ["n", "Contacts", "n", {}]] + [[k, labels[k], "n", {"chk": k}] for k in owner_cols if not (k == "no_csm" and not info.get("csm_available"))],
+                   "rows": [{"label": _owner_name(meta, o), "n": v["n"], **{k: v.get(k, 0) for k in owner_cols}, "drill": D(owner=o or "__none__")}
+                            for o, v in sorted(by_owner.items(), key=lambda kv: -kv[1]["n"])]})
+    st = Counter((c.get("client_status") or "Blank") for cid, c in keep.items() if "no_owner" in ev[cid]["fails"])
+    blocks.append({"type": "bars", "title": "Contacts without an owner, by client status",
+                   "rows": [{"label": k, "value": v, "drill": D(chk="no_owner", st=k)} for k, v in st.most_common()]})
+    read_at = info.get("read_at")
+    return {"filters": filters,
+            "summary": [("n", n), ("t", " synced contacts; "), ("n", n - healthy), ("t", " fail at least one check.")],
+            "sections": [{"id": "contacts", "title": "Contacts", "blocks": blocks}],
+            "notes": ["Contacts managed by the BigQuery → HubSpot sync: every contact with a KYC ID. They’re read in full, with their company, deal and CSM links, at every pull.",
+                      "A deal is expected once the contact has an account (an account created date or a client ID). A CSM record is expected once KYB is approved or the client is ACTIVE, and never while the client is PENDING.",
+                      "The data sheet is matched to contacts by its HubSpot Record ID column."]}
+
+
+def hsh_drill(raw, args, spec, page, cfg):
+    import hs_health, signup_data as sd
+    today = datetime.now(ZoneInfo(cfg["timezone"])).date()
+    info, meta, keep, _, _ = filter_hsh(raw, args, today, cfg)
+    ev = _hsh_eval(raw)
+    companies = info.get("companies") or {}
+    ids = list(keep)
+    if spec.get("owner"):
+        o = spec["owner"]
+        ids = [i for i in ids if (keep[i].get("hubspot_owner_id") or "__none__") == o]
+    if spec.get("chk"):
+        ids = [i for i in ids if spec["chk"] in ev[i]["fails"]]
+    if spec.get("st"):
+        ids = [i for i in ids if (keep[i].get("client_status") or "Blank") == spec["st"]]
+    fld = spec.get("fld")
+    if fld:
+        ids = [i for i in ids if fld in ev[i]["diffs"]]
+    labels = {f: l for f, l, _ in hs_health.COMPARE}
+
+    def detail(i):
+        c, e = keep[i], ev[i]
+        if fld:
+            a, b = e["diffs"][fld]
+            a = ";".join(a) if isinstance(a, list) else a
+            return f"Sheet: {a or '—'} · HubSpot: {b or '—'}"
+        k = spec.get("chk")
+        comp = companies.get((c.get("companies") or [None])[0] or "", {})
+        if k == "name_mismatch":
+            return f"Verified: {c.get('verified_company_name')} · Company: {comp.get('name') or '—'}"
+        if k == "owner_mismatch":
+            return f"Contact: {_owner_name(meta, c.get('hubspot_owner_id'))} · Company: {_owner_name(meta, comp.get('owner'))}"
+        if k == "sheet_diff":
+            return ", ".join(labels[f] for f in e["diffs"])
+        if k in ("dup_kyc", "bad_kyc"):
+            return f"KYC ID {c.get('kyc_id')}"
+        if k == "dup_client":
+            return f"Client ID {str(c.get('client_id')).split('.')[0]}"
+        if k in ("many_companies", "many_deals", "many_csm"):
+            return f"{len(c.get('companies') or [])} companies · {len(c.get('deals') or [])} deals · {len(c.get('csm') or [])} CSM"
+        return f"KYC ID {c.get('kyc_id')}"
+
+    def sheet_cell(i):
+        r = ev[i]["row"]
+        if not r:
+            return "—"
+        u = sd.sheet_row_url(r)
+        return {"text": f"{r:,}", "url": u} if u else {"text": f"{r:,}"}
+    ids.sort(key=lambda i: keep[i].get("createdate") or "", reverse=True)
+    items_all = [{"id": i, "created": keep[i].get("createdate"), "owner": _owner_name(meta, keep[i].get("hubspot_owner_id")),
+                  "kind": keep[i].get("client_status") or "—", "source": keep[i].get("funnel_stage") or "—", "status": detail(i), "row": sheet_cell(i)} for i in ids]
+    start = max(0, page) * PAGE
+    return {"total": len(items_all), "page": page, "pages": (len(items_all) + PAGE - 1) // PAGE, "items": items_all[start:start + PAGE],
+            "columns": [["created", "Created"], ["owner", "Owner"], ["kind", "Client status"], ["source", "Funnel stage"], ["status", "Detail"], ["row", "Sheet row"]]}
 
 # ---------------------------------------------------------------- shared
 def _label(preset, verb):
@@ -2005,7 +2176,7 @@ def _bars(counter):
     return [{"label": k, "value": v} for k, v in counter.most_common()]
 
 
-COMPUTE = {"sdr": compute_sdr, "bdm": compute_bdm, "csm": compute_csm, "mkt": compute_mkt, "cad": compute_cad, "adm": compute_adm, "sgn": compute_sgn}
+COMPUTE = {"sdr": compute_sdr, "bdm": compute_bdm, "csm": compute_csm, "mkt": compute_mkt, "cad": compute_cad, "adm": compute_adm, "sgn": compute_sgn, "hsh": compute_hsh}
 FILTER = {"sdr": filter_sdr, "bdm": filter_bdm, "csm": filter_csm, "mkt": filter_mkt}
 DRILL_FIELDS = {
     "sdr": {"owner", "group", "tier", "source", "status"},

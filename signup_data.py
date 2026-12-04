@@ -93,13 +93,14 @@ def parse(text):
     keep = [i for i, h in enumerate(low) if h not in PERSONAL and h not in BOOKKEEPING and not h.startswith("legacy column")]
     if "date_of_account_creation" not in low:
         raise SheetError("The tab needs a date_of_account_creation column in its first row.")
-    body = [r for r in rows[1:] if any(c.strip() for c in r)]
+    numbered = [(n, r) for n, r in enumerate(rows[1:], start=2) if any(c.strip() for c in r)]  # n = the row in the sheet
+    body = [r for _, r in numbered]
     col = lambda i: [r[i] if i < len(r) else "" for r in body]
     date_cols = {i for i in keep if low[i].startswith("date_of") or low[i].endswith("_date") or low[i].endswith("_at") or low[i] == "registration_date"}
     order = {i: _date_order(col(i)) for i in date_cols}
     out = []
-    for r in body:
-        rec = {}
+    for n, r in numbered:
+        rec = {"row": n}
         for i in keep:
             v = (r[i] if i < len(r) else "").strip()
             h = low[i]
@@ -135,6 +136,16 @@ def check_in_hubspot(hs, rows):
     for i in ids:
         out.setdefault(i, "missing")
     return out
+
+
+def sheet_row_url(row):
+    """A link that opens the editable sheet at this row, when SIGNUP_SHEET_EDIT_URL (the tab’s normal link) is set."""
+    url = os.environ.get("SIGNUP_SHEET_EDIT_URL", "").strip()
+    m = re.match(r"^(https://docs\.google\.com/spreadsheets/d/[A-Za-z0-9_-]+)", url)
+    if not m or not row:
+        return None
+    gid = re.search(r"[#&?]gid=(\d+)", url)
+    return f"{m[1]}/edit#gid={gid[1] if gid else 0}&range=A{row}"
 
 
 def read():

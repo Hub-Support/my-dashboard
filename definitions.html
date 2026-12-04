@@ -122,6 +122,24 @@
   </section>
 
   <section class="card">
+    <h2>HubSpot health: Contacts</h2>
+    <dl>
+      <dt>Contacts</dt><dd>Every HubSpot contact with a KYC ID, that is, the contacts the BigQuery → HubSpot sync manages. Read in full at every pull, with their company, deal and CSM links.</dd>
+      <dt>No contact owner</dt><dd>The contact has no owner. Every contact should be owned by an SDR or BD team member.</dd>
+      <dt>No company · More than one company</dt><dd>Each synced contact should be linked to exactly one company.</dd>
+      <dt>No deal (has an account)</dt><dd>The contact has an account (an account created date or a client ID) but no deal. A deal is created when the contact books a demo or creates an account, and is assigned to BD.</dd>
+      <dt>No CSM record</dt><dd>KYB is approved, or the client is ACTIVE, but the contact has no CSM record. A CSM record is created at that point and assigned to the CSM team.</dd>
+      <dt>CSM record while PENDING</dt><dd>A PENDING client has a CSM record; it shouldn’t be in CSM yet, and its deal should be in KYB pending.</dd>
+      <dt>Company owner differs</dt><dd>The company’s owner isn’t the contact’s owner. They should be the same person.</dd>
+      <dt>Company name ≠ verified name</dt><dd>The company’s name differs from the contact’s verified company name (case, spaces and punctuation ignored).</dd>
+      <dt>Same KYC ID on several contacts</dt><dd>More than one contact carries the same KYC ID. Each KYC record should have exactly one contact.</dd>
+      <dt>Same client ID on several contacts</dt><dd>More than one contact carries the same client ID. Usually a resubmitted KYC (new KYC ID, same client); check whether all are needed.</dd>
+      <dt>KYC ID looks wrong</dt><dd>The KYC ID isn’t in the platform’s format (it starts with c, followed by about 24 letters and digits).</dd>
+      <dt>Not in the data sheet · Differs from the data sheet</dt><dd>Matched by the sheet’s HubSpot Record ID column. A blank in the sheet isn’t compared, because the sync never clears a value; dates a day apart count as the same, because of time zones.</dd>
+    </dl>
+  </section>
+
+  <section class="card">
     <h2>Admin audit</h2>
     <dl>
       <dt>Who can see it</dt><dd>Admins of these dashboards only, whatever is ticked for other people.</dd>

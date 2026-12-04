@@ -21,6 +21,7 @@ from zoneinfo import ZoneInfo
 import ad_spend
 import admin_audit
 import signup_data
+import hs_health
 import cadence
 import google_sheet
 from hubspot_client import HubSpot, HubSpotError
@@ -196,7 +197,7 @@ class Store:
                 cutoff = self.synced_at() - 10 * 60_000
                 since = {"sdr": cutoff, "bdm": cutoff, "csm": cutoff}
                 dates = {"sdr": "lastmodifieddate", "bdm": "hs_lastmodifieddate", "csm": "hs_lastmodifieddate"}
-                data = {k: dict(self.raw.get(k, {})) for k in ("sdr", "bdm", "csm", "mkt", "company_tier", "unknown_daily", "seq_emails", "meetings", "deal_contacts", "tpl_subject", "wa_threads", "wa_groups", "adm", "signups")}
+                data = {k: dict(self.raw.get(k, {})) for k in ("sdr", "bdm", "csm", "mkt", "company_tier", "unknown_daily", "seq_emails", "meetings", "deal_contacts", "tpl_subject", "wa_threads", "wa_groups", "adm", "signups", "hsh")}
 
             team = cfg["teams"]
             want = set(cfg["dashboards"])
@@ -298,6 +299,14 @@ class Store:
                         data["signups"] = {**old, "error": str(e)}
                 else:
                     data["signups"] = {**old, "error": None, "unset": True}
+
+            if "hsh" in want:  # HubSpot health: the synced contacts with their links, read in full every pull
+                old = data.get("hsh") or {}
+                try:
+                    data["hsh"] = {**hs_health.pull(hs, cfg, lambda m: self.set(message=m)), "read_at": now_ms(), "error": None}
+                except HubSpotError as e:
+                    log.error("HubSpot health: %s", e)
+                    data["hsh"] = {**old, "error": str(e)}
 
             if "adm" in want:  # small and quick, so it’s read in full at every pull; each part fails on its own
                 admin_audit.pull_admin(hs, data, now_ms(), progress=lambda m: self.set(message=m))

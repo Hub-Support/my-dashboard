@@ -187,3 +187,8 @@ In the sheet: **File → Share → Publish to web**, pick the **Spend** tab and 
 
 ### Signups & activation (client data sheet)
 Publish the data tab as CSV (File → Share → Publish to web → the tab → Comma-separated values) and add the link in Railway as **`SIGNUP_SHEET_CSV_URL`**; add `sgn` to `DARB_DASHBOARD`. Personal columns are dropped when the sheet is read, but a published tab is readable by anyone with the link, so publish a tab without them, for example `=QUERY('All-Time BigQuery Data'!A:AX,"select K,L,M,O,P,Q,R,S,T,U,V,W,X,Y,Z,AA,AB,AC,AD,AE,AF,AG,AH,AI,AJ,AK,AL,AM,AO,AU",1)`. If dates are written like 03/04/2026 and the app guesses the order wrong, set `SHEET_DATE_ORDER` to `dmy` or `mdy`.
+
+To make the Sheet row in signup lists open the sheet at that row, add **`SIGNUP_SHEET_EDIT_URL`** in Railway: the normal link of the **All-Time BigQuery Data** tab (open the tab, copy the address bar; it contains `#gid=`). Only people with access to the sheet can open it.
+
+### HubSpot health
+Add `hsh` to `DARB_DASHBOARD`. It reads every contact with a KYC ID, with its company, deal and CSM links, at every pull (about a minute). It uses the scopes the app already has (contacts, companies, deals and the CSM custom object). The data sheet comparison uses `SIGNUP_SHEET_CSV_URL`, and the sheet-row links use `SIGNUP_SHEET_EDIT_URL`.
