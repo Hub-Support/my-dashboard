@@ -115,7 +115,8 @@
       <dt>Signups</dt><dd>Rows whose date_of_account_creation falls in the dates picked.</dd>
       <dt>Each date column</dt><dd>Nafath verified, KYB completed and approved, AML rejected, card orders, wallet top-up and approval, first and last transaction: each counted on its own date, whenever the client signed up.</dd>
       <dt>What happened to the signups</dt><dd>Only the clients who signed up in the dates picked: how many have reached each step so far, as a share of them, and the median days from signup to that step.</dd>
-      <dt>Breakdown of signups</dt><dd>The signups in the dates picked, by client status, funnel stage, business type, user role, status reason, product adoption and MCC categories (a client can have several), signup code, partner, and CR capital and expected spend in bands.</dd>
+      <dt>Business type, Client status</dt><dd>The signups in the dates picked, per business type or client status: how many reached Nafath, KYB approval, AML rejection, card order, wallet top-up and first transaction, and the first-transaction rate.</dd>
+      <dt>In HubSpot</dt><dd>Each signup’s HubSpot Record ID is checked live against HubSpot at every pull: found, merged into another contact (HubSpot keeps the surviving record), not found (usually deleted), or no HubSpot ID in the sheet at all.</dd>
     </dl>
   </section>
 

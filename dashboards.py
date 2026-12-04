@@ -1805,33 +1805,65 @@ def compute_sgn(raw, args, today, cfg):
         {"type": "table", "title": f"What happened to the {n:,} who signed up in the dates picked", "compact": True,
          "columns": [["label", "Step"], ["n", "Clients", "n", {}], ["share", "% of signups", "pct"], ["days", "Median days after signup", "n"]], "rows": funnel},
     ]
-    # breakdowns of the signups in the dates
-    brk = []
-    for key, label in sd.CATEGORIES:
-        if key not in cols:
-            continue
-        c = Counter()
+    # Business type and Client status reports: each value with how far its signups got
+    steps = [(c, l) for c, l in ms if c in ("date_of_owner_nafath_verified", "date_of_kyb_approved", "date_of_amb_rejected", "date_of_card_order",
+                                             "date_of_wallet_top_up", "date_of_first_transaction")]
+    def report(key, title):
+        groups = defaultdict(list)
         for r in signed:
-            v = r.get(key)
-            for x in (v if isinstance(v, list) else [v]) or [None]:
-                c[x or "Blank"] += 1
-        if c:
-            brk.append({"type": "bars", "title": label + (" (a client can have several)" if key in sd.MULTI else ""),
-                        "rows": [{"label": k, "value": v, "drill": D(cat=key, v=k)} for k, v in c.most_common(15)]})
-    for key, label in sd.AMOUNTS:
-        if key not in cols:
-            continue
-        b = Counter()
+            groups[r.get(key) or "Blank"].append(r)
+        rows_ = []
+        for g, items in sorted(groups.items(), key=lambda kv: -len(kv[1])):
+            row = {"label": g, "n": len(items), "drill": D(cat=key, v=g)}
+            for c, _ in steps:
+                row[c] = sum(1 for r in items if r.get(c))
+            ft = row.get("date_of_first_transaction", 0)
+            row["ft_rate"] = _pct2(ft, len(items))
+            rows_.append(row)
+        tot = {"label": "All signups", "n": n, "_total": True, "drill": None, **{c: sum(1 for r in signed if r.get(c)) for c, _ in steps}}
+        tot["ft_rate"] = _pct2(tot.get("date_of_first_transaction", 0), n)
+        cols_ = [["label", title], ["n", "Signups", "n", {}]] + [[c, l, "n", {"co": c}] for c, l in steps] + [["ft_rate", "First-transaction rate", "pct"]]
+        return [
+            {"type": "bars", "title": f"Signups by {title.lower()}", "rows": [{"label": r["label"], "value": r["n"], "drill": r["drill"]} for r in rows_]},
+            {"type": "bars", "title": f"First-transaction rate by {title.lower()}", "fmt": "pct", "tone": "ok",
+             "rows": [{"label": r["label"], "value": r["ft_rate"] or 0, "drill": None} for r in rows_]},
+            {"type": "table", "title": f"{title}: how far the signups got", "compact": True, "columns": cols_, "rows": rows_ + [tot]},
+        ]
+    # In HubSpot: is each signup’s record really there?
+    chk = info.get("hs_check") or {}
+    def hs_state(r):
+        if not r.get("hs_id"):
+            return "No HubSpot ID in the sheet"
+        v = chk.get(r["hs_id"])
+        if v is None:
+            return "Not checked yet"
+        return "Found in HubSpot" if v == "found" else ("Merged into another contact" if v.startswith("merged:") else "Not found in HubSpot")
+    st = Counter(hs_state(r) for r in signed)
+    order = ["Found in HubSpot", "Merged into another contact", "Not found in HubSpot", "No HubSpot ID in the sheet", "Not checked yet"]
+    hs_tiles = [{"label": k, "value": st.get(k, 0), "note": f"{_pct2(st.get(k, 0), n) or 0}% of signups",
+                 "tone": "ok" if k == "Found in HubSpot" else ("bad" if k in ("Not found in HubSpot", "No HubSpot ID in the sheet") else "warn"),
+                 "drill": D(hs=k)} for k in order if st.get(k) or k in order[:4]]
+    def by(key):
+        g = defaultdict(Counter)
         for r in signed:
-            v = r.get(key)
-            b["Blank" if v is None else "Under 50K" if v < 50_000 else "50K–500K" if v < 500_000 else "500K–5M" if v < 5_000_000 else "5M–15M" if v < 15_000_000 else "15M and above"] += 1
-        brk.append({"type": "bars", "title": f"{label} (SAR)", "rows": [{"label": k, "value": b.get(k, 0), "drill": None}
-                    for k in ["Under 50K", "50K–500K", "500K–5M", "5M–15M", "15M and above", "Blank"] if b.get(k)]})
+            g[r.get(key) or "Blank"][hs_state(r)] += 1
+        return [{"label": k, **{f"s{i}": v.get(o, 0) for i, o in enumerate(order[:4])}, "drill": None} for k, v in sorted(g.items(), key=lambda kv: -sum(kv[1].values()))]
+    hs_cols = lambda t: [["label", t]] + [[f"s{i}", o, "n"] for i, o in enumerate(order[:4])]
+    hs_blocks = []
+    if info.get("check_error"):
+        hs_blocks.append({"type": "message", "tone": "error", "text": f"The check against HubSpot failed: {info['check_error']}"})
+    hs_blocks += [
+        {"type": "tiles", "title": f"Are the {n:,} signups in HubSpot?", "tiles": hs_tiles},
+        {"type": "table", "title": "In HubSpot, by business type", "compact": True, "columns": hs_cols("Business type"), "rows": by("business_type")},
+        {"type": "table", "title": "In HubSpot, by client status", "compact": True, "columns": hs_cols("Client status"), "rows": by("client_status")},
+    ]
     read_at = info.get("read_at")
     return {"filters": filters,
             "summary": [("n", n), ("t", " signups and "), ("n", events.get("date_of_first_transaction", 0)), ("t", " first transactions "), ("b", _label(when, "")), ("t", ".")],
             "sections": [{"id": "overview", "title": "Overview", "blocks": blocks},
-                         {"id": "breakdown", "title": "Breakdown of signups", "blocks": brk or [{"type": "message", "text": "No category columns in the sheet."}]}],
+                         {"id": "btype", "title": "Business type", "blocks": report("business_type", "Business type") if "business_type" in cols else [{"type": "message", "text": "No business_type column."}]},
+                         {"id": "status", "title": "Client status", "blocks": report("client_status", "Client status") if "client_status" in cols else [{"type": "message", "text": "No client_status column."}]},
+                         {"id": "hubspot", "title": "In HubSpot", "blocks": hs_blocks}],
             "notes": ["Each row of the sheet is one signup. Every date column is counted on its own date: a first transaction today counts today, whenever the client signed up.",
                       "“What happened to the signups” follows only the clients who signed up in the dates picked.",
                       "Personal columns (names, email, phone, KYC ID, CRN, national number, company name) are dropped when the sheet is read."]}
@@ -1852,7 +1884,26 @@ def sgn_drill(raw, args, spec, page, cfg):
                 rows = [r for r in rows if r[c] == d0]
     else:
         signed = [r for r in base if r.get("date_of_account_creation") and in_range(r["date_of_account_creation"], rng)]
-        if spec.get("co"):
+        if spec.get("cat") and spec.get("co"):
+            k, v = spec["cat"], spec.get("v")
+            rows = [r for r in signed if r.get(spec["co"]) and (r.get(k) or "Blank") == v]
+        elif spec.get("hs"):
+            chk = info.get("hs_check") or {}
+            def st(r):
+                if not r.get("hs_id"):
+                    return "No HubSpot ID in the sheet"
+                v = chk.get(r["hs_id"])
+                return "Not checked yet" if v is None else ("Found in HubSpot" if v == "found" else ("Merged into another contact" if v.startswith("merged:") else "Not found in HubSpot"))
+            rows = [r for r in signed if st(r) == spec["hs"]]
+            if spec["hs"] in ("Not found in HubSpot", "No HubSpot ID in the sheet"):
+                items_all = [{"id": r.get("hs_id") or f"row{k}", "name": f"HubSpot ID {r['hs_id']}" if r.get("hs_id") else "No HubSpot ID", "url": None,
+                              "created": r.get("date_of_account_creation"), "owner": r.get("business_type") or "—", "kind": r.get("client_status") or "—",
+                              "source": r.get("funnel_stage") or "—", "status": r.get("date_of_first_transaction") or "—"} for k, r in enumerate(rows)]
+                start = max(0, page) * PAGE
+                return {"total": len(items_all), "page": page, "pages": (len(items_all) + PAGE - 1) // PAGE, "items": items_all[start:start + PAGE], "named": True,
+                        "note": "These have no HubSpot record to open. Find them in the data sheet by signup date and status.",
+                        "columns": [["created", "Signed up"], ["owner", "Business type"], ["kind", "Client status"], ["source", "Funnel stage"], ["status", "First transaction"]]}
+        elif spec.get("co"):
             rows = [r for r in signed if r.get(spec["co"])]
         elif spec.get("cat"):
             k, v = spec["cat"], spec.get("v")

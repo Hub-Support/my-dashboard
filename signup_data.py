@@ -115,6 +115,23 @@ def parse(text):
     return {"rows": out, "columns": [low[i] for i in keep]}
 
 
+def check_in_hubspot(hs, rows):
+    """{HubSpot ID from the sheet: "found" | "merged:<id it was merged into>" | "missing"}, checked live against HubSpot contacts."""
+    ids = {r["hs_id"] for r in rows if r.get("hs_id")}
+    out = {}
+    for res in hs.batch_read("contacts", sorted(ids), ["hs_merged_object_ids"]):
+        rid = str(res.get("id"))
+        if rid in ids:
+            out[rid] = "found"
+        for m in str((res.get("properties") or {}).get("hs_merged_object_ids") or "").split(";"):
+            m = m.strip()
+            if m in ids and m not in out:
+                out[m] = f"merged:{rid}"
+    for i in ids:
+        out.setdefault(i, "missing")
+    return out
+
+
 def read():
     url = os.environ.get("SIGNUP_SHEET_CSV_URL", "").strip()
     if not re.match(r"^https://docs\.google\.com/spreadsheets/", url):

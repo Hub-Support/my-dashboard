@@ -285,6 +285,14 @@ class Store:
                 if signup_data.configured():
                     try:
                         data["signups"] = {**signup_data.read(), "read_at": now_ms(), "error": None}
+                        try:  # is each signup really in HubSpot? (deleted and merged records show up here)
+                            self.set(message="Checking signups against HubSpot")
+                            data["signups"]["hs_check"] = signup_data.check_in_hubspot(hs, data["signups"]["rows"])
+                            data["signups"]["checked_at"] = now_ms()
+                        except HubSpotError as e:
+                            log.error("Signup check in HubSpot: %s", e)
+                            data["signups"]["hs_check"] = old.get("hs_check") or {}
+                            data["signups"]["check_error"] = str(e)
                     except (signup_data.SheetError, requests.RequestException) as e:
                         log.error("Signup sheet: %s", e)
                         data["signups"] = {**old, "error": str(e)}
