@@ -373,7 +373,23 @@
     for (const [key, , kind] of b.columns) {
       if (kind === 'nbar' || kind === 'pbar' || kind === 'sbar') maxOf[key] = Math.max(0, ...b.rows.filter((r) => !r._total).map((r) => r[key] || 0));
     }
-    for (const r of b.rows) {
+    // Every table ends with a total of its count columns, unless it already has one or adding up would mislead.
+    let rows = b.rows;
+    const sumKinds = ['n', 'sar', 'nbar', 'sbar'];
+    if (!b.no_total && rows.length > 1 && !rows.some((r) => r._total) && b.columns.some((c) => sumKinds.includes(c[2]))) {
+      const tot = { _total: true, drill: null };
+      tot[b.columns[0][0]] = 'Total';
+      for (const [key, , kind] of b.columns) {
+        if (!sumKinds.includes(kind)) continue;
+        tot[key] = rows.reduce((a, r) => a + (Number(r[key]) || 0), 0);
+        if (kind === 'sbar') {
+          const parts = rows.filter((r) => Array.isArray(r[key + '_parts']));
+          if (parts.length) tot[key + '_parts'] = parts[0][key + '_parts'].map((_, i) => parts.reduce((a, r) => a + (r[key + '_parts'][i] || 0), 0));
+        }
+      }
+      rows = [...rows, tot];
+    }
+    for (const r of rows) {
       const tr = el('tr', r._total ? 'tot' : null);
       for (const [key, label, kind, extra] of b.columns) {
         const td = el('td', kind ? 'n' : null);

@@ -1604,7 +1604,7 @@ def compute_adm(raw, args, today, cfg):
     overview = warn + [
         {"type": "tiles", "title": "Users and permissions", "tiles": tiles},
         {"type": "stack", "title": f"Users by permission set ({len(users)} users)", "legend": [("a", "Logged in last 30 days", "ok"), ("b", "Last login 30–90 days", "warn"), ("c", "No login in 90 days", "bad")], "rows": role_rows},
-        {"type": "table", "title": "User checks", "compact": True, "columns": [["label", "Check"], ["users", "Users", "n", {}], ["why", "Why it matters"]], "rows": check_rows},
+        {"type": "table", "title": "User checks", "compact": True, "no_total": True, "columns": [["label", "Check"], ["users", "Users", "n", {}], ["why", "Why it matters"]], "rows": check_rows},
         {"type": "table", "title": "Permission sets", "compact": True, "columns": [["label", "Permission set"], ["users", "Users", "n", {}], ["supers", "Super admins", "n"]], "rows": rtab},
         {"type": "table", "title": "Teams", "compact": True, "columns": [["label", "Team"], ["primary", "Primary members", "n", {}], ["secondary", "Secondary members", "n"]], "rows": ttab},
     ]
@@ -1669,7 +1669,7 @@ def compute_adm(raw, args, today, cfg):
         if prow else {"type": "message", "text": "No custom properties were created or changed in the last 30 days."},
         {"type": "stack", "title": "Lists by type", "legend": [("n", "Changed in the last 180 days", "ok"), ("o", "Not changed in 180 days", "silver")],
          "rows": [{"label": k, "parts": v, "total": sum(v), "drill": None} for k, v in sorted(ltype.items(), key=lambda kv: -sum(kv[1]))]},
-        {"type": "table", "title": "Biggest lists not changed in 180 days", "compact": True, "columns": [
+        {"type": "table", "title": "Biggest lists not changed in 180 days", "compact": True, "no_total": True, "columns": [
             ["label", "List"], ["object", "Object"], ["type", "Type"], ["size", "Size", "n"], ["updated", "Last updated"], ["by", "Updated by"]], "rows": lrows}
         if lrows else {"type": "message", "text": "Every list was changed in the last 180 days."},
     ]
@@ -1802,7 +1802,7 @@ def compute_sgn(raw, args, today, cfg):
         chart("date_of_first_transaction", f"First transactions per {unit}", "ok") if "date_of_first_transaction" in cols else {"type": "message", "text": "No first-transaction column."},
         {"type": "table", "title": f"Every date column per {unit} (each counted by its own date)", "compact": True,
          "columns": [["label", unit.title()]] + [[c, l, "n"] for c, l in ms], "rows": per_rows},
-        {"type": "table", "title": f"What happened to the {n:,} who signed up in the dates picked", "compact": True,
+        {"type": "table", "title": f"What happened to the {n:,} who signed up in the dates picked", "compact": True, "no_total": True,
          "columns": [["label", "Step"], ["n", "Clients", "n", {}], ["share", "% of signups", "pct"], ["days", "Median days after signup", "n"]], "rows": funnel},
     ]
     # Business type and Client status reports: each value with how far its signups got
