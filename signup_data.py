@@ -23,6 +23,7 @@ MILESTONES = [("date_of_account_creation", "Signed up"), ("date_of_owner_nafath_
               ("ads_card_order_date", "Ads card ordered"), ("date_of_wallet_top_up", "Wallet topped up"),
               ("wallet_top_up_approved_date", "Top-up approved"), ("date_of_first_transaction", "First transaction"),
               ("last_transaction_date", "Last transaction")]
+HIDDEN = {"date_of_kyb_complete", "fleet_card_order_date", "ads_card_order_date"}  # almost always empty in the sheet, so not shown
 CATEGORIES = [("client_status", "Client status"), ("funnel_stage", "Funnel stage"), ("business_type", "Business type"), ("user_role", "User role"),
               ("client_status_reason", "Status reason"), ("product_adoption", "Product adoption"), ("mcc_categories", "MCC categories"),
               ("code_used_at_signup", "Signup code"), ("referring_partner_name", "Referring partner"), ("assigned_partner_code", "Assigned partner code")]

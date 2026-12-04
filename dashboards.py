@@ -1759,7 +1759,7 @@ def compute_sgn(raw, args, today, cfg):
         blocks.append({"type": "message", "text": "Not connected yet. Publish the data tab as CSV and add its link in Railway as SIGNUP_SHEET_CSV_URL."})
         return {"filters": filters, "summary": [("n", 0), ("t", " signups.")], "sections": [{"id": "overview", "title": "Overview", "blocks": blocks}]}
     cols = set(info.get("columns") or [])
-    ms = [(c, l) for c, l in sd.MILESTONES if c in cols]
+    ms = [(c, l) for c, l in sd.MILESTONES if c in cols and c not in sd.HIDDEN]
     signed = [r for r in base if r.get("date_of_account_creation") and in_range(r["date_of_account_creation"], rng)]
     n = len(signed)
     # events in the period, each by its own date
