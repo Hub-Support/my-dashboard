@@ -1785,7 +1785,7 @@ def compute_sgn(raw, args, today, cfg):
     n = len(signed)
     # events in the period, each by its own date
     events = {c: sum(1 for r in base if r.get(c) and in_range(r[c], rng)) for c, _ in ms}
-    tile_cols = ["date_of_account_creation", "date_of_owner_nafath_verified", "date_of_kyb_approved", "date_of_card_order", "date_of_wallet_top_up", "date_of_first_transaction", "date_of_amb_rejected"]
+    tile_cols = ["date_of_account_creation", "date_of_owner_nafath_verified", "date_of_kyb_approved", "date_of_card_order", "wallet_top_up_approved_date", "date_of_first_transaction", "date_of_amb_rejected"]
     tiles = [{"label": dict(ms)[c], "value": events[c], "note": "Signups in the dates picked" if c == "date_of_account_creation" else "By its own date, in the dates picked",
               "tone": "hero" if c == "date_of_account_creation" else ("bad" if c == "date_of_amb_rejected" else ("ok" if c == "date_of_first_transaction" else None)),
               "drill": D(ev=c)} for c in tile_cols if c in dict(ms)]
@@ -1828,7 +1828,7 @@ def compute_sgn(raw, args, today, cfg):
     ]
     # Business type and Client status reports: each value with how far its signups got
     steps = [(c, l) for c, l in ms if c in ("date_of_owner_nafath_verified", "date_of_kyb_approved", "date_of_amb_rejected", "date_of_card_order",
-                                             "date_of_wallet_top_up", "date_of_first_transaction")]
+                                             "wallet_top_up_approved_date", "date_of_first_transaction")]
     def report(key, title):
         groups = defaultdict(list)
         for r in signed:
@@ -1875,6 +1875,26 @@ def compute_sgn(raw, args, today, cfg):
         {"type": "table", "title": "Week by week: how many clients did each thing in that week", "compact": True,
          "columns": [["label", "Week (Sun–Sat)"]] + [[c, nm, "n", {"ev": c}] for c, nm, _ in trend_cols], "rows": wrows},
     ] if weeks_sorted else [{"type": "message", "text": "Nothing happened in the dates picked."}]
+    # Business type and client status on one page, plus the two crossed
+    types_blocks = []
+    if "business_type" in cols:
+        types_blocks += report("business_type", "Business type")
+    if "client_status" in cols:
+        types_blocks += report("client_status", "Client status")
+    if "business_type" in cols and "client_status" in cols and signed:
+        statuses = [k for k, _ in Counter(r.get("client_status") or "Blank" for r in signed).most_common()]
+        cross = defaultdict(Counter)
+        for r in signed:
+            cross[r.get("business_type") or "Blank"][r.get("client_status") or "Blank"] += 1
+        xrows = [{"label": bt, **{f"x{i}": c.get(st, 0) for i, st in enumerate(statuses)}, "all": sum(c.values()), "drill": D(cat="business_type", v=bt)}
+                 for bt, c in sorted(cross.items(), key=lambda kv: -sum(kv[1].values()))]
+        types_blocks.append({"type": "table", "title": "Client status by business type", "compact": True,
+                             "help_cols": {"All statuses": "Signups of this business type, whatever their status.",
+                                           **{st: f"Signups of this business type whose client status is {st}." for st in statuses}},
+                             "columns": [["label", "Business type"]] + [[f"x{i}", st, "n", {"st": st}] for i, st in enumerate(statuses)] + [["all", "All statuses", "n", {}]],
+                             "rows": xrows})
+    if not types_blocks:
+        types_blocks = [{"type": "message", "text": "No business_type or client_status column in the sheet."}]
     # In HubSpot: is each signup’s record really there?
     chk = info.get("hs_check") or {}
     def hs_state(r):
@@ -1908,8 +1928,7 @@ def compute_sgn(raw, args, today, cfg):
             "summary": [("n", n), ("t", " signups and "), ("n", events.get("date_of_first_transaction", 0)), ("t", " first transactions "), ("b", _label(when, "")), ("t", ".")],
             "sections": [{"id": "overview", "title": "Overview", "blocks": blocks},
                          {"id": "weekly", "title": "Week by week", "blocks": weekly_blocks},
-                         {"id": "btype", "title": "Business type", "blocks": report("business_type", "Business type") if "business_type" in cols else [{"type": "message", "text": "No business_type column."}]},
-                         {"id": "status", "title": "Client status", "blocks": report("client_status", "Client status") if "client_status" in cols else [{"type": "message", "text": "No client_status column."}]},
+                         {"id": "types", "title": "Business type & status", "blocks": types_blocks},
                          {"id": "hubspot", "title": "In HubSpot", "blocks": hs_blocks}],
             "notes": ["Each row of the sheet is one signup. Every date column is counted on its own date: a first transaction today counts today, whenever the client signed up.",
                       "“What happened to the signups” follows only the clients who signed up in the dates picked.",
@@ -1935,7 +1954,10 @@ def sgn_drill(raw, args, spec, page, cfg):
             w0 = spec["sw"]
             w1 = (date.fromisoformat(w0) + timedelta(days=6)).isoformat()
             signed = [r for r in signed if w0 <= r["date_of_account_creation"] <= w1]
-        if spec.get("cat") and spec.get("co"):
+        if spec.get("cat") and spec.get("st"):  # one cell of Client status by business type
+            k, v = spec["cat"], spec.get("v")
+            rows = [r for r in signed if (r.get(k) or "Blank") == v and (r.get("client_status") or "Blank") == spec["st"]]
+        elif spec.get("cat") and spec.get("co"):
             k, v = spec["cat"], spec.get("v")
             rows = [r for r in signed if r.get(spec["co"]) and (r.get(k) or "Blank") == v]
         elif spec.get("hs"):
