@@ -208,7 +208,7 @@ def pull(hs, cfg, progress=None):
     contacts = {}
     for r in got:
         p = r.get("properties") or {}
-        rec = {k: p.get(k) for k in CONTACT_PROPS if p.get(k) not in (None, "")}
+        rec = {k: p.get(k) for k in CONTACT_PROPS if p.get(k) not in (None, "") and k not in ("email", "client_email", "firstname", "lastname")}
         for k in list(rec):
             if k.startswith("date_") or k.endswith("_date") or k.endswith("_at") or k == "createdate":
                 rec[k] = _day(rec[k])

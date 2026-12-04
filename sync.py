@@ -103,6 +103,11 @@ class Store:
 
     # ------------------------------------------------------------------ cache file
     def _load(self):
+        for leftover in (CACHE.with_suffix(".tmp"), PARTIAL.with_suffix(".tmp")):  # from a save that was interrupted
+            try:
+                leftover.unlink(missing_ok=True)
+            except OSError:
+                pass
         if not CACHE.exists():
             return
         try:
@@ -119,6 +124,7 @@ class Store:
                 json.dump({"scope": scope, "started": started, "saved_at": now_ms(), "prog": prog, "data": data}, f, separators=(",", ":"))
             os.replace(tmp, PARTIAL)
         except OSError as e:
+            tmp.unlink(missing_ok=True)
             log.warning("Couldn’t save the pull’s progress: %s", e)
 
     def _load_partial(self, scope):
@@ -135,10 +141,14 @@ class Store:
 
     def _save(self):
         tmp = CACHE.with_suffix(".tmp")
-        with tmp.open("w", encoding="utf-8") as f:
-            json.dump(self.raw, f, separators=(",", ":"))
-        os.chmod(tmp, 0o600)
-        tmp.replace(CACHE)
+        try:
+            with tmp.open("w", encoding="utf-8") as f:
+                json.dump(self.raw, f, separators=(",", ":"))
+            os.chmod(tmp, 0o600)
+            tmp.replace(CACHE)
+        except OSError:
+            tmp.unlink(missing_ok=True)  # never leave a half-written copy taking up space
+            raise
 
     def wipe(self):
         with self.lock:
@@ -355,7 +365,10 @@ class Store:
         except Exception as e:  # keep serving the previous data and show the problem
             log.error("Pull failed: %s\n%s", type(e).__name__, traceback.format_exc(limit=3))
             self.failed_at = time.time()
-            self.set(status="error", error=f"{type(e).__name__}: the pull stopped; see the server log.", message="")
+            why = str(e) if isinstance(e, OSError) else ""
+            if isinstance(e, OSError) and getattr(e, "errno", None) == 28:
+                why = "the data volume is full (no space left on /data). Make the volume bigger in Railway, then pull again"
+            self.set(status="error", error=f"{type(e).__name__}: {why or 'the pull stopped; see the server log.'}", message="")
 
     def _spend(self, full, cfg, tz, meta):
         """Spend rows for cost per lead: daily spend from the ad platforms' APIs, plus the Google Sheet for every channel
