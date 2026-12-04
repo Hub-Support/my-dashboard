@@ -10,6 +10,7 @@ DASHBOARDS = {
     "bdm": {"title": "BDM", "blurb": "Deals per BDM: stages, pipelines, lead source, contact owner and client tier."},
     "mkt": {"title": "Marketing", "blurb": "Inbound and outbound marketing: leads, demos, deals and won by lead source, with spend and cost per lead for inbound."},
     "cad": {"title": "Activation cadence", "blurb": "The four activation cadence workflows: WhatsApp messages sent and replied to, sequence emails sent, opened and replied to, per cadence and template."},
+    "sgn": {"title": "Signups & activation", "blurb": "Signups per day and every step after it: Nafath, KYB, card orders, wallet top-ups and first transactions, from the client data sheet."},
     "adm": {"title": "Admin audit", "blurb": "Admins only: HubSpot users and permissions, logins, security activity, API use, custom properties and lists."},
     "csm": {"title": "CSM", "blurb": "CSM accounts by owner, stage, client tier and churn reason, with KYB-to-transaction activation and Monthly TPV."},
 }
@@ -1711,6 +1712,161 @@ def adm_drill(raw, args, spec, page, cfg):
     return {"total": len(items_all), "page": page, "pages": (len(items_all) + PAGE - 1) // PAGE, "items": items_all[start:start + PAGE], "named": True,
             "columns": [["created", "Last login"], ["owner", "Email"], ["kind", "Permission set"], ["source", "Primary team"], ["status", "Super admin"]]}
 
+
+# ---------------------------------------------------------------- Signups & activation
+def filter_sgn(raw, args, today, cfg):
+    import signup_data as sd
+    info = raw.get("signups") or {}
+    rows = info.get("rows") or []
+    opts = date_options("Signed up")
+    when = args.get("sgdate") if args.get("sgdate") in {o[0] for o in opts} else "this_month"
+    rng = period(args, "sgdate", when, today, cfg)
+    filters = [date_filter("sgdate", "Date", opts, when, args)]
+    for key, label in [("business_type", "Business type"), ("user_role", "User role"), ("client_status", "Client status"), ("funnel_stage", "Funnel stage"),
+                       ("product_adoption", "Product adoption"), ("code_used_at_signup", "Signup code"), ("referring_partner_name", "Referring partner")]:
+        if not any(key in r for r in rows[:50]):
+            continue
+        c = Counter()
+        for r in rows:
+            v = r.get(key)
+            for x in (v if isinstance(v, list) else [v]) or [None]:
+                c[x or "__none__"] += 1
+        filters.append({"key": key, "label": label, "multi": True, "value": picked(args, key),
+                        "options": [_opt("", f"All {label.lower()}s" if not label.endswith("s") else f"All {label.lower()}")] +
+                                   [_opt(k, "Blank" if k == "__none__" else k) for k, _ in c.most_common(60)]})
+    sel = {f["key"]: f["value"] for f in filters[1:] if f["value"]}
+
+    def ok(r):
+        for k, v in sel.items():
+            x = r.get(k)
+            if isinstance(x, list):
+                if not ((("__none__" in v) and not x) or any(y in v for y in x)):
+                    return False
+            elif not _match(x, v):
+                return False
+        return True
+    base = [r for r in rows if ok(r)]
+    return info, base, rng, when, filters
+
+
+def compute_sgn(raw, args, today, cfg):
+    import signup_data as sd
+    info, base, rng, when, filters = filter_sgn(raw, args, today, cfg)
+    blocks = []
+    if info.get("error"):
+        blocks.append({"type": "message", "tone": "error", "text": f"The signup sheet couldn’t be read: {info['error']}"})
+    if not info.get("rows"):
+        blocks.append({"type": "message", "text": "Not connected yet. Publish the data tab as CSV and add its link in Railway as SIGNUP_SHEET_CSV_URL."})
+        return {"filters": filters, "summary": [("n", 0), ("t", " signups.")], "sections": [{"id": "overview", "title": "Overview", "blocks": blocks}]}
+    cols = set(info.get("columns") or [])
+    ms = [(c, l) for c, l in sd.MILESTONES if c in cols]
+    signed = [r for r in base if r.get("date_of_account_creation") and in_range(r["date_of_account_creation"], rng)]
+    n = len(signed)
+    # events in the period, each by its own date
+    events = {c: sum(1 for r in base if r.get(c) and in_range(r[c], rng)) for c, _ in ms}
+    tile_cols = ["date_of_account_creation", "date_of_owner_nafath_verified", "date_of_kyb_approved", "date_of_card_order", "date_of_wallet_top_up", "date_of_first_transaction", "date_of_amb_rejected"]
+    tiles = [{"label": dict(ms)[c], "value": events[c], "note": "Signups in the dates picked" if c == "date_of_account_creation" else "By its own date, in the dates picked",
+              "tone": "hero" if c == "date_of_account_creation" else ("bad" if c == "date_of_amb_rejected" else ("ok" if c == "date_of_first_transaction" else None)),
+              "drill": D(ev=c)} for c in tile_cols if c in dict(ms)]
+    # per day (or week) for every milestone
+    days_in = sorted({r[c] for r in base for c, _ in ms if r.get(c) and in_range(r[c], rng)})
+    weekly = len(days_in) > 45 or not rng
+    def bucket(d0):
+        if not weekly:
+            return d0
+        x = date.fromisoformat(d0)
+        return (x - timedelta(days=(x.weekday() + 1) % 7)).isoformat()
+    per = defaultdict(Counter)
+    for r in base:
+        for c, _ in ms:
+            if r.get(c) and in_range(r[c], rng):
+                per[bucket(r[c])][c] += 1
+    unit = "week" if weekly else "day"
+    per_rows = [{"label": (f"Week of {b}" if weekly else b), **{c: per[b][c] for c, _ in ms}, "drill": D(ev="date_of_account_creation", day=b, wk="1" if weekly else "")}
+                for b in sorted(per, reverse=True)]
+    per_rows.append({"label": "Total", **{c: events[c] for c, _ in ms}, "_total": True, "drill": None})
+    chart = lambda c, title, tone: {"type": "bars", "title": title, "tone": tone,
+                                     "rows": [{"label": (b if not weekly else f"wk {b}"), "value": per[b][c], "drill": None} for b in sorted(per)][-31:]}
+    # cohort funnel: of those who signed up in the dates, how many reached each step, and how fast
+    def median(xs):
+        xs = sorted(xs)
+        return None if not xs else (xs[len(xs) // 2] if len(xs) % 2 else round((xs[len(xs) // 2 - 1] + xs[len(xs) // 2]) / 2, 1))
+    funnel = []
+    for c, l in ms:
+        reached = [r for r in signed if r.get(c)]
+        gaps = [(date.fromisoformat(r[c]) - date.fromisoformat(r["date_of_account_creation"])).days for r in reached if c != "date_of_account_creation"]
+        funnel.append({"label": l, "n": len(reached), "share": _pct2(len(reached), n), "days": median([g for g in gaps if g >= 0]) if gaps else None, "drill": D(co=c)})
+    blocks += [
+        {"type": "tiles", "title": "Signups & activation", "tiles": tiles},
+        chart("date_of_account_creation", f"Signups per {unit}", None),
+        chart("date_of_first_transaction", f"First transactions per {unit}", "ok") if "date_of_first_transaction" in cols else {"type": "message", "text": "No first-transaction column."},
+        {"type": "table", "title": f"Every date column per {unit} (each counted by its own date)", "compact": True,
+         "columns": [["label", unit.title()]] + [[c, l, "n"] for c, l in ms], "rows": per_rows},
+        {"type": "table", "title": f"What happened to the {n:,} who signed up in the dates picked", "compact": True,
+         "columns": [["label", "Step"], ["n", "Clients", "n", {}], ["share", "% of signups", "pct"], ["days", "Median days after signup", "n"]], "rows": funnel},
+    ]
+    # breakdowns of the signups in the dates
+    brk = []
+    for key, label in sd.CATEGORIES:
+        if key not in cols:
+            continue
+        c = Counter()
+        for r in signed:
+            v = r.get(key)
+            for x in (v if isinstance(v, list) else [v]) or [None]:
+                c[x or "Blank"] += 1
+        if c:
+            brk.append({"type": "bars", "title": label + (" (a client can have several)" if key in sd.MULTI else ""),
+                        "rows": [{"label": k, "value": v, "drill": D(cat=key, v=k)} for k, v in c.most_common(15)]})
+    for key, label in sd.AMOUNTS:
+        if key not in cols:
+            continue
+        b = Counter()
+        for r in signed:
+            v = r.get(key)
+            b["Blank" if v is None else "Under 50K" if v < 50_000 else "50K–500K" if v < 500_000 else "500K–5M" if v < 5_000_000 else "5M–15M" if v < 15_000_000 else "15M and above"] += 1
+        brk.append({"type": "bars", "title": f"{label} (SAR)", "rows": [{"label": k, "value": b.get(k, 0), "drill": None}
+                    for k in ["Under 50K", "50K–500K", "500K–5M", "5M–15M", "15M and above", "Blank"] if b.get(k)]})
+    read_at = info.get("read_at")
+    return {"filters": filters,
+            "summary": [("n", n), ("t", " signups and "), ("n", events.get("date_of_first_transaction", 0)), ("t", " first transactions "), ("b", _label(when, "")), ("t", ".")],
+            "sections": [{"id": "overview", "title": "Overview", "blocks": blocks},
+                         {"id": "breakdown", "title": "Breakdown of signups", "blocks": brk or [{"type": "message", "text": "No category columns in the sheet."}]}],
+            "notes": ["Each row of the sheet is one signup. Every date column is counted on its own date: a first transaction today counts today, whenever the client signed up.",
+                      "“What happened to the signups” follows only the clients who signed up in the dates picked.",
+                      "Personal columns (names, email, phone, KYC ID, CRN, national number, company name) are dropped when the sheet is read."]}
+
+
+def sgn_drill(raw, args, spec, page, cfg):
+    today = datetime.now(ZoneInfo(cfg["timezone"])).date()
+    info, base, rng, when, _ = filter_sgn(raw, args, today, cfg)
+    if spec.get("ev"):
+        c = spec["ev"]
+        rows = [r for r in base if r.get(c) and in_range(r[c], rng)]
+        if spec.get("day"):
+            d0 = spec["day"]
+            if spec.get("wk"):
+                end = (date.fromisoformat(d0) + timedelta(days=6)).isoformat()
+                rows = [r for r in rows if d0 <= r[c] <= end]
+            else:
+                rows = [r for r in rows if r[c] == d0]
+    else:
+        signed = [r for r in base if r.get("date_of_account_creation") and in_range(r["date_of_account_creation"], rng)]
+        if spec.get("co"):
+            rows = [r for r in signed if r.get(spec["co"])]
+        elif spec.get("cat"):
+            k, v = spec["cat"], spec.get("v")
+            rows = [r for r in signed if (v in r.get(k) if isinstance(r.get(k), list) else ((r.get(k) or "Blank") == v))]
+        else:
+            rows = signed
+    rows = [r for r in rows if r.get("hs_id")]
+    rows.sort(key=lambda r: r.get("date_of_account_creation") or "", reverse=True)
+    items_all = [{"id": r["hs_id"], "created": r.get("date_of_account_creation"), "owner": r.get("business_type") or "—", "kind": r.get("client_status") or "—",
+                  "source": r.get("funnel_stage") or "—", "status": r.get("date_of_first_transaction") or "—"} for r in rows]
+    start = max(0, page) * PAGE
+    return {"total": len(items_all), "page": page, "pages": (len(items_all) + PAGE - 1) // PAGE, "items": items_all[start:start + PAGE],
+            "columns": [["created", "Signed up"], ["owner", "Business type"], ["kind", "Client status"], ["source", "Funnel stage"], ["status", "First transaction"]]}
+
 # ---------------------------------------------------------------- shared
 def _label(preset, verb):
     if preset == "custom":
@@ -1722,7 +1878,7 @@ def _bars(counter):
     return [{"label": k, "value": v} for k, v in counter.most_common()]
 
 
-COMPUTE = {"sdr": compute_sdr, "bdm": compute_bdm, "csm": compute_csm, "mkt": compute_mkt, "cad": compute_cad, "adm": compute_adm}
+COMPUTE = {"sdr": compute_sdr, "bdm": compute_bdm, "csm": compute_csm, "mkt": compute_mkt, "cad": compute_cad, "adm": compute_adm, "sgn": compute_sgn}
 FILTER = {"sdr": filter_sdr, "bdm": filter_bdm, "csm": filter_csm, "mkt": filter_mkt}
 DRILL_FIELDS = {
     "sdr": {"owner", "group", "tier", "source", "status"},

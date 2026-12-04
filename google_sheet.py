@@ -1,6 +1,8 @@
 """Reads one tab of one Google Sheet with a service account (read-only). No Google libraries needed.
 
-Settings (Railway variables):
+Settings (Railway variables), either the simple way:
+  GOOGLE_SHEET_CSV_URL  the tab’s “Publish to web” CSV link (File → Share → Publish to web → the Spend tab → CSV)
+or with a service account:
   GOOGLE_SA_JSON    the service account's JSON key, pasted whole (seal it)
   GOOGLE_SHEET_ID   the long ID in the sheet's address, between /d/ and /edit
   GOOGLE_SHEET_TAB  the tab to read, default "Spend"
@@ -24,7 +26,25 @@ class SheetError(RuntimeError):
 
 
 def configured():
-    return bool(os.environ.get("GOOGLE_SA_JSON", "").strip() and os.environ.get("GOOGLE_SHEET_ID", "").strip())
+    return bool(os.environ.get("GOOGLE_SHEET_CSV_URL", "").strip()) or \
+        bool(os.environ.get("GOOGLE_SA_JSON", "").strip() and os.environ.get("GOOGLE_SHEET_ID", "").strip())
+
+
+def _read_csv_link(url):
+    """Reads a sheet tab published to the web as CSV. Only docs.google.com links are accepted."""
+    import csv
+    import io
+    if not re.match(r"^https://docs\.google\.com/spreadsheets/", url):
+        raise SheetError("GOOGLE_SHEET_CSV_URL must be the docs.google.com link from File → Share → Publish to web (CSV).")
+    r = requests.get(url, timeout=60)
+    if r.status_code in (401, 403, 404):
+        raise SheetError("The published CSV link didn’t open. Publish the Spend tab again (File → Share → Publish to web → CSV) and copy the new link.")
+    if not r.ok:
+        raise SheetError(f"Google Sheets answered {r.status_code}.")
+    if "text/html" in r.headers.get("Content-Type", ""):
+        raise SheetError("That link opens a web page, not CSV. In Publish to web, pick the Spend tab and Comma-separated values (.csv).")
+    rows = list(csv.reader(io.StringIO(r.content.decode("utf-8-sig"))))
+    return rows
 
 
 def _access_token():
@@ -48,6 +68,9 @@ def _access_token():
 
 
 def read_values():
+    link = os.environ.get("GOOGLE_SHEET_CSV_URL", "").strip()
+    if link:
+        return _read_csv_link(link)
     sheet_id = os.environ["GOOGLE_SHEET_ID"].strip()
     tab = os.environ.get("GOOGLE_SHEET_TAB", "Spend").strip() or "Spend"
     url = f"https://sheets.googleapis.com/v4/spreadsheets/{quote(sheet_id)}/values/{quote(tab)}"

@@ -11,6 +11,8 @@ import json
 import logging
 import os
 import threading
+
+import requests
 import time
 import traceback
 from datetime import datetime, timedelta, timezone
@@ -18,6 +20,7 @@ from zoneinfo import ZoneInfo
 
 import ad_spend
 import admin_audit
+import signup_data
 import cadence
 import google_sheet
 from hubspot_client import HubSpot, HubSpotError
@@ -193,7 +196,7 @@ class Store:
                 cutoff = self.synced_at() - 10 * 60_000
                 since = {"sdr": cutoff, "bdm": cutoff, "csm": cutoff}
                 dates = {"sdr": "lastmodifieddate", "bdm": "hs_lastmodifieddate", "csm": "hs_lastmodifieddate"}
-                data = {k: dict(self.raw.get(k, {})) for k in ("sdr", "bdm", "csm", "mkt", "company_tier", "unknown_daily", "seq_emails", "meetings", "deal_contacts", "tpl_subject", "wa_threads", "wa_groups", "adm")}
+                data = {k: dict(self.raw.get(k, {})) for k in ("sdr", "bdm", "csm", "mkt", "company_tier", "unknown_daily", "seq_emails", "meetings", "deal_contacts", "tpl_subject", "wa_threads", "wa_groups", "adm", "signups")}
 
             team = cfg["teams"]
             want = set(cfg["dashboards"])
@@ -275,6 +278,18 @@ class Store:
                     log.error("WhatsApp: %s", e)
                     meta["wa_error"] = str(e)
                 finished("whatsapp")
+
+            if "sgn" in want:  # the signup sheet: a published tab, read in full at every pull
+                self.set(message="Reading the signup sheet")
+                old = data.get("signups") or {}
+                if signup_data.configured():
+                    try:
+                        data["signups"] = {**signup_data.read(), "read_at": now_ms(), "error": None}
+                    except (signup_data.SheetError, requests.RequestException) as e:
+                        log.error("Signup sheet: %s", e)
+                        data["signups"] = {**old, "error": str(e)}
+                else:
+                    data["signups"] = {**old, "error": None, "unset": True}
 
             if "adm" in want:  # small and quick, so it’s read in full at every pull; each part fails on its own
                 admin_audit.pull_admin(hs, data, now_ms(), progress=lambda m: self.set(message=m))

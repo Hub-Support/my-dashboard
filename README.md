@@ -179,3 +179,11 @@ Changing `teams`, `csm_object` or `history_start` makes the next pull a full one
 | `/admin`, `/admin/users`, `/admin/users/delete` | GET, POST | admin | People, access, audit log |
 
 POSTs are refused unless they come from the app's own pages (same-origin check plus a CSRF token).
+
+
+### Google Sheet: the simple way (no Google Cloud)
+In the sheet: **File → Share → Publish to web**, pick the **Spend** tab and **Comma-separated values (.csv)**, click **Publish**, and copy the link. In Railway add **`GOOGLE_SHEET_CSV_URL`** with that link (seal it). Only docs.google.com links are accepted. The link is unguessable but works for anyone who has it, so keep it private; unpublish in the same menu to cut it off. If `GOOGLE_SHEET_CSV_URL` is set, it’s used instead of the service account.
+
+
+### Signups & activation (client data sheet)
+Publish the data tab as CSV (File → Share → Publish to web → the tab → Comma-separated values) and add the link in Railway as **`SIGNUP_SHEET_CSV_URL`**; add `sgn` to `DARB_DASHBOARD`. Personal columns are dropped when the sheet is read, but a published tab is readable by anyone with the link, so publish a tab without them, for example `=QUERY('All-Time BigQuery Data'!A:AX,"select K,L,M,O,P,Q,R,S,T,U,V,W,X,Y,Z,AA,AB,AC,AD,AE,AF,AG,AH,AI,AJ,AK,AL,AM,AO,AU",1)`. If dates are written like 03/04/2026 and the app guesses the order wrong, set `SHEET_DATE_ORDER` to `dmy` or `mdy`.

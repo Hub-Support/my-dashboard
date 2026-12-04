@@ -98,8 +98,9 @@
     // sync line
     const st = d.status || {};
     const sync = $('sync');
-    sync.classList.toggle('err', !!st.error);
-    sync.textContent = (st.synced_at ? `Data from HubSpot, pulled ${ago(st.synced_at)}.` : '') + (st.busy ? ' A new pull is running.' : '') + (st.error ? ` The last pull failed: ${st.error}` : '');
+    // Pull status lives in the admin panel; the dashboards stay clean.
+    sync.textContent = '';
+    sync.hidden = true;
 
     // sections and sidebar tabs
     const ids = d.sections.map((s) => s.id);

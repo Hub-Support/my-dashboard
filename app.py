@@ -21,7 +21,7 @@ import auth
 import cf_access
 from hubspot_client import HubSpot, HubSpotError
 import cadence
-from dashboards import DASHBOARDS, PAGE, adm_drill, cad_drill, compute, date_range, drill, email_drill
+from dashboards import DASHBOARDS, PAGE, adm_drill, cad_drill, sgn_drill, compute, date_range, drill, email_drill
 from settings import BASE, REFRESH_CHOICES, hubspot_token, load_config, save_schedule, secret_key
 from sync import Scheduler, Store
 
@@ -54,7 +54,7 @@ _results_lock = threading.Lock()
 _names = {}
 _names_lock = threading.Lock()
 _hs = None
-OBJECT_TYPE = {"sdr": ("contacts", "0-1"), "mkt": ("contacts", "0-1"), "cad": ("contacts", "0-1"), "bdm": ("deals", "0-3")}
+OBJECT_TYPE = {"sdr": ("contacts", "0-1"), "mkt": ("contacts", "0-1"), "cad": ("contacts", "0-1"), "sgn": ("contacts", "0-1"), "bdm": ("deals", "0-3")}
 
 
 def record_names(dash, ids, meta, cfg):
@@ -63,7 +63,7 @@ def record_names(dash, ids, meta, cfg):
         obj, props = cfg["csm_object"], [meta.get("csm_name_prop") or "company_name", "verified_company_name"]
     else:
         obj = OBJECT_TYPE[dash][0]
-        props = ["firstname", "lastname"] if dash in ("sdr", "mkt", "cad") else ["dealname"]
+        props = ["firstname", "lastname"] if dash in ("sdr", "mkt", "cad", "sgn") else ["dealname"]
     now = time.time()
     with _names_lock:
         missing = [i for i in ids if (obj, i) not in _names or now - _names[(obj, i)][1] > 3600]
@@ -78,7 +78,7 @@ def record_names(dash, ids, meta, cfg):
         with _names_lock:
             for rec in got:
                 p = rec.get("properties") or {}
-                if dash in ("sdr", "mkt", "cad"):
+                if dash in ("sdr", "mkt", "cad", "sgn"):
                     name = " ".join(x for x in (p.get("firstname"), p.get("lastname")) if x)
                 else:
                     name = next((p.get(k) for k in props if p.get(k)), "")
@@ -368,14 +368,16 @@ def create_app(start_sync=True):
             if page == 0:
                 auth.audit(g.email, "open_list", f"adm {json.dumps(spec, sort_keys=True)[:200]}")
             return jsonify(out)
-        if dash == "cad":
+        if dash == "sgn":
+            out = sgn_drill(raw, args, {str(k): str(v) for k, v in spec.items()}, page, g.cfg)
+        elif dash == "cad":
             out = cad_drill(raw, args, {str(k): str(v) for k, v in spec.items()}, page, g.cfg)
         elif dash == "mkt" and args.get("_tab") == "email":
             out = email_drill(raw, args, {str(k): str(v) for k, v in spec.items()}, page, g.cfg)
         else:
             out = drill(dash, raw, args, {str(k): str(v) for k, v in spec.items()}, page, g.cfg)
         names = record_names(dash, [i["id"] for i in out["items"]], raw["meta"], g.cfg)
-        fallback = {"sdr": "Contact", "mkt": "Contact", "cad": "Contact", "bdm": "Deal", "csm": "Account"}.get(dash, "Record")
+        fallback = {"sdr": "Contact", "mkt": "Contact", "cad": "Contact", "sgn": "Contact", "bdm": "Deal", "csm": "Account"}.get(dash, "Record")
         for i in out["items"]:
             i["name"] = names.get(i["id"]) or f"{fallback} {i['id']}"
             i["url"] = record_url(dash, i["id"], raw["meta"], g.cfg)
