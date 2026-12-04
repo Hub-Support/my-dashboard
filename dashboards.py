@@ -2186,6 +2186,116 @@ def _hsh_profile_section(raw, info, meta, keep):
                    "rows": [{"label": k, "value": dc.get(k, 0), "drill": D(obj="profile", cb=k)} for k in ["0", "1", "2–3", "4+"]]})
     return blocks
 
+
+def _spend_label(v):
+    return {"UNDER_100K": "Under 100K", "BETWEEN_100K_200K": "100K–200K", "OVER_200K": "Over 200K"}.get(str(v or "").strip().upper(), "Not given" if not v else str(v).replace("_", " ").title())
+
+
+def _num(v):
+    try:
+        return float(v) if v not in (None, "") else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _prof_table(title, ids, key_of, order, label, metrics, drill_obj, helps):
+    """A profile table: one row per group, with sums and averages, an overall row, and lists behind every group."""
+    g = defaultdict(list)
+    for r in ids:
+        g[key_of(r)].append(r)
+    keys = [k for k in order if k in g] + sorted(k for k in g if k not in order)
+
+    def row(lbl, sub, drill):
+        out = {"label": lbl, "n": len(sub), "drill": drill}
+        for key, _, _, get, agg in metrics:
+            vals = [get(r) for r in sub]
+            vals = [v for v in vals if v is not None]
+            out[key] = (round(sum(vals) / len(vals), 1 if agg == "avg1" else 0) if vals else None) if agg in ("avg", "avg1") else (sum(vals) if vals else 0)
+        return out
+    rows_ = [row(k, g[k], D(obj=drill_obj, grp=label, v=k)) for k in keys]
+    rows_.append({**row("All", ids, None), "_total": True})
+    return {"type": "table", "title": title, "compact": True,
+            "help_cols": {label: helps.get(label, f"The record’s {label.lower()}."), "Records": "Records in this group. Click to list them, with each record’s figures.", **{m[1]: helps.get(m[1], "") for m in metrics}},
+            "columns": [["label", label], ["n", "Records", "n", {}]] + [[m[0], m[1], m[2]] for m in metrics], "rows": rows_}
+
+
+def _contact_profile(raw, info, meta, keep):
+    companies = info.get("companies") or {}
+    ids = list(keep)
+    if not ids:
+        return [{"type": "message", "text": "No contacts to show."}]
+    c = lambda i: keep[i]
+    comp = lambda i: companies.get((c(i).get("companies") or [None])[0] or "", {})
+    tier = lambda i: comp(i).get("tier") or "No tier"
+    cap = lambda i: _num(c(i).get("cr_capital")) if _num(c(i).get("cr_capital")) is not None else comp(i).get("capital")
+    acts = lambda i: int(_num(c(i).get("num_contacted_notes")) or 0)
+    spend = lambda i: _spend_label(c(i).get("expected_monthly_spend"))
+    nd, nc, nm = (lambda i: len(c(i).get("deals") or [])), (lambda i: len(c(i).get("companies") or [])), (lambda i: len(c(i).get("csm") or []))
+    n = len(ids)
+    sum_ = lambda f: sum(f(i) for i in ids)
+    never = sum(1 for i in ids if acts(i) == 0)
+    helps = {"Client tier": "The client tier of the contact’s company.", "Average CR capital": "Average CR capital of the contacts that have one (the contact’s CR capital, or its company’s).",
+             "Deals": "Deals linked to these contacts.", "Companies": "Companies linked to these contacts.", "CSM records": "CSM records linked to these contacts.",
+             "Activities": "Calls, chats, emails, meetings, SMS and WhatsApp logged on these contacts (Number of times contacted).",
+             "Activities per contact": "Activities ÷ contacts.", "Never contacted": "Contacts with no activity logged.",
+             "Monthly spend": "Expected Monthly Spend: the band the client gave at onboarding."}
+    metrics = [("cap", "Average CR capital", "sar", cap, "avg"), ("deals", "Deals", "n", nd, "sum"), ("comps", "Companies", "n", nc, "sum"),
+               ("csm", "CSM records", "n", nm, "sum"), ("acts", "Activities", "n", acts, "sum"), ("acts_avg", "Activities per contact", "n", acts, "avg1"),
+               ("never", "Never contacted", "n", lambda i: 1 if acts(i) == 0 else 0, "sum")]
+    caps = sorted(v for v in (cap(i) for i in ids) if v is not None)
+    blocks = [{"type": "tiles", "title": "Contact profile", "tiles": [
+        {"label": "Contacts", "value": n, "note": f"{sum(1 for i in ids if tier(i) != 'No tier'):,} with a client tier (from their company)", "tone": "hero", "drill": D(obj="cprofile")},
+        {"label": "Deals", "value": sum_(nd), "note": f"{sum_(nd) / n:.1f} per contact"},
+        {"label": "Companies", "value": sum_(nc), "note": f"{sum_(nc) / n:.1f} per contact"},
+        {"label": "CSM records", "value": sum_(nm), "note": f"{sum_(nm) / n:.1f} per contact"},
+        {"label": "Activities", "value": sum_(acts), "note": f"{sum_(acts) / n:.1f} per contact"},
+        {"label": "Never contacted", "value": never, "note": f"{_pct2(never, n) or 0}% of contacts", "tone": "bad" if never else "ok", "drill": D(obj="cprofile", act="0")},
+        {"label": "Median CR capital", "value": round(caps[len(caps) // 2]) if caps else None, "fmt": "sar", "note": f"{len(caps):,} contacts have a CR capital"}]}]
+    tiers = sorted({tier(i) for i in ids} - {"No tier"})
+    blocks.append(_prof_table("By client tier", ids, tier, tiers + ["No tier"], "Client tier", metrics, "cprofile", helps))
+    blocks.append(_prof_table("By CR capital", ids, lambda i: _capital_band(cap(i)), CAPITAL_BANDS, "CR capital band", metrics, "cprofile", helps))
+    blocks.append(_prof_table("By monthly spend", ids, spend, ["Over 200K", "100K–200K", "Under 100K", "Not given"], "Monthly spend", metrics, "cprofile", helps))
+    return blocks
+
+
+def _csm_profile(raw, info, meta, keep):
+    import hs_health
+    recs = info.get("csms") or {}
+    ev = _hsh_obj(raw)["csms"]
+    ids = [r for r in recs if not ev[r]["contact"] or ev[r]["contact"] in keep]
+    if not ids:
+        return [{"type": "message", "text": "No CSM records were read from HubSpot."}]
+    x = lambda r: recs[r]
+    n = len(ids)
+    g = lambda key: (lambda r: x(r).get(key) or 0)
+    has_acts = any("n_activities" in x(r) for r in ids)
+    sum_ = lambda key: sum(x(r).get(key) or 0 for r in ids)
+    tpv_total = sum(x(r).get("tpv") or 0 for r in ids)
+    helps = {"Client tier": "The CSM record’s Client Tier.", "CSM stage": "The CSM record’s stage.", "KYB status": "The client’s KYB Status (Client status) on the CSM record.",
+             "Average CR capital": "Average CR Capital (SAR) of the records that have one.", "Monthly TPV": "Total Monthly TPV of these records.",
+             "Deals": "Deals linked to these CSM records.", "Companies": "Companies linked to these CSM records.", "Contacts": "Contacts linked to these CSM records.",
+             "Activities": "Calls, emails, meetings, notes and tasks linked to these CSM records."}
+    metrics = [("cap", "Average CR capital", "sar", lambda r: x(r).get("capital"), "avg"), ("tpv", "Monthly TPV", "sar", lambda r: x(r).get("tpv"), "sum"),
+               ("deals", "Deals", "n", g("n_deals"), "sum"), ("comps", "Companies", "n", g("n_companies"), "sum"), ("cons", "Contacts", "n", g("n_contacts"), "sum")]
+    if has_acts:
+        metrics.append(("acts", "Activities", "n", g("n_activities"), "sum"))
+    tiles = [{"label": "CSM records", "value": n, "note": f"{sum(1 for r in ids if x(r).get('tier')):,} with a client tier", "tone": "hero", "drill": D(obj="mprofile")},
+             {"label": "Monthly TPV", "value": round(tpv_total), "fmt": "sar", "note": f"{sum(1 for r in ids if x(r).get('tpv')):,} records with TPV"},
+             {"label": "Deals", "value": sum_("n_deals"), "note": f"{sum_('n_deals') / n:.1f} per record"},
+             {"label": "Companies", "value": sum_("n_companies"), "note": f"{sum_('n_companies') / n:.1f} per record"},
+             {"label": "Contacts", "value": sum_("n_contacts"), "note": f"{sum_('n_contacts') / n:.1f} per record"}]
+    if has_acts:
+        none = sum(1 for r in ids if not x(r).get("n_activities"))
+        tiles += [{"label": "Activities", "value": sum_("n_activities"), "note": f"{sum_('n_activities') / n:.1f} per record"},
+                  {"label": "No activity", "value": none, "note": f"{_pct2(none, n) or 0}% of records", "tone": "bad" if none else "ok", "drill": D(obj="mprofile", act="0")}]
+    blocks = [{"type": "tiles", "title": "CSM profile", "tiles": tiles}]
+    stage_order = [hs_health.CSM_STAGES[k] for k in hs_health.CSM_STAGES] + ["No stage"]
+    blocks.append(_prof_table("By CSM stage", ids, lambda r: hs_health.CSM_STAGES.get(x(r).get("stage"), x(r).get("stage") or "No stage"), stage_order, "CSM stage", metrics, "mprofile", helps))
+    tiers = sorted({x(r).get("tier") for r in ids if x(r).get("tier")})
+    blocks.append(_prof_table("By client tier", ids, lambda r: x(r).get("tier") or "No tier", tiers + ["No tier"], "Client tier", metrics, "mprofile", helps))
+    blocks.append(_prof_table("By KYB status", ids, lambda r: x(r).get("kyb") or "Blank", ["ACTIVE", "PENDING", "SUSPENDED", "REJECTED", "OFFBOARDED", "Blank"], "KYB status", metrics, "mprofile", helps))
+    return blocks
+
 def compute_hsh(raw, args, today, cfg):
     import hs_health
     info, meta, keep, filters, when = filter_hsh(raw, args, today, cfg)
@@ -2252,10 +2362,12 @@ def compute_hsh(raw, args, today, cfg):
     return {"filters": filters,
             "summary": [("n", n), ("t", " synced contacts; "), ("n", n - healthy), ("t", " fail at least one check.")],
             "sections": [{"id": "contacts", "title": "Contacts", "blocks": blocks},
+                         {"id": "cprofile", "title": "Contact profile", "blocks": _contact_profile(raw, info, meta, keep)},
                          {"id": "companies", "title": "Companies", "blocks": _hsh_object_section(raw, info, meta, keep, "companies", "Companies with a client ID or CRN, or linked to a synced contact", "companies", "company")},
                          {"id": "profile", "title": "Company profile", "blocks": _hsh_profile_section(raw, info, meta, keep)},
                          {"id": "deals", "title": "Deals", "blocks": _hsh_object_section(raw, info, meta, keep, "deals", "Deals in the BD pipeline", "deals", "deal")},
-                         {"id": "csm", "title": "CSM", "blocks": _hsh_object_section(raw, info, meta, keep, "csms", "CSM records", "CSM records", "CSM record")}],
+                         {"id": "csm", "title": "CSM", "blocks": _hsh_object_section(raw, info, meta, keep, "csms", "CSM records", "CSM records", "CSM record")},
+                         {"id": "mprofile", "title": "CSM profile", "blocks": _csm_profile(raw, info, meta, keep)}],
             "notes": ["Companies, Deals and CSM follow the page filters through their linked contact; records with no synced contact are always included.",
                       "Contacts managed by the BigQuery → HubSpot sync: every contact with a KYC ID. They’re read in full, with their company, deal and CSM links, at every pull.",
                       "A deal is expected once the contact has an account (an account created date or a client ID). A CSM record is expected once KYB is approved or the client is ACTIVE, and never while the client is PENDING.",
@@ -2267,6 +2379,59 @@ def hsh_drill(raw, args, spec, page, cfg):
     today = datetime.now(ZoneInfo(cfg["timezone"])).date()
     info, meta, keep, _, _ = filter_hsh(raw, args, today, cfg)
     obj = spec.get("obj")
+    if obj == "cprofile":
+        companies = info.get("companies") or {}
+        comp = lambda i: companies.get((keep[i].get("companies") or [None])[0] or "", {})
+        cap = lambda i: _num(keep[i].get("cr_capital")) if _num(keep[i].get("cr_capital")) is not None else comp(i).get("capital")
+        acts = lambda i: int(_num(keep[i].get("num_contacted_notes")) or 0)
+        spend = lambda i: _spend_label(keep[i].get("expected_monthly_spend"))
+        ids = list(keep)
+        grp, v = spec.get("grp"), spec.get("v")
+        if grp == "Client tier":
+            ids = [i for i in ids if (comp(i).get("tier") or "No tier") == v]
+        elif grp == "CR capital band":
+            ids = [i for i in ids if _capital_band(cap(i)) == v]
+        elif grp == "Monthly spend":
+            ids = [i for i in ids if spend(i) == v]
+        if spec.get("act") == "0":
+            ids = [i for i in ids if acts(i) == 0]
+        ids.sort(key=lambda i: cap(i) or 0, reverse=True)
+        items_all = [{"id": i, "owner": _owner_name(meta, keep[i].get("hubspot_owner_id")), "tier": comp(i).get("tier") or "—", "capital": cap(i),
+                      "deals": len(keep[i].get("deals") or []), "comps": len(keep[i].get("companies") or []), "csm": len(keep[i].get("csm") or []),
+                      "acts": acts(i), "spend": spend(i), "status": keep[i].get("client_status") or "—"} for i in ids]
+        start = max(0, page) * PAGE
+        return {"total": len(items_all), "page": page, "pages": (len(items_all) + PAGE - 1) // PAGE, "items": items_all[start:start + PAGE],
+                "note": "Sorted by CR capital, largest first.", "sorted": True,
+                "columns": [["owner", "Owner"], ["tier", "Client tier"], ["capital", "CR capital", "sar"], ["deals", "Deals", "n"], ["comps", "Companies", "n"],
+                            ["csm", "CSM records", "n"], ["acts", "Activities", "n"], ["spend", "Monthly spend"], ["status", "Client status"]]}
+    if obj == "mprofile":
+        recs = info.get("csms") or {}
+        ev = _hsh_obj(raw)["csms"]
+        ids = [r for r in recs if not ev[r]["contact"] or ev[r]["contact"] in keep]
+        grp, v = spec.get("grp"), spec.get("v")
+        if grp == "CSM stage":
+            ids = [r for r in ids if hs_health.CSM_STAGES.get(recs[r].get("stage"), recs[r].get("stage") or "No stage") == v]
+        elif grp == "Client tier":
+            ids = [r for r in ids if (recs[r].get("tier") or "No tier") == v]
+        elif grp == "KYB status":
+            ids = [r for r in ids if (recs[r].get("kyb") or "Blank") == v]
+        if spec.get("act") == "0":
+            ids = [r for r in ids if not recs[r].get("n_activities")]
+        portal = meta.get("portal") or str(cfg.get("portal_id") or "")
+        type_id = meta.get("csm_type") or cfg.get("csm_type_id")
+        ids.sort(key=lambda r: recs[r].get("tpv") or 0, reverse=True)
+        items_all = [{"id": r, "name": recs[r].get("name") or f"CSM record {r}", "url": f"https://app.hubspot.com/contacts/{portal}/record/{type_id}/{r}" if portal and type_id else None,
+                      "owner": _owner_name(meta, recs[r].get("owner")), "cid": recs[r].get("client_id") or "—",
+                      "stage": hs_health.CSM_STAGES.get(recs[r].get("stage"), recs[r].get("stage") or "—"), "kyb": recs[r].get("kyb") or "—",
+                      "tier": recs[r].get("tier") or "—", "capital": recs[r].get("capital"), "tpv": recs[r].get("tpv"),
+                      "spend": _spend_label(recs[r].get("spend_band")), "deals": recs[r].get("n_deals", "—"),
+                      "comps": recs[r].get("n_companies", "—"), "cons": recs[r].get("n_contacts", "—"), "acts": recs[r].get("n_activities", "—")} for r in ids]
+        start = max(0, page) * PAGE
+        return {"total": len(items_all), "page": page, "pages": (len(items_all) + PAGE - 1) // PAGE, "items": items_all[start:start + PAGE], "named": True,
+                "note": "Sorted by Monthly TPV, largest first.", "sorted": True,
+                "columns": [["owner", "Owner"], ["cid", "Client ID"], ["stage", "Stage"], ["kyb", "KYB status"], ["tier", "Client tier"], ["capital", "CR capital", "sar"],
+                            ["tpv", "Monthly TPV", "sar"], ["spend", "Expected spend"], ["deals", "Deals", "n"], ["comps", "Companies", "n"],
+                            ["cons", "Contacts", "n"], ["acts", "Activities", "n"]]}
     if obj == "profile":
         recs = info.get("companies") or {}
         ev = _hsh_obj(raw)["companies"]

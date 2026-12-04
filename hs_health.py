@@ -21,12 +21,14 @@ CONTACT_PROPS = ["kyc_id", "client_id", "national_unified_number", "verified_com
                  "mcc_categories", "code_used_at_signup", "referring_partner_name", "assigned_partner_code",
                  "date_of_account_creation", "date_of_owner_nafath_verified", "date_of_kyb_approved", "date_of_amb_rejected",
                  "date_of_card_order", "expense_card_order_date", "date_of_wallet_top_up", "wallet_top_up_approved_date",
-                 "date_of_first_transaction", "last_transaction_date", "registration_date", "client_status_changed_at"]
+                 "date_of_first_transaction", "last_transaction_date", "registration_date", "client_status_changed_at", "num_contacted_notes"]
 
 COMPANY_PROPS = ["name", "hubspot_owner_id", "client_id", "crn__commercial_registration_number", "funnel_stage", "createdate",
                  "client_tier", "cr_capital_sar", "num_associated_deals", "num_associated_contacts", "num_contacted_notes", "notes_last_updated"]
 DEAL_PROPS = ["dealname", "dealstage", "hubspot_owner_id", "client_id", "crn", "createdate"]
-CSM_PROPS = ["company_name", "verified_company_name", "csm_stage", "hubspot_owner_id", "client_id", "crn__commercial_registration_number", "hs_createdate"]
+CSM_PROPS = ["company_name", "verified_company_name", "csm_stage", "hubspot_owner_id", "client_id", "crn__commercial_registration_number", "hs_createdate",
+             "client_tier", "cr_capital_sar", "capital_sar", "monthly_tpv", "expected_monthly_spend", "client_status"]
+ENGAGEMENTS = ["calls", "emails", "meetings", "notes", "tasks"]
 
 # The BD pipeline and its stages (from HubSpot)
 BD_PIPELINE = "906548633"
@@ -270,11 +272,41 @@ def pull(hs, cfg, progress=None):
         try:
             for r in hs.search(csm_obj, [], CSM_PROPS, "hs_createdate", 0):
                 p = r.get("properties") or {}
+                def num(k):
+                    try:
+                        return float(p.get(k)) if p.get(k) not in (None, "") else None
+                    except ValueError:
+                        return None
                 csms[str(r["id"])] = {"name": p.get("verified_company_name") or p.get("company_name"), "stage": p.get("csm_stage"),
                                       "owner": p.get("hubspot_owner_id"), "client_id": _id(p.get("client_id")),
-                                      "crn": _id(p.get("crn__commercial_registration_number")), "created": _day(p.get("hs_createdate"))}
+                                      "crn": _id(p.get("crn__commercial_registration_number")), "created": _day(p.get("hs_createdate")),
+                                      "tier": p.get("client_tier") or None, "capital": num("cr_capital_sar") if num("cr_capital_sar") is not None else num("capital_sar"),
+                                      "tpv": num("monthly_tpv"), "spend_band": p.get("expected_monthly_spend") or None, "kyb": p.get("client_status") or None}
         except Exception:
             csms = {}
+        if csms:  # links and activities of each CSM record; each part can fail on its own
+            say(f"HubSpot health: linking {len(csms):,} CSM records")
+            cids = list(csms)
+            for key, to in (("n_companies", "companies"), ("n_deals", "deals"), ("n_contacts", "contacts")):
+                try:
+                    got = hs.associations(csm_obj, to, cids)
+                    for x in cids:
+                        csms[x][key] = len(got.get(x, []))
+                except Exception:
+                    pass
+            acts = Counter()
+            ok = False
+            for to in ENGAGEMENTS:
+                try:
+                    got = hs.associations(csm_obj, to, cids)
+                    ok = True
+                    for x, lst in got.items():
+                        acts[x] += len(lst)
+                except Exception:
+                    pass
+            if ok:
+                for x in cids:
+                    csms[x]["n_activities"] = acts.get(x, 0)
     return {"contacts": contacts, "companies": companies, "deals": deals, "csms": csms, "csm_available": to_csm is not None}
 
 

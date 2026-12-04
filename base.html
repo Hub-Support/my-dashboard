@@ -4,13 +4,13 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="csrf" content="{{ csrf }}">
-  <title>{% block title %}Darb dashboards{% endblock %}</title>
+  <title>{% block title %}Darb RevOps{% endblock %}</title>
   <link rel="stylesheet" href="{{ url_for('static', filename='app.css', v=v) }}">
 </head>
 <body>
   <div class="shell">
     <aside class="side">
-      <a class="brand" href="{{ url_for('home') }}"><span class="mark" aria-hidden="true">D</span><span><b>Darb</b><small>Sales dashboards</small></span></a>
+      <a class="brand" href="{{ url_for('home') }}"><span class="mark" aria-hidden="true">D</span><span><b>Darb</b><small>RevOps dashboards</small></span></a>
       {% if user %}
       <nav class="nav" aria-label="Dashboards">
         <p class="navlabel">Dashboards</p>

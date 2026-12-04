@@ -1,4 +1,4 @@
-# Darb sales dashboards
+# Darb RevOps dashboards
 
 A small self-hosted web app with three dashboards (SDR, BDM, CSM), read from HubSpot with one read-only key. People sign in to the app itself, so they need neither a Claude account nor a HubSpot seat. Admins decide who can open which dashboard.
 

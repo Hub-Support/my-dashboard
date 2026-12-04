@@ -1,4 +1,4 @@
-"""Darb sales dashboards: SDR, BDM and CSM, read live from a local cache of HubSpot data.
+"""Darb RevOps dashboards: SDR, BDM and CSM, read live from a local cache of HubSpot data.
 
 Run for development:   HUBSPOT_TOKEN=... FLASK_SECRET_KEY=... python app.py
 Run in production:     gunicorn -w 1 --threads 4 -b 127.0.0.1:5005 'app:create_app()'
