@@ -1872,8 +1872,8 @@ def compute_sgn(raw, args, today, cfg):
         g = defaultdict(Counter)
         for r in signed:
             g[r.get(key) or "Blank"][hs_state(r)] += 1
-        return [{"label": k, **{f"s{i}": v.get(o, 0) for i, o in enumerate(order[:4])}, "drill": None} for k, v in sorted(g.items(), key=lambda kv: -sum(kv[1].values()))]
-    hs_cols = lambda t: [["label", t]] + [[f"s{i}", o, "n"] for i, o in enumerate(order[:4])]
+        return [{"label": k, **{f"s{i}": v.get(o, 0) for i, o in enumerate(order[:4])}, "drill": D(cat=key, v=k)} for k, v in sorted(g.items(), key=lambda kv: -sum(kv[1].values()))]
+    hs_cols = lambda t: [["label", t]] + [[f"s{i}", o, "n", {"hs": o}] for i, o in enumerate(order[:4])]
     hs_blocks = []
     if info.get("check_error"):
         hs_blocks.append({"type": "message", "tone": "error", "text": f"The check against HubSpot failed: {info['check_error']}"})
@@ -1918,6 +1918,9 @@ def sgn_drill(raw, args, spec, page, cfg):
             k, v = spec["cat"], spec.get("v")
             rows = [r for r in signed if r.get(spec["co"]) and (r.get(k) or "Blank") == v]
         elif spec.get("hs"):
+            if spec.get("cat"):  # one business type or client status of the In HubSpot tables
+                k, v = spec["cat"], spec.get("v")
+                signed = [r for r in signed if (r.get(k) or "Blank") == v]
             chk = info.get("hs_check") or {}
             def st(r):
                 if not r.get("hs_id"):
