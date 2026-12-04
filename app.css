@@ -252,3 +252,16 @@ details.msel > summary:focus-visible { outline: 2px solid var(--silver); outline
 .sched { display: flex; flex-wrap: wrap; gap: 14px; align-items: flex-end; }
 .sched label { display: flex; flex-direction: column; gap: 6px; font-size: 13px; color: var(--muted); }
 .sched select { font: inherit; font-size: 14px; color: var(--text); background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; min-width: 200px; }
+
+/* ---------- line charts ---------- */
+.linewrap { width: 100%; overflow-x: auto; }
+.linesvg { width: 100%; min-width: 560px; height: auto; display: block; }
+.linesvg .grid { stroke: var(--line); stroke-width: 1; }
+.linesvg .axis { fill: var(--muted); font-size: 12px; }
+.linesvg .ln { fill: none; stroke-width: 2.5; stroke-linejoin: round; stroke-linecap: round; }
+.linesvg .pt { stroke: var(--panel); stroke-width: 1.5; }
+.linesvg .ln-ok { stroke: var(--ok); } .linesvg .pt.ln-ok { fill: var(--ok); }
+.linesvg .ln-warn { stroke: var(--warn); } .linesvg .pt.ln-warn { fill: var(--warn); }
+.linesvg .ln-slate { stroke: var(--slate); } .linesvg .pt.ln-slate { fill: var(--slate); }
+.linesvg .ln-bad { stroke: var(--bad); } .linesvg .pt.ln-bad { fill: var(--bad); }
+.linesvg .ln-silver { stroke: var(--silver-2); } .linesvg .pt.ln-silver { fill: var(--silver-2); }

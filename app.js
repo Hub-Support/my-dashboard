@@ -127,8 +127,8 @@
       for (const b of s.blocks) {
         if (b.type === 'tiles') { grid = null; sec.append(el('h2', 'blocktitle', b.title), tiles(b.tiles)); continue; }
         if (b.type === 'message') { grid = null; sec.append(el('p', 'msg' + (b.tone ? ' ' + b.tone : ''), b.text)); continue; }
-        const card = b.type === 'table' ? table(b) : b.type === 'stack' ? stack(b) : b.type === 'pie' ? pie(b) : bars(b);
-        if (b.type === 'table') { grid = null; sec.append(card); continue; }
+        const card = b.type === 'table' ? table(b) : b.type === 'stack' ? stack(b) : b.type === 'pie' ? pie(b) : b.type === 'lines' ? lines(b) : bars(b);
+        if (b.type === 'table' || b.type === 'lines') { grid = null; sec.append(card); continue; }
         const kind = b.type === 'pie' ? 'grid pies' : 'grid';
         if (!grid || grid.className !== kind) { grid = el('div', kind); sec.append(grid); }
         grid.append(card);
@@ -290,6 +290,44 @@
     legend.append(tb);
     box.append(svg, legend);
     card.append(box);
+    return card;
+  }
+
+  // A line chart: one line per series over the x labels (weeks), with each point’s value on hover.
+  function lines(b) {
+    const card = el('div', 'card linecard');
+    card.append(el('h3', null, b.title));
+    const lg = el('div', 'legend');
+    for (const sr of b.series) { const it = el('span'); it.append(el('i', 'sw c-' + sr.tone), document.createTextNode(' ' + sr.name)); lg.append(it); }
+    card.append(lg);
+    const W = 900, H = 280, L = 44, R = 12, T = 12, B = 46;
+    const n = b.labels.length;
+    const max = Math.max(1, ...b.series.flatMap((sr) => sr.values));
+    const step = Math.pow(10, Math.floor(Math.log10(max)));
+    const top = Math.ceil(max / step) * step;
+    const x = (i) => L + (n === 1 ? (W - L - R) / 2 : i * (W - L - R) / (n - 1));
+    const y = (v) => T + (H - T - B) * (1 - v / top);
+    const NS = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(NS, 'svg');
+    svg.setAttribute('viewBox', `0 0 ${W} ${H}`); svg.setAttribute('class', 'linesvg'); svg.setAttribute('role', 'img');
+    svg.setAttribute('aria-label', b.title);
+    const mk = (tag, attrs, text) => { const e = document.createElementNS(NS, tag); for (const k in attrs) e.setAttribute(k, attrs[k]); if (text != null) e.textContent = text; return e; };
+    for (let k = 0; k <= 4; k++) {
+      const v = top * k / 4;
+      svg.append(mk('line', { x1: L, x2: W - R, y1: y(v), y2: y(v), class: 'grid' }));
+      svg.append(mk('text', { x: L - 6, y: y(v) + 4, 'text-anchor': 'end', class: 'axis' }, fmt(Math.round(v))));
+    }
+    const every = Math.max(1, Math.ceil(n / 12));
+    b.labels.forEach((lab, i) => { if (i % every === 0 || i === n - 1) svg.append(mk('text', { x: x(i), y: H - B + 18, 'text-anchor': 'middle', class: 'axis' }, lab)); });
+    for (const sr of b.series) {
+      svg.append(mk('polyline', { points: sr.values.map((v, i) => `${x(i)},${y(v)}`).join(' '), class: 'ln ln-' + sr.tone }));
+      sr.values.forEach((v, i) => {
+        const c = mk('circle', { cx: x(i), cy: y(v), r: 3.5, class: 'pt ln-' + sr.tone });
+        c.append(mk('title', {}, `${sr.name}, ${b.labels[i]}: ${fmt(v)}`));
+        svg.append(c);
+      });
+    }
+    const wrap = el('div', 'linewrap'); wrap.append(svg); card.append(wrap);
     return card;
   }
 

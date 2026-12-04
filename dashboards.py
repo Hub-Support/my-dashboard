@@ -1829,6 +1829,31 @@ def compute_sgn(raw, args, today, cfg):
              "rows": [{"label": r["label"], "value": r["ft_rate"] or 0, "drill": None} for r in rows_]},
             {"type": "table", "title": f"{title}: how far the signups got", "compact": True, "columns": cols_, "rows": rows_ + [tot]},
         ]
+    # Weekly trend: each event counted in the week it happened (Sunday–Saturday)
+    def wk(d0):
+        x = date.fromisoformat(d0)
+        return (x - timedelta(days=(x.weekday() + 1) % 7)).isoformat()
+    trend_cols = [("date_of_account_creation", "Signups", "slate"), ("date_of_wallet_top_up", "Wallet top-ups", "warn"),
+                  ("date_of_first_transaction", "First transactions", "ok"), ("last_transaction_date", "Last transactions", "bad")]
+    trend_cols = [t for t in trend_cols if t[0] in cols]
+    tw = defaultdict(Counter)
+    for r in base:
+        for c, _, _ in trend_cols:
+            if r.get(c) and in_range(r[c], rng):
+                tw[wk(r[c])][c] += 1
+    weeks_sorted = sorted(tw)
+    lab = lambda w: date.fromisoformat(w).strftime("%d %b")
+    wrows = [{"label": f"{date.fromisoformat(w).strftime('%d %b')} – {(date.fromisoformat(w) + timedelta(days=6)).strftime('%d %b %Y')}",
+              **{c: tw[w][c] for c, _, _ in trend_cols}, "drill": None, "_w": w} for w in reversed(weeks_sorted)]
+    for r in wrows:
+        r["drill"] = D(ev="date_of_account_creation", day=r.pop("_w"), wk="1")
+    wrows.append({"label": "Total", **{c: sum(tw[w][c] for w in weeks_sorted) for c, _, _ in trend_cols}, "_total": True, "drill": None})
+    weekly_blocks = [
+        {"type": "lines", "title": "Week by week", "labels": [lab(w) for w in weeks_sorted],
+         "series": [{"name": nm, "tone": tone, "values": [tw[w][c] for w in weeks_sorted]} for c, nm, tone in trend_cols]},
+        {"type": "table", "title": "Week by week (each counted in the week it happened)", "compact": True,
+         "columns": [["label", "Week (Sun–Sat)"]] + [[c, nm, "n", {"ev": c}] for c, nm, _ in trend_cols], "rows": wrows},
+    ] if weeks_sorted else [{"type": "message", "text": "Nothing happened in the dates picked."}]
     # In HubSpot: is each signup’s record really there?
     chk = info.get("hs_check") or {}
     def hs_state(r):
@@ -1861,6 +1886,7 @@ def compute_sgn(raw, args, today, cfg):
     return {"filters": filters,
             "summary": [("n", n), ("t", " signups and "), ("n", events.get("date_of_first_transaction", 0)), ("t", " first transactions "), ("b", _label(when, "")), ("t", ".")],
             "sections": [{"id": "overview", "title": "Overview", "blocks": blocks},
+                         {"id": "weekly", "title": "Week by week", "blocks": weekly_blocks},
                          {"id": "btype", "title": "Business type", "blocks": report("business_type", "Business type") if "business_type" in cols else [{"type": "message", "text": "No business_type column."}]},
                          {"id": "status", "title": "Client status", "blocks": report("client_status", "Client status") if "client_status" in cols else [{"type": "message", "text": "No client_status column."}]},
                          {"id": "hubspot", "title": "In HubSpot", "blocks": hs_blocks}],
@@ -1884,6 +1910,10 @@ def sgn_drill(raw, args, spec, page, cfg):
                 rows = [r for r in rows if r[c] == d0]
     else:
         signed = [r for r in base if r.get("date_of_account_creation") and in_range(r["date_of_account_creation"], rng)]
+        if spec.get("sw"):  # one signup week
+            w0 = spec["sw"]
+            w1 = (date.fromisoformat(w0) + timedelta(days=6)).isoformat()
+            signed = [r for r in signed if w0 <= r["date_of_account_creation"] <= w1]
         if spec.get("cat") and spec.get("co"):
             k, v = spec["cat"], spec.get("v")
             rows = [r for r in signed if r.get(spec["co"]) and (r.get(k) or "Blank") == v]
