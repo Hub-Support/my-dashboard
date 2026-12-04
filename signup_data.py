@@ -106,7 +106,10 @@ def parse(text):
             elif h in MULTI:
                 rec[h] = [x.strip() for x in v.split(";") if x.strip()]
             elif h in {a for a, _ in AMOUNTS}:
-                rec[h] = _amount(v)
+                if re.search(r"[A-Za-z]{2,}", v):  # a band such as BETWEEN_100K_200K, not a number
+                    rec[h], rec[h + "_band"] = None, v.replace("_", " ").title()
+                else:
+                    rec[h] = _amount(v)
             elif h == "hubspot record id":
                 rec["hs_id"] = re.sub(r"\D", "", v.split(".")[0]) or None
             else:
