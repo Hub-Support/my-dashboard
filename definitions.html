@@ -140,6 +140,17 @@
   </section>
 
   <section class="card">
+    <h2>HubSpot health: Companies, Deals and CSM</h2>
+    <dl>
+      <dt>Which records</dt><dd>Companies with a client ID or CRN, or linked to a synced contact; every deal in the BD pipeline; every CSM record. Each is checked against the synced contact linked to it.</dd>
+      <dt>Stage rules</dt><dd>From the linked contact, in this order. Rejected (or AML rejected): deal in Close lost or ANB/AML/KYB Rejected, CSM in Customer Lost. Suspended: deal in KYB Suspended. KYB pending: deal in KYB Complete/Pending Approval, and no CSM record. First transaction made: deal in Active Customer / First Transaction made, CSM in Active/Healthy or a churn stage. Wallet top-up approved: Wallet Top Up and Wallet Funded. Card ordered: Card Order and First Card Ordered. KYB approved or ACTIVE: KYB Approved in both. Account created only: deal in Account Created, and no CSM record yet.</dd>
+      <dt>Company funnel stage</dt><dd>The company’s Funnel Stage should match its contact’s.</dd>
+      <dt>Client ID and CRN</dt><dd>Each client ID and CRN should appear on exactly one company, one BD deal and one CSM record. Deals still in a demo stage (before Account Created) aren’t expected to have them yet.</dd>
+      <dt>No synced contact</dt><dd>No contact with a KYC ID is linked to the record (for deals, only from Account Created on).</dd>
+    </dl>
+  </section>
+
+  <section class="card">
     <h2>Admin audit</h2>
     <dl>
       <dt>Who can see it</dt><dd>Admins of these dashboards only, whatever is ticked for other people.</dd>

@@ -370,6 +370,8 @@ def create_app(start_sync=True):
             return jsonify(out)
         if dash == "hsh":
             out = hsh_drill(raw, args, {str(k): str(v) for k, v in spec.items()}, page, g.cfg)
+            if out.get("named"):
+                return jsonify(out)
         elif dash == "sgn":
             out = sgn_drill(raw, args, {str(k): str(v) for k, v in spec.items()}, page, g.cfg)
             if out.get("named"):

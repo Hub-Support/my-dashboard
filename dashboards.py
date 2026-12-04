@@ -2036,8 +2036,69 @@ def _hsh_eval(raw):
     key = (info.get("read_at"), (raw.get("signups") or {}).get("read_at"))
     if _HSH_CACHE.get("key") != key:
         _HSH_CACHE.clear()
-        _HSH_CACHE.update(key=key, ev=hs_health.evaluate(info, (raw.get("signups") or {}).get("rows")))
+        _HSH_CACHE.update(key=key, ev=hs_health.evaluate(info, (raw.get("signups") or {}).get("rows")), obj=hs_health.evaluate_objects(info))
     return _HSH_CACHE["ev"]
+
+
+def _hsh_obj(raw):
+    _hsh_eval(raw)
+    return _HSH_CACHE["obj"]
+
+
+def _hsh_object_section(raw, info, meta, keep, obj, title, noun):
+    """One report for companies, BD deals or CSM records: checks, stage rules and owners."""
+    import hs_health
+    recs = info.get(obj) or {}
+    ev = _hsh_obj(raw)[obj]
+    # follow the page filters through the linked contact; records with no synced contact stay in
+    ids = [rid for rid in recs if not ev[rid]["contact"] or ev[rid]["contact"] in keep]
+    n = len(ids)
+    if not recs:
+        return [{"type": "message", "text": f"No {noun} were read from HubSpot." + (" The private app needs read access to the CSM object." if obj == "csms" else "")}]
+    checks = hs_health.OBJECT_CHECKS[obj]
+    cnt = Counter(k for rid in ids for k in ev[rid]["fails"])
+    healthy = sum(1 for rid in ids if not ev[rid]["fails"])
+    main = [k for k, _, _ in checks][:4]
+    lab = {k: l for k, l, _ in checks}
+    blocks = [{"type": "tiles", "title": title, "tiles": [
+        {"label": noun.capitalize(), "value": n, "note": f"{healthy:,} pass every check", "tone": "hero", "drill": D(obj=obj, chk="")}] + [
+        {"label": lab[k], "value": cnt.get(k, 0), "note": f"{_pct2(cnt.get(k, 0), n) or 0}% of {noun}", "tone": "bad" if cnt.get(k) else "ok", "drill": D(obj=obj, chk=k)} for k in main]},
+        {"type": "table", "title": f"{noun.capitalize()} checks", "compact": True, "no_total": True,
+         "help_cols": {"Check": f"A rule every {noun[:-1] if noun.endswith('s') else noun} should meet.", "Records": "Records that break the rule. Click to list them.", "What it means": "Why it matters and what to do."},
+         "columns": [["label", "Check"], ["n", "Records", "n", {}], ["why", "What it means"]],
+         "rows": [{"label": l, "n": cnt.get(k, 0), "why": w, "drill": D(obj=obj, chk=k)} for k, l, w in checks]}]
+    if obj in ("deals", "csms"):
+        by_exp = defaultdict(Counter)
+        for rid in ids:
+            e = ev[rid]["expected"]
+            if not e:
+                continue
+            by_exp[e["key"]]["label"] = 0
+            by_exp[e["key"]]["n"] += 1
+            by_exp[e["key"]]["wrong"] += 1 if ({"stage_mismatch", "too_early"} & ev[rid]["fails"]) else 0
+        order = ["rejected", "suspended", "pending", "active", "wallet", "card", "kyb", "account", "lead"]
+        labels = {"rejected": "Rejected", "suspended": "Suspended", "pending": "KYB pending", "active": "First transaction made", "wallet": "Wallet topped up",
+                  "card": "Card ordered", "kyb": "KYB approved", "account": "Account created", "lead": "Before an account"}
+        texts = {k: hs_health.expected_text(obj, next(ev[r]["expected"] for r in ids if ev[r]["expected"] and ev[r]["expected"]["key"] == k)) for k in by_exp}
+        blocks.append({"type": "table", "title": "Stage rules: what the client has done, and the stage it should be in", "compact": True,
+                       "help_cols": {"Client’s situation": "From the linked contact, checked in this order: rejected, suspended, KYB pending, first transaction, wallet topped up, card ordered, KYB approved, account created.",
+                                     "Should be in": "The stage the record should be in for that situation.", "Records": f"{noun.capitalize()} whose client is in that situation.",
+                                     "In the wrong stage": "Records not in the expected stage. Click to list them, with their current stage."},
+                       "columns": [["label", "Client’s situation"], ["should", "Should be in"], ["n", "Records", "n"], ["wrong", "In the wrong stage", "n", {}]],
+                       "rows": [{"label": labels[k], "should": texts[k], "n": by_exp[k]["n"], "wrong": by_exp[k]["wrong"], "drill": D(obj=obj, exp=k)} for k in order if k in by_exp]})
+    by_owner = defaultdict(Counter)
+    for rid in ids:
+        o = recs[rid].get("owner") or None
+        by_owner[o]["n"] += 1
+        for k in ev[rid]["fails"]:
+            by_owner[o][k] += 1
+    cols = [k for k, _, _ in checks if k != "no_owner"][:6]
+    blocks.append({"type": "table", "title": f"Checks by {noun[:-1] if noun.endswith('s') else noun} owner", "compact": True,
+                   "help_cols": {"Owner": "The record owner.", "Records": f"{noun.capitalize()} this person owns.", **{lab[k]: w for k, _, w in checks}},
+                   "columns": [["label", "Owner"], ["n", "Records", "n", {}]] + [[k, lab[k], "n", {"chk": k}] for k in cols],
+                   "rows": [{"label": _owner_name(meta, o), "n": v["n"], **{k: v.get(k, 0) for k in cols}, "drill": D(obj=obj, owner=o or "__none__")}
+                            for o, v in sorted(by_owner.items(), key=lambda kv: -kv[1]["n"])]})
+    return blocks
 
 
 def compute_hsh(raw, args, today, cfg):
@@ -2105,8 +2166,12 @@ def compute_hsh(raw, args, today, cfg):
     read_at = info.get("read_at")
     return {"filters": filters,
             "summary": [("n", n), ("t", " synced contacts; "), ("n", n - healthy), ("t", " fail at least one check.")],
-            "sections": [{"id": "contacts", "title": "Contacts", "blocks": blocks}],
-            "notes": ["Contacts managed by the BigQuery → HubSpot sync: every contact with a KYC ID. They’re read in full, with their company, deal and CSM links, at every pull.",
+            "sections": [{"id": "contacts", "title": "Contacts", "blocks": blocks},
+                         {"id": "companies", "title": "Companies", "blocks": _hsh_object_section(raw, info, meta, keep, "companies", "Companies with a client ID or CRN, or linked to a synced contact", "companies")},
+                         {"id": "deals", "title": "Deals", "blocks": _hsh_object_section(raw, info, meta, keep, "deals", "Deals in the BD pipeline", "deals")},
+                         {"id": "csm", "title": "CSM", "blocks": _hsh_object_section(raw, info, meta, keep, "csms", "CSM records", "CSM records")}],
+            "notes": ["Companies, Deals and CSM follow the page filters through their linked contact; records with no synced contact are always included.",
+                      "Contacts managed by the BigQuery → HubSpot sync: every contact with a KYC ID. They’re read in full, with their company, deal and CSM links, at every pull.",
                       "A deal is expected once the contact has an account (an account created date or a client ID). A CSM record is expected once KYB is approved or the client is ACTIVE, and never while the client is PENDING.",
                       "The data sheet is matched to contacts by its HubSpot Record ID column."]}
 
@@ -2115,6 +2180,45 @@ def hsh_drill(raw, args, spec, page, cfg):
     import hs_health, signup_data as sd
     today = datetime.now(ZoneInfo(cfg["timezone"])).date()
     info, meta, keep, _, _ = filter_hsh(raw, args, today, cfg)
+    obj = spec.get("obj")
+    if obj in ("companies", "deals", "csms"):
+        recs = info.get(obj) or {}
+        ev = _hsh_obj(raw)[obj]
+        contacts = info.get("contacts") or {}
+        ids = [rid for rid in recs if not ev[rid]["contact"] or ev[rid]["contact"] in keep]
+        if spec.get("owner"):
+            ids = [r for r in ids if (recs[r].get("owner") or "__none__") == spec["owner"]]
+        if spec.get("chk"):
+            ids = [r for r in ids if spec["chk"] in ev[r]["fails"]]
+        if spec.get("exp"):
+            ids = [r for r in ids if ev[r]["expected"] and ev[r]["expected"]["key"] == spec["exp"] and ({"stage_mismatch", "too_early"} & ev[r]["fails"])]
+        portal = meta.get("portal") or str(cfg.get("portal_id") or "")
+        type_id = {"companies": "0-2", "deals": "0-3", "csms": meta.get("csm_type") or cfg.get("csm_type_id")}[obj]
+        stage_name = (lambda v: hs_health.DEAL_STAGES.get(v, v or "—")) if obj == "deals" else (lambda v: hs_health.CSM_STAGES.get(v, v or "—"))
+        def detail(r):
+            rec, e, k = recs[r], ev[r], spec.get("chk")
+            c = contacts.get(e["contact"]) or {}
+            if k in ("stage_mismatch", "too_early") or spec.get("exp"):
+                if obj == "companies":
+                    return f"Company: {rec.get('funnel_stage') or '—'} · Contact: {c.get('funnel_stage') or '—'}"
+                return f"Should be: {hs_health.expected_text(obj, e['expected'])}"
+            if k == "owner_mismatch":
+                return f"Company: {_owner_name(meta, rec.get('owner'))} · Contact: {_owner_name(meta, c.get('hubspot_owner_id'))}"
+            if k == "name_mismatch":
+                return f"Company: {rec.get('name') or '—'} · Verified: {c.get('verified_company_name')}"
+            if k == "dup_client":
+                return f"Client ID {rec.get('client_id')}"
+            if k == "dup_crn":
+                return f"CRN {rec.get('crn')}"
+            return f"Client ID {rec.get('client_id') or '—'} · CRN {rec.get('crn') or '—'}"
+        ids.sort(key=lambda r: ((recs[r].get("client_id") or "") if spec.get("chk") == "dup_client" else (recs[r].get("crn") or "") if spec.get("chk") == "dup_crn" else "", recs[r].get("created") or ""), reverse=spec.get("chk") not in ("dup_client", "dup_crn"))
+        items_all = [{"id": r, "name": recs[r].get("name") or f"Record {r}", "url": f"https://app.hubspot.com/contacts/{portal}/record/{type_id}/{r}" if portal and type_id else None,
+                      "created": recs[r].get("created"), "owner": _owner_name(meta, recs[r].get("owner")),
+                      "kind": stage_name(recs[r].get("stage")) if obj != "companies" else (recs[r].get("funnel_stage") or "—"),
+                      "source": (contacts.get(ev[r]["contact"]) or {}).get("client_status") or "—", "status": detail(r)} for r in ids]
+        start = max(0, page) * PAGE
+        return {"total": len(items_all), "page": page, "pages": (len(items_all) + PAGE - 1) // PAGE, "items": items_all[start:start + PAGE], "named": True,
+                "columns": [["created", "Created"], ["owner", "Owner"], ["kind", "Stage"], ["source", "Client status"], ["status", "Detail"]]}
     ev = _hsh_eval(raw)
     companies = info.get("companies") or {}
     ids = list(keep)

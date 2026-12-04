@@ -12,6 +12,7 @@ records, and checks them against the CRM rules:
 Read in full at every pull (about 9,000 contacts: a minute or so), so associations are always current.
 """
 import re
+from collections import Counter
 from datetime import datetime, timezone
 
 CONTACT_PROPS = ["kyc_id", "client_id", "national_unified_number", "verified_company_name", "firstname", "lastname", "email",
@@ -21,6 +22,159 @@ CONTACT_PROPS = ["kyc_id", "client_id", "national_unified_number", "verified_com
                  "date_of_account_creation", "date_of_owner_nafath_verified", "date_of_kyb_approved", "date_of_amb_rejected",
                  "date_of_card_order", "expense_card_order_date", "date_of_wallet_top_up", "wallet_top_up_approved_date",
                  "date_of_first_transaction", "last_transaction_date", "registration_date", "client_status_changed_at"]
+
+COMPANY_PROPS = ["name", "hubspot_owner_id", "client_id", "crn__commercial_registration_number", "funnel_stage", "createdate"]
+DEAL_PROPS = ["dealname", "dealstage", "hubspot_owner_id", "client_id", "crn", "createdate"]
+CSM_PROPS = ["company_name", "verified_company_name", "csm_stage", "hubspot_owner_id", "client_id", "crn__commercial_registration_number", "hs_createdate"]
+
+# The BD pipeline and its stages (from HubSpot)
+BD_PIPELINE = "906548633"
+DEAL_STAGES = {"1373178436": "Demo Scheduled", "1373178437": "No Show", "1373178438": "Demo Delivered", "1373178439": "Negotiation",
+               "1373178440": "Long-Term Nurture", "1373178442": "Demo Lost", "1373178441": "Demo Won", "1432144527": "Account Created",
+               "1420434249": "KYB Complete/Pending Approval", "1373178446": "KYB Approved", "1373178448": "Card Order",
+               "1373178447": "Wallet Top Up", "1373178449": "Active Customer / First Transaction made", "1373178451": "Close lost",
+               "1373178452": "ANB/AML/KYB Rejected", "1425273529": "KYB Suspended"}
+CSM_STAGES = {"KYB Completed": "KYB Approved", "First Card Ordered": "First Card Ordered", "Wallet Funded": "Wallet Funded",
+              "Active/Healthy": "Active/Healthy", "Churn Risk (3+ Days)": "Churn Risk (3+ Days)", "Churn Risk (14+ Days)": "Churn Risk (14+ Days)",
+              "Churned (30+ Days)": "Churned (30+ Days)", "Customer Lost": "Customer Lost"}
+# BD stages a client reaches once it has an account (client ID, CRN and a KYC contact expected from here on)
+CLIENT_DEAL_STAGES = {"1432144527", "1420434249", "1373178446", "1373178448", "1373178447", "1373178449", "1373178452", "1425273529"}
+ACTIVE_CSM = {"Active/Healthy", "Churn Risk (3+ Days)", "Churn Risk (14+ Days)", "Churned (30+ Days)"}
+
+
+def _id(v):
+    s = str(v or "").strip()
+    if not s:
+        return None
+    s = s[:-2] if s.endswith(".0") else s
+    return re.sub(r"\s+", "", s) or None
+
+
+def expected(c):
+    """What the contact's situation says its deal, CSM record and company should show.
+    deal: allowed BD stage IDs (None = any); csm: allowed CSM stages, "none" = no CSM record yet, None = any."""
+    st = (c.get("client_status") or "").upper()
+    if st == "REJECTED" or c.get("date_of_amb_rejected"):
+        return {"key": "rejected", "label": "Rejected", "deal": {"1373178451", "1373178452"}, "csm": {"Customer Lost"}, "csm_needed": False}
+    if st == "SUSPENDED":
+        return {"key": "suspended", "label": "Suspended", "deal": {"1425273529"}, "csm": None, "csm_needed": False}
+    if st == "PENDING":
+        return {"key": "pending", "label": "KYB pending", "deal": {"1420434249"}, "csm": "none", "csm_needed": False}
+    if c.get("date_of_first_transaction"):
+        return {"key": "active", "label": "First transaction made", "deal": {"1373178449"}, "csm": ACTIVE_CSM, "csm_needed": True}
+    if c.get("wallet_top_up_approved_date"):
+        return {"key": "wallet", "label": "Wallet topped up", "deal": {"1373178447"}, "csm": {"Wallet Funded"}, "csm_needed": True}
+    if c.get("date_of_card_order"):
+        return {"key": "card", "label": "Card ordered", "deal": {"1373178448"}, "csm": {"First Card Ordered"}, "csm_needed": True}
+    if c.get("date_of_kyb_approved") or st == "ACTIVE":
+        return {"key": "kyb", "label": "KYB approved", "deal": {"1373178446"}, "csm": {"KYB Completed"}, "csm_needed": True}
+    if c.get("date_of_account_creation"):
+        return {"key": "account", "label": "Account created", "deal": {"1432144527"}, "csm": "none", "csm_needed": False}
+    return {"key": "lead", "label": "Before an account", "deal": None, "csm": "none", "csm_needed": False}
+
+
+OBJECT_CHECKS = {
+    "companies": [
+        ("no_owner", "No owner", "Every company needs an owner, the same person as its contact’s owner."),
+        ("owner_mismatch", "Owner differs from the contact’s", "The company owner should be the contact owner."),
+        ("name_mismatch", "Name ≠ verified company name", "The company should carry its contact’s verified company name."),
+        ("stage_mismatch", "Funnel stage differs from the contact’s", "The company’s funnel stage should match its contact’s."),
+        ("no_client_id", "No client ID", "Every client company should have its client ID."),
+        ("no_crn", "No CRN", "Every client company should have its CRN."),
+        ("dup_client", "Same client ID as another company", "Each client ID should be on exactly one company."),
+        ("dup_crn", "Same CRN as another company", "Each CRN should be on exactly one company."),
+        ("no_contact", "No synced contact", "The company has a client ID or CRN but no contact with a KYC ID is linked to it."),
+    ],
+    "deals": [
+        ("no_owner", "No owner", "Every deal should be assigned to a BD team member."),
+        ("stage_mismatch", "Wrong stage for the client", "The deal’s stage doesn’t match what the client has done (see the stage rules)."),
+        ("no_client_id", "No client ID", "From Account Created on, every deal should have its client ID (demo-stage deals aren’t checked)."),
+        ("no_crn", "No CRN", "From Account Created on, every deal should have its CRN (demo-stage deals aren’t checked)."),
+        ("dup_client", "Same client ID as another deal", "Each client should have exactly one BD deal."),
+        ("dup_crn", "Same CRN as another deal", "Each CRN should have exactly one BD deal."),
+        ("no_contact", "No synced contact", "From Account Created on, a contact with a KYC ID should be linked to the deal."),
+        ("no_company", "No company", "Every deal should be linked to its company."),
+    ],
+    "csms": [
+        ("no_owner", "No owner", "Every CSM record should be assigned to a CSM team member."),
+        ("stage_mismatch", "Wrong stage for the client", "The CSM stage doesn’t match what the client has done (see the stage rules)."),
+        ("too_early", "Shouldn’t be in CSM yet", "The client is PENDING or has only created an account: CSM starts at KYB approval."),
+        ("no_client_id", "No client ID", "Every CSM record should have its client ID."),
+        ("no_crn", "No CRN", "Every CSM record should have its CRN."),
+        ("dup_client", "Same client ID as another CSM record", "Each client should have exactly one CSM record."),
+        ("dup_crn", "Same CRN as another CSM record", "Each CRN should have exactly one CSM record."),
+        ("no_contact", "No synced contact", "No contact with a KYC ID is linked to the CSM record."),
+    ],
+}
+
+
+def evaluate_objects(hsh):
+    """Per company, deal and CSM record: the checks it fails, the contact it belongs to and what was expected."""
+    contacts = hsh.get("contacts") or {}
+    link = {"companies": {}, "deals": {}, "csms": {}}
+    for cid, c in sorted(contacts.items()):
+        for x in c.get("companies") or []:
+            link["companies"].setdefault(x, cid)
+        for x in c.get("deals") or []:
+            link["deals"].setdefault(x, cid)
+        for x in c.get("csm") or []:
+            link["csms"].setdefault(x, cid)
+    out = {}
+    for obj in ("companies", "deals", "csms"):
+        recs = hsh.get(obj) or {}
+        by_client, by_crn = Counter(r.get("client_id") for r in recs.values() if r.get("client_id")), Counter(r.get("crn") for r in recs.values() if r.get("crn"))
+        res = {}
+        for rid, r in recs.items():
+            fails, cid = set(), link[obj].get(rid)
+            c = contacts.get(cid) if cid else None
+            exp = expected(c) if c else None
+            # a deal still in a demo stage comes before the account: no client ID, CRN or KYC contact expected yet
+            client_stage = obj != "deals" or r.get("stage") in CLIENT_DEAL_STAGES
+            if not r.get("owner"):
+                fails.add("no_owner")
+            if client_stage and not r.get("client_id"):
+                fails.add("no_client_id")
+            if client_stage and not r.get("crn"):
+                fails.add("no_crn")
+            if r.get("client_id") and by_client[r["client_id"]] > 1:
+                fails.add("dup_client")
+            if r.get("crn") and by_crn[r["crn"]] > 1:
+                fails.add("dup_crn")
+            if not c and client_stage:
+                fails.add("no_contact")
+            if obj == "companies" and c:
+                if c.get("hubspot_owner_id") and r.get("owner") and str(r["owner"]) != str(c["hubspot_owner_id"]):
+                    fails.add("owner_mismatch")
+                if c.get("verified_company_name") and _norm(r.get("name")) != _norm(c["verified_company_name"]):
+                    fails.add("name_mismatch")
+                if c.get("funnel_stage") and (r.get("funnel_stage") or "") != c["funnel_stage"]:
+                    fails.add("stage_mismatch")
+            if obj == "deals":
+                if exp and exp["deal"] and r.get("stage") not in exp["deal"]:
+                    fails.add("stage_mismatch")
+                if not r.get("companies"):
+                    fails.add("no_company")
+            if obj == "csms" and exp:
+                if exp["csm"] == "none":
+                    fails.add("too_early")
+                elif exp["csm"] and r.get("stage") not in exp["csm"]:
+                    fails.add("stage_mismatch")
+            res[rid] = {"fails": fails, "contact": cid, "expected": exp}
+        out[obj] = res
+    return out
+
+
+def expected_text(obj, exp):
+    if not exp:
+        return "—"
+    if obj == "deals":
+        return " or ".join(DEAL_STAGES[x] for x in sorted(exp["deal"])) if exp["deal"] else "Any sales stage"
+    if obj == "csms":
+        if exp["csm"] == "none":
+            return "No CSM record yet"
+        return " or ".join(CSM_STAGES.get(x, x) for x in sorted(exp["csm"])) if exp["csm"] else "Any"
+    return "—"
+
 
 # Fields compared with the client data sheet: (field, label, kind)
 COMPARE = [("client_status", "Client status", "text"), ("client_status_reason", "Status reason", "text"), ("user_role", "User role", "text"),
@@ -74,13 +228,40 @@ def pull(hs, cfg, progress=None):
         rec["companies"] = to_company.get(cid, [])
         rec["deals"] = to_deal.get(cid, [])
         rec["csm"] = None if to_csm is None else to_csm.get(cid, [])
-    comp_ids = sorted({x for rec in contacts.values() for x in rec["companies"]})
-    say(f"HubSpot health: reading {len(comp_ids):,} companies")
+    # companies: those linked to synced contacts, plus every company with a client ID or CRN
+    def comp_rec(p):
+        return {"name": p.get("name"), "owner": p.get("hubspot_owner_id"), "client_id": _id(p.get("client_id")),
+                "crn": _id(p.get("crn__commercial_registration_number")), "funnel_stage": p.get("funnel_stage"), "created": _day(p.get("createdate"))}
+    say("HubSpot health: reading companies")
     companies = {}
-    for r in hs.batch_read("companies", comp_ids, ["name", "hubspot_owner_id"]):
+    for flt in ("client_id", "crn__commercial_registration_number"):
+        for r in hs.search("companies", [{"propertyName": flt, "operator": "HAS_PROPERTY"}], COMPANY_PROPS, "createdate", 0):
+            companies[str(r["id"])] = comp_rec(r.get("properties") or {})
+    missing = sorted({x for rec in contacts.values() for x in rec["companies"]} - set(companies))
+    for r in hs.batch_read("companies", missing, COMPANY_PROPS):
+        companies[str(r["id"])] = comp_rec(r.get("properties") or {})
+    say("HubSpot health: reading BD deals")
+    deals = {}
+    for r in hs.search("deals", [{"propertyName": "pipeline", "operator": "EQ", "value": BD_PIPELINE}], DEAL_PROPS, "createdate", 0):
         p = r.get("properties") or {}
-        companies[str(r["id"])] = {"name": p.get("name"), "owner": p.get("hubspot_owner_id")}
-    return {"contacts": contacts, "companies": companies, "csm_available": to_csm is not None}
+        deals[str(r["id"])] = {"name": p.get("dealname"), "stage": p.get("dealstage"), "owner": p.get("hubspot_owner_id"),
+                               "client_id": _id(p.get("client_id")), "crn": _id(p.get("crn")), "created": _day(p.get("createdate"))}
+    if deals:
+        d2c = hs.associations("deals", "companies", list(deals))
+        for did, d in deals.items():
+            d["companies"] = d2c.get(did, [])
+    csms = {}
+    if csm_obj and to_csm is not None:
+        say("HubSpot health: reading CSM records")
+        try:
+            for r in hs.search(csm_obj, [], CSM_PROPS, "hs_createdate", 0):
+                p = r.get("properties") or {}
+                csms[str(r["id"])] = {"name": p.get("verified_company_name") or p.get("company_name"), "stage": p.get("csm_stage"),
+                                      "owner": p.get("hubspot_owner_id"), "client_id": _id(p.get("client_id")),
+                                      "crn": _id(p.get("crn__commercial_registration_number")), "created": _day(p.get("hs_createdate"))}
+        except Exception:
+            csms = {}
+    return {"contacts": contacts, "companies": companies, "deals": deals, "csms": csms, "csm_available": to_csm is not None}
 
 
 # ---------------------------------------------------------------- the rules
@@ -97,8 +278,7 @@ def expects_deal(c):
 
 
 def expects_csm(c):
-    st = (c.get("client_status") or "").upper()
-    return st != "PENDING" and bool(c.get("date_of_kyb_approved") or st == "ACTIVE")
+    return expected(c)["csm_needed"]
 
 
 CHECKS = [  # key, label, what it means / what to do
