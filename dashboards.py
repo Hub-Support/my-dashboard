@@ -2399,6 +2399,80 @@ def compute_hsh(raw, args, today, cfg):
                       "The comparison with the client data sheet is on Signups & activation → Sheet vs HubSpot. Admin audit is shown to admins only."]}
 
 
+
+HSH_LIST_PROPS = {"contacts": {"hown": "hubspot_owner_id", "hlc": "lifecyclestage", "hls": "hs_lead_status", "hst": "client_status", "hsrc": "lead_source"},
+                  "companies": {"hown": "hubspot_owner_id", "hfs": "funnel_stage", "htier": "client_tier"},
+                  "deals": {"hown": "hubspot_owner_id", "hpipe": "pipeline", "hstage": "dealstage"},
+                  "csm": {"hown": "hubspot_owner_id", "hcs": "csm_stage", "htier": "client_tier", "hkyb": "client_status"}}
+
+
+def hsh_list_plan(raw, args, spec, cfg, ids):
+    """What the HubSpot list behind a number should be: (object type ID, title, filters or None for a static list)."""
+    import hs_health, hs_lists as hl
+    meta = raw.get("meta") or {}
+    tab = spec.get("t") if spec.get("t") in ("contacts", "companies", "deals", "csm") else args.get("_tab") or "contacts"
+    type_id = {"contacts": "0-1", "companies": "0-2", "deals": "0-3", "csm": meta.get("csm_type") or cfg.get("csm_type_id")}[tab]
+    noun = {"contacts": "Contacts", "companies": "Companies", "deals": "Deals", "csm": "CSM records"}[tab]
+    checks = {k: l for k, l, _ in (hs_health.CONTACT_CHECKS if tab == "contacts" else hs_health.OBJECT_CHECKS[{"csm": "csms"}.get(tab, tab)])}
+    stages, pipes = meta.get("stages") or {}, meta.get("pipelines") or {}
+    what = []
+    filters = []
+    static = False
+    if tab == "contacts":
+        filters.append(hl.created_after("createdate", cfg["history_start"], cfg["timezone"]))
+    chk = spec.get("chk")
+    if chk:
+        what.append(checks.get(chk, chk))
+        simple = {"no_owner": "hubspot_owner_id", **({"no_company": "associatedcompanyid"} if tab == "contacts" else {})}
+        if chk in simple:
+            filters.append(hl.unknown(simple[chk]))
+        else:
+            static = True
+    if spec.get("owner"):
+        o = spec["owner"]
+        what.append(f"owner {_owner_name(meta, None if o == '__none__' else o)}")
+        filters.append(hl.unknown("hubspot_owner_id") if o == "__none__" else hl.any_of("hubspot_owner_id", [o]))
+    if spec.get("grp"):
+        grp, v = spec["grp"], spec.get("v")
+        what.append(f"{grp.lower()} {v}")
+        if tab in ("companies", "csm") and grp == "Client tier":
+            filters.append(hl.unknown("client_tier") if v == "No tier" else hl.any_of("client_tier", [v]))
+        elif tab == "csm" and grp == "CSM stage":
+            back = {lbl: key for key, lbl in hs_health.CSM_STAGES.items()}
+            filters.append(hl.unknown("csm_stage") if v == "No stage" else hl.any_of("csm_stage", [back.get(v, v)]))
+        elif tab == "csm" and grp == "KYB status":
+            filters.append(hl.unknown("client_status") if v == "Blank" else hl.any_of("client_status", [v]))
+        else:
+            static = True
+    if "stg" in spec:
+        p, st = spec.get("pipe") or "", spec.get("stg") or ""
+        what.append(f"{pipes.get(p, p)} – {(stages.get(st) or {}).get('label', st)}")
+        filters += [hl.any_of("pipeline", [p]), hl.any_of("dealstage", [st])] if p and st else []
+        static = static or not (p and st)
+    if spec.get("lcs"):
+        v = spec["lcs"]
+        what.append(f"lifecycle {v}")
+        filters.append(hl.unknown("lifecyclestage") if v == "Blank" else hl.any_of("lifecyclestage", [v]))
+    if spec.get("exp") or spec.get("act") or spec.get("nc"):
+        what.append({"act": "never contacted", "nc": f"{spec.get('nc')} contacts", "exp": "in the wrong stage"}[next(k for k in ("exp", "act", "nc") if spec.get(k))])
+        static = True
+    # the report’s own filters
+    if args.get("hdate"):
+        what.append(_label(args.get("hdate"), "").replace("created ", "created "))
+        static = True
+    for key, prop in HSH_LIST_PROPS[tab].items():
+        vals = picked(args, key)
+        if not vals:
+            continue
+        if "__none__" in vals:
+            static = True
+            continue
+        filters.append(hl.any_of(prop, vals))
+        names = [(_owner_name(meta, v) if key == "hown" else pipes.get(v, v) if key == "hpipe" else (stages.get(v) or {}).get("label", v) if key == "hstage" else v) for v in vals]
+        what.append(", ".join(names[:3]) + (f" +{len(names) - 3}" if len(names) > 3 else ""))
+    title = f"{noun} – " + (" – ".join(what) if what else "all")
+    return type_id, title, (None if static else filters)
+
 def hsh_drill(raw, args, spec, page, cfg):
     import hs_health
     if spec.get("adm"):

@@ -192,3 +192,6 @@ To make the Sheet row in signup lists open the sheet at that row, add **`SIGNUP_
 
 ### HubSpot health
 Add `hsh` to `DARB_DASHBOARD`. It reads every contact with a KYC ID, with its company, deal and CSM links, at every pull (about a minute). It uses the scopes the app already has (contacts, companies, deals and the CSM custom object). The data sheet comparison uses `SIGNUP_SHEET_CSV_URL`, and the sheet-row links use `SIGNUP_SHEET_EDIT_URL`.
+
+### Open in HubSpot (HubSpot health)
+Needs the `crm.lists.write` scope on the private app (lists only; records are never changed). Lists are named “Dashboard: …”. Simple checks become active lists; comparisons and date-filtered numbers become static lists refreshed on each click. Shown to admins and to people with “Can export lists”.

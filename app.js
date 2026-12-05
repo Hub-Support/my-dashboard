@@ -442,14 +442,17 @@
     const more = el('button', 'btn ghost', 'Show more'); more.type = 'button'; more.hidden = true;
     const exp = el('a', 'btn ghost', 'Export to CSV'); exp.setAttribute('download', '');
     exp.title = 'Download the whole list (every row, not just the ones shown) with HubSpot links, to open in Excel or Google Sheets';
-    const actions = el('div', 'drill-actions'); actions.append(more, exp);
+    const hsl = el('button', 'btn ghost', 'Open in HubSpot'); hsl.type = 'button'; hsl.hidden = true;
+    hsl.title = 'Create (or refresh) a HubSpot list with these records and open it in HubSpot';
+    const hslNote = el('span', 'muted drill-note');
+    const actions = el('div', 'drill-actions'); actions.append(more, exp, hsl, hslNote);
     box.append(head, sub, body, actions);
     wrap.append(shade, box);
     document.body.append(wrap);
     const hide = () => { wrap.hidden = true; if (lastFocus) lastFocus.focus(); };
     shade.addEventListener('click', hide); close.addEventListener('click', hide);
     document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !wrap.hidden) hide(); });
-    return { wrap, h, sub, body, more, exp, close };
+    return { wrap, h, sub, body, more, exp, hsl, hslNote, close };
   }
 
   async function openList(spec, title, count) {
@@ -500,6 +503,26 @@
       panel.more.hidden = page + 1 >= data.pages;
     };
     panel.exp.hidden = root.dataset.export !== '1';  // only people allowed to export see the button
+    panel.hslNote.textContent = '';
+    panel.hsl.hidden = !(dash === 'hsh' && root.dataset.export === '1' && !spec.adm);
+    panel.hsl.disabled = false;
+    panel.hsl.onclick = async () => {
+      const win = window.open('', '_blank');  // opened now, so the browser doesn’t block it after the wait
+      panel.hsl.disabled = true; panel.hslNote.textContent = 'Creating the list in HubSpot…';
+      try {
+        const q = new URLSearchParams(params); q.set('d', JSON.stringify(spec)); q.set('_tab', section);
+        const r = await fetch(`/api/hs-list/${encodeURIComponent(dash)}?${q}`, { method: 'POST', headers: { 'X-CSRF-Token': document.querySelector('meta[name="csrf"]').content } });
+        const j = await r.json();
+        if (!r.ok || !j.url) throw new Error(j.error || 'HubSpot didn’t create the list.');
+        panel.hslNote.textContent = j.kind === 'active'
+          ? `Opened the active list “${j.title}”. HubSpot keeps it up to date.`
+          : `Opened the list “${j.title}” with ${fmt(j.size)} records. Click again to refresh it.`;
+        if (win) win.location = j.url; else window.open(j.url, '_blank');
+      } catch (e) {
+        if (win) win.close();
+        panel.hslNote.textContent = e.message;
+      } finally { panel.hsl.disabled = false; }
+    };
     if (!panel.exp.hidden) {
       const q = new URLSearchParams(params); q.set('d', JSON.stringify(spec)); q.set('_tab', section); q.set('title', title);
       panel.exp.href = `/api/drill-export/${encodeURIComponent(dash)}?${q}`;

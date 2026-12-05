@@ -273,3 +273,5 @@ details.msel > summary:focus-visible { outline: 2px solid var(--silver); outline
 
 .drill-actions { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
 .drill-actions a.btn { text-decoration: none; }
+
+.drill-note { font-size: 13px; max-width: 520px; }

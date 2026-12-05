@@ -414,6 +414,42 @@ def create_app(start_sync=True):
             auth.audit(g.email, "open_list", f"{dash} {json.dumps(spec, sort_keys=True)[:200]}")
         return jsonify(out)
 
+    @app.post("/api/hs-list/<dash>")
+    @login_required
+    def hs_list(dash):
+        """Creates or refreshes the HubSpot list behind a HubSpot health number, and returns its link."""
+        import dashboards as dmod
+        import hs_lists
+        if dash != "hsh":
+            abort(404)
+        if not auth.can_export(g.user):
+            return jsonify(error="You don’t have permission to create HubSpot lists. Ask an admin for list access."), 403
+        raw, args, spec, _, err = list_request(dash)
+        if err:
+            return err
+        if str(spec.get("adm")) == "1":
+            return jsonify(error="Admin audit numbers can’t become HubSpot lists."), 400
+        with EXPORT_LOCK:
+            saved, dmod.PAGE = dmod.PAGE, 10 ** 7
+            try:
+                out = dmod.hsh_drill(raw, args, {str(k): str(v) for k, v in spec.items()}, 0, g.cfg)
+            finally:
+                dmod.PAGE = saved
+        ids = [i["id"] for i in out["items"]]
+        type_id, title, filters = dmod.hsh_list_plan(raw, args, {str(k): str(v) for k, v in spec.items()}, g.cfg, ids)
+        if filters is None and len(ids) > 100_000:
+            return jsonify(error="That’s more than 100,000 records, too many for a static list. Narrow it with the filters first."), 400
+        try:
+            hs = _hs or HubSpot(hubspot_token())
+            url, kind, size = hs_lists.open_list(hs, raw["meta"].get("portal") or str(g.cfg.get("portal_id") or ""), type_id, title, filters, ids)
+        except HubSpotError as e:
+            msg = str(e)
+            if "403" in msg:
+                msg = "HubSpot refused: the private app needs the crm.lists.write scope (Settings → Integrations → Private apps → Scopes)."
+            return jsonify(error=msg), 502
+        auth.audit(g.email, "hubspot_list", f"{kind} {title[:150]} ({len(ids)} records)")
+        return jsonify(url=url, kind=kind, size=size, title=title)
+
     @app.get("/api/drill-export/<dash>")
     @login_required
     def drill_export(dash):
