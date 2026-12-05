@@ -28,7 +28,7 @@ COMPANY_PROPS = ["name", "hubspot_owner_id", "client_id", "crn__commercial_regis
 DEAL_PROPS = ["dealname", "dealstage", "hubspot_owner_id", "client_id", "crn", "createdate"]
 CSM_PROPS = ["company_name", "verified_company_name", "csm_stage", "hubspot_owner_id", "client_id", "crn__commercial_registration_number", "hs_createdate",
              "client_tier", "cr_capital_sar", "capital_sar", "monthly_tpv", "expected_monthly_spend", "client_status", "first_transaction_date",
-             "last_transaction_date", "client", "kyb_approved", "first_card_order_date", "first_wallet_top_up"]
+             "last_transaction_date", "client", "kyb_approved", "first_card_order_date", "first_wallet_top_up", "company_tier"]
 ENGAGEMENTS = ["calls", "emails", "meetings", "notes", "tasks"]
 
 # The BD pipeline and its stages (from HubSpot)
@@ -104,7 +104,7 @@ OBJECT_CHECKS = {
         ("no_owner", "No owner", "Every CSM record should be assigned to a CSM team member."),
         ("stage_mismatch", "Wrong stage for the client", "The CSM stage isn’t what the CSM workflows would set (Set CSM Status, CSM - Active - Churn, kyb non active)."),
         ("lost_owner", "Not ACTIVE, not owned by CSM Darbpay", "“kyb non active CSM”: a client whose KYB status isn’t ACTIVE should be owned by CSM Darbpay (and in Customer Lost)."),
-        ("off_rota", "Owner isn’t on the CSM rota for its tier", "“CSM creation” assigns KA clients to the KA CSMs and SMB clients to the SMB CSMs. Fine if reassigned on purpose."),
+        ("not_csm_team", "Owner isn’t in the CSM team", "The CSM record is owned by someone outside the CSMs and CSM Admin teams in HubSpot."),
         ("no_deal", "No deal", "“CSM ASSo”: every CSM record should be linked to the client’s deal."),
         ("no_company", "No company", "“CSM ASSo”: every CSM record should be linked to its company."),
         ("no_contact", "No contact", "“CSM ASSo”: every CSM record should be linked to the client’s contact."),
@@ -114,6 +114,7 @@ OBJECT_CHECKS = {
         ("no_crn", "No CRN", "Every CSM record should have its CRN."),
         ("dup_client", "Same client ID as another CSM record", "Each client should have exactly one CSM record."),
         ("dup_crn", "Same CRN as another CSM record", "Each CRN should have exactly one CSM record."),
+        ("dup_name", "Same name as another CSM record", "Two or more CSM records carry the same client name (case, spaces and punctuation ignored)."),
     ],
 }
 
@@ -562,7 +563,7 @@ def pull_all(hs, cfg, old, full, since_ms, history_ms, progress=None):
                                       "ftx": _day(p.get("first_transaction_date")), "ltx": _day(p.get("last_transaction_date")),
                                       "client_name": p.get("client") or None, "vname": p.get("verified_company_name") or None,
                                       "kyb_ok": _day(p.get("kyb_approved")), "card": _day(p.get("first_card_order_date")),
-                                      "wal": _day(p.get("first_wallet_top_up"))}
+                                      "wal": _day(p.get("first_wallet_top_up")), "ctier": p.get("company_tier") or None}
             cids = list(csms)
             if cids:
                 say(f"HubSpot health: linking {len(cids):,} CSM records")
@@ -729,7 +730,7 @@ def csm_expected(r, comp):
     return None
 
 
-def evaluate_all(hsh, owners=None):
+def evaluate_all(hsh, owners=None, owner_teams=None, csm_teams=None):
     """Checks for every contact, company, deal and CSM record. Returns {"contacts": {id: set}, "companies": ..., ...}
     plus the links used by the reports."""
     contacts = hsh.get("all_contacts") or {}
@@ -794,6 +795,10 @@ def evaluate_all(hsh, owners=None):
                 f.add("name_mismatch")
         res_c[cid] = f
     out = {"contacts": res_c, "c2m": c2m, "c2d": c2d}
+    name_of = lambda m: _norm(m.get("client_name") or m.get("vname") or m.get("name"))
+    by_name = Counter(name_of(m) for m in csms.values() if name_of(m))
+    for m in csms.values():
+        m["_dup_name"] = bool(name_of(m) and by_name[name_of(m)] > 1)
     # companies, deals and CSM records, checked against the contact they belong to
     for obj, recs in (("companies", companies), ("deals", deals), ("csms", csms)):
         same = (lambda r: r.get("pipeline") == BD_PIPELINE) if obj == "deals" else (lambda r: True)  # duplicates count within the BD pipeline
@@ -861,9 +866,11 @@ def evaluate_all(hsh, owners=None):
                 oname = (owners or {}).get(str(r.get("owner") or ""), "")
                 if exp and exp["key"] == "lost" and owners is not None and oname.strip().lower() != "csm darbpay":
                     fails.add("lost_owner")
-                tier = r.get("tier") or (comp or {}).get("tier")
-                if (not exp or exp["key"] != "lost") and tier in CSM_ROTA and r.get("owner") and str(r["owner"]) not in CSM_ROTA[tier]:
-                    fails.add("off_rota")
+                if r.get("owner") and owner_teams is not None and csm_teams:
+                    if not (set(owner_teams.get(str(r["owner"])) or []) & set(csm_teams)):
+                        fails.add("not_csm_team")
+                if r.get("_dup_name"):
+                    fails.add("dup_name")
                 if r.get("vname") and _norm(r.get("client_name")) != _norm(r["vname"]):
                     fails.add("name_mismatch")
                 if comp is not None and r.get("owner") and not comp.get("first_csm"):
@@ -887,3 +894,21 @@ def pull_synced(hs, progress=None):
                 rec[k] = _day(rec[k])
         out[str(r["id"])] = rec
     return out
+
+
+
+def csm_duplicates(csms):
+    """Duplicate groups among CSM records: [(kind, value, [record ids])], biggest first."""
+    groups = []
+    for kind, key in (("Client ID", lambda m: m.get("client_id")), ("CRN", lambda m: m.get("crn")),
+                      ("Name", lambda m: _norm(m.get("client_name") or m.get("vname") or m.get("name")))):
+        by = {}
+        for rid, m in csms.items():
+            k = key(m)
+            if k:
+                by.setdefault(k, []).append(rid)
+        for k, ids in by.items():
+            if len(ids) > 1:
+                shown = next((csms[i].get("client_name") or csms[i].get("vname") or csms[i].get("name") for i in ids), k) if kind == "Name" else k
+                groups.append((kind, k, shown, sorted(ids)))
+    return sorted(groups, key=lambda g: (-len(g[3]), g[0], g[2]))

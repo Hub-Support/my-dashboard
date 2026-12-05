@@ -451,6 +451,8 @@ class Store:
             "csm_type": csm_type or cfg.get("csm_type_id", ""),
             "csm_name_prop": csm_name or "company_name",
             "owners": {k: v["name"] for k, v in owners.items()},
+            "owner_teams": {k: v.get("teams") or [] for k, v in owners.items()},
+            "csm_teams": sorted({str(cfg["teams"].get("csm") or ""), *[str(t) for t in cfg.get("csm_admin_teams", ["94826426"])]} - {""}),
             "stages": stages,
             "pipelines": pipes,
             "contact_status": c_status,

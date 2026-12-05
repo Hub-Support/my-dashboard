@@ -140,7 +140,9 @@
     <dl>
       <dt>Stage</dt><dd>From the CSM record’s own fields (the company’s where the CSM record has none). KYB status not ACTIVE → Customer Lost (“kyb non active CSM”). Otherwise: first transaction → Active/Healthy, moved by the last transaction date to Churn Risk (3+ Days), Churn Risk (14+ Days) or Churned (30+ Days) (“CSM - Active - Churn”); else first wallet top-up → Wallet Funded; else first card order → First Card Ordered; else KYB approved → KYB Approved (“Set CSM Status”). Within a day of a churn boundary either stage is accepted.</dd>
       <dt>Not ACTIVE, not owned by CSM Darbpay</dt><dd>“kyb non active CSM” sets the owner to CSM Darbpay when the KYB status isn’t ACTIVE.</dd>
-      <dt>Owner isn’t on the CSM rota for its tier</dt><dd>“CSM creation” assigns KA clients to owners 95468185 or 95792304, and SMB clients to 97126628, 92326336, 100193718 or 91182504. A record reassigned on purpose will show here too.</dd>
+      <dt>Owner isn’t in the CSM team</dt><dd>The CSM record’s owner isn’t a member of the CSMs or CSM Admin teams in HubSpot (membership is read from HubSpot at every pull, so it follows team changes). CSM Darbpay is in the CSMs team.</dd>
+      <dt>Company tier</dt><dd>The CSM record’s own Company Tier (KA or SMB) is used for the tier filter, the tier table and the lists; Client Tier is ignored.</dd>
+      <dt>Duplicate CSM records</dt><dd>Groups of CSM records sharing a client ID, a CRN or a name (names compared ignoring case, spaces and punctuation). Each group lists its records so you can decide which to keep or merge.</dd>
       <dt>No deal · No company · No contact</dt><dd>“CSM ASSo” links every CSM record to the client’s deal, company and contact.</dd>
       <dt>Client ≠ verified company name</dt><dd>“Set Verified company name on CSM” copies Verified company name into Client.</dd>
       <dt>Company has no First CSM</dt><dd>“Set on company level - First CSM” sets the company’s First CSM to the CSM record’s owner.</dd>

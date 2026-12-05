@@ -2093,7 +2093,8 @@ def _hsh_all(raw):
     key = info.get("read_at")
     if _HSH_CACHE.get("all_key") != key:
         _HSH_CACHE["all_key"] = key
-        _HSH_CACHE["all"] = hs_health.evaluate_all(info, owners=(raw.get("meta") or {}).get("owners") or {})
+        meta = raw.get("meta") or {}
+        _HSH_CACHE["all"] = hs_health.evaluate_all(info, owners=meta.get("owners") or {}, owner_teams=meta.get("owner_teams"), csm_teams=meta.get("csm_teams"))
     return _HSH_CACHE["all"]
 
 
@@ -2157,7 +2158,7 @@ def _hsh_filters(raw, args, tab, today, cfg):
               "companies": [("hfs", "Funnel stage", lambda r: r.get("funnel_stage"), None), ("htier", "Client tier", lambda r: r.get("tier"), None)],
               "deals": [("hpipe", "Pipeline", lambda r: r.get("pipeline"), lambda v: pipes.get(v, v)),
                         ("hstage", "Stage", lambda r: r.get("stage"), lambda v: f"{(stages.get(v) or {}).get('label', v)} ({(stages.get(v) or {}).get('pipeline', '')})")],
-              "csm": [("hcs", "CSM stage", lambda r: r.get("stage"), lambda v: hs_health.CSM_STAGES.get(v, v)), ("htier", "Client tier", lambda r: r.get("tier"), None),
+              "csm": [("hcs", "CSM stage", lambda r: r.get("stage"), lambda v: hs_health.CSM_STAGES.get(v, v)), ("htier", "Company tier", lambda r: r.get("ctier"), None),
                       ("hkyb", "KYB status", lambda r: r.get("kyb"), None)]}.get(tab, [])
     oc = Counter(owner(r) or "__none__" for r in recs.values())
     filters = [date_filter("hdate", "Created", opts, when, args),
@@ -2330,13 +2331,22 @@ def _hsh_csm_tab(raw, info, meta, recs, ids):
     x = lambda r: recs[r]
     g = lambda key: (lambda r: x(r).get(key) or 0)
     has_acts = any("n_activities" in x(r) for r in ids)
-    helps = {"Client tier": "The CSM record’s Client Tier.", "CSM stage": "The CSM record’s stage.", "KYB status": "KYB Status (Client status) on the CSM record.",
+    helps = {"Company tier": "The CSM record’s Company Tier (KA or SMB).", "CSM stage": "The CSM record’s stage.", "KYB status": "KYB Status (Client status) on the CSM record.",
              "Average CR capital": "Average CR Capital (SAR).", "Monthly TPV": "Total Monthly TPV.", "Deals": "Deals linked.", "Companies": "Companies linked.",
              "Contacts": "Contacts linked.", "Activities": "Calls, emails, meetings, notes and tasks linked."}
     metrics = [("cap", "Average CR capital", "sar", lambda r: x(r).get("capital"), "avg"), ("tpv", "Monthly TPV", "sar", lambda r: x(r).get("tpv"), "sum"),
                ("deals", "Deals", "n", g("n_deals"), "sum"), ("comps", "Companies", "n", g("n_companies"), "sum"), ("cons", "Contacts", "n", g("n_contacts"), "sum")]
     if has_acts:
         metrics.append(("acts", "Activities", "n", g("n_activities"), "sum"))
+    # duplicates: the same client ID, CRN or name on several CSM records
+    import hs_health as _hh
+    keep_ids = set(ids)
+    groups = [g for g in _hh.csm_duplicates(recs) if keep_ids & set(g[3])]
+    blocks.insert(3, {"type": "table", "title": f"Duplicate CSM records ({len(groups):,} groups)", "compact": True, "no_total": True,
+                      "help_cols": {"Same": "What the records share.", "Value": "The shared client ID, CRN or name.", "Records": "CSM records that share it. Click to list them and decide which one to keep."},
+                      "columns": [["kind", "Same"], ["label", "Value"], ["n", "Records", "n", {}]],
+                      "rows": [{"kind": k, "label": shown, "n": len(rs), "drill": D(t="csm", dupk=k, dupv=key)} for k, key, shown, rs in groups[:300]]}
+                  if groups else {"type": "message", "text": "No duplicate CSM records: every client ID, CRN and name appears on one CSM record only."})
     tiles = [{"label": "Monthly TPV", "value": round(sum(x(r).get("tpv") or 0 for r in ids)), "fmt": "sar", "note": f"{sum(1 for r in ids if x(r).get('tpv')):,} records with TPV"},
              {"label": "Deals", "value": sum(x(r).get("n_deals") or 0 for r in ids)}, {"label": "Companies", "value": sum(x(r).get("n_companies") or 0 for r in ids)},
              {"label": "Contacts", "value": sum(x(r).get("n_contacts") or 0 for r in ids)}]
@@ -2347,8 +2357,8 @@ def _hsh_csm_tab(raw, info, meta, recs, ids):
     blocks.append({"type": "tiles", "title": "CSM profile", "tiles": tiles})
     stage_order = [hs_health.CSM_STAGES[k] for k in hs_health.CSM_STAGES] + ["No stage"]
     blocks.append(_prof_table("By CSM stage", ids, lambda r: hs_health.CSM_STAGES.get(x(r).get("stage"), x(r).get("stage") or "No stage"), stage_order, "CSM stage", metrics, D(t="csm"), helps))
-    tiers = sorted({x(r).get("tier") for r in ids if x(r).get("tier")})
-    blocks.append(_prof_table("By client tier", ids, lambda r: x(r).get("tier") or "No tier", tiers + ["No tier"], "Client tier", metrics, D(t="csm"), helps))
+    tiers = sorted({x(r).get("ctier") for r in ids if x(r).get("ctier")})
+    blocks.append(_prof_table("By company tier", ids, lambda r: x(r).get("ctier") or "No tier", tiers + ["No tier"], "Company tier", metrics, D(t="csm"), helps))
     blocks.append(_prof_table("By KYB status", ids, lambda r: x(r).get("kyb") or "Blank", ["ACTIVE", "PENDING", "SUSPENDED", "REJECTED", "OFFBOARDED", "Blank"], "KYB status", metrics, D(t="csm"), helps))
     return blocks, [("n", n), ("t", " CSM records; "), ("n", n - healthy), ("t", " fail at least one check.")]
 
@@ -2406,7 +2416,7 @@ def compute_hsh(raw, args, today, cfg):
 HSH_LIST_PROPS = {"contacts": {"hown": "hubspot_owner_id", "hlc": "lifecyclestage", "hls": "hs_lead_status", "hst": "client_status", "hsrc": "lead_source"},
                   "companies": {"hown": "hubspot_owner_id", "hfs": "funnel_stage", "htier": "client_tier"},
                   "deals": {"hown": "hubspot_owner_id", "hpipe": "pipeline", "hstage": "dealstage"},
-                  "csm": {"hown": "hubspot_owner_id", "hcs": "csm_stage", "htier": "client_tier", "hkyb": "client_status"}}
+                  "csm": {"hown": "hubspot_owner_id", "hcs": "csm_stage", "htier": "company_tier", "hkyb": "client_status"}}
 
 
 def hsh_list_plan(raw, args, spec, cfg, ids):
@@ -2438,8 +2448,10 @@ def hsh_list_plan(raw, args, spec, cfg, ids):
     if spec.get("grp"):
         grp, v = spec["grp"], spec.get("v")
         what.append(f"{grp.lower()} {v}")
-        if tab in ("companies", "csm") and grp == "Client tier":
+        if tab == "companies" and grp == "Client tier":
             filters.append(hl.unknown("client_tier") if v == "No tier" else hl.any_of("client_tier", [v]))
+        elif tab == "csm" and grp == "Company tier":
+            filters.append(hl.unknown("company_tier") if v == "No tier" else hl.any_of("company_tier", [v]))
         elif tab == "csm" and grp == "CSM stage":
             back = {lbl: key for key, lbl in hs_health.CSM_STAGES.items()}
             filters.append(hl.unknown("csm_stage") if v == "No stage" else hl.any_of("csm_stage", [back.get(v, v)]))
@@ -2537,6 +2549,11 @@ def hsh_drill(raw, args, spec, page, cfg):
         ids = [r for r in ids if hs_health.CSM_STAGES.get(recs[r].get("stage"), recs[r].get("stage") or "No stage") == v]
     elif grp == "KYB status":
         ids = [r for r in ids if (recs[r].get("kyb") or "Blank") == v]
+    elif grp == "Company tier":
+        ids = [r for r in ids if (recs[r].get("ctier") or "No tier") == v]
+    if spec.get("dupk"):
+        group = next((g for g in hs_health.csm_duplicates(recs) if g[0] == spec["dupk"] and g[1] == spec.get("dupv")), None)
+        ids = [r for r in ids if group and r in group[3]]
     if spec.get("act") == "0":
         ids = [r for r in ids if not recs[r].get("n_activities")]
     if spec.get("nc"):
@@ -2569,10 +2586,10 @@ def hsh_drill(raw, args, spec, page, cfg):
         ids.sort(key=lambda r: recs[r].get("tpv") or 0, reverse=True)
         items_all = [{"id": r, "name": recs[r].get("name") or f"CSM record {r}", "url": url(r), "created": recs[r].get("created"), "owner": _owner_name(meta, recs[r].get("owner")),
                       "cid": recs[r].get("client_id") or "—", "stage": hs_health.CSM_STAGES.get(recs[r].get("stage"), recs[r].get("stage") or "—"), "should": exp_text(r),
-                      "kyb": recs[r].get("kyb") or "—", "tier": recs[r].get("tier") or "—", "capital": recs[r].get("capital"), "tpv": recs[r].get("tpv"),
+                      "kyb": recs[r].get("kyb") or "—", "tier": recs[r].get("ctier") or "—", "crn": recs[r].get("crn") or "—", "capital": recs[r].get("capital"), "tpv": recs[r].get("tpv"),
                       "spend": _spend_label(recs[r].get("spend_band")), "deals": recs[r].get("n_deals", "—"), "comps": recs[r].get("n_companies", "—"),
                       "cons": recs[r].get("n_contacts", "—"), "acts": recs[r].get("n_activities", "—")} for r in ids]
-        cols = [["owner", "Owner"], ["cid", "Client ID"], ["stage", "Stage"], ["should", "Should be in"], ["kyb", "KYB status"], ["tier", "Client tier"], ["capital", "CR capital", "sar"],
+        cols = [["owner", "Owner"], ["cid", "Client ID"], ["crn", "CRN"], ["stage", "Stage"], ["should", "Should be in"], ["kyb", "KYB status"], ["tier", "Company tier"], ["capital", "CR capital", "sar"],
                 ["tpv", "Monthly TPV", "sar"], ["spend", "Expected spend"], ["deals", "Deals", "n"], ["comps", "Companies", "n"], ["cons", "Contacts", "n"], ["acts", "Activities", "n"]]
         note = "Sorted by Monthly TPV, largest first."
     start = max(0, page) * PAGE
