@@ -560,17 +560,17 @@ def _tpv_accounts(raw, args, today, cfg):
     company name, client ID and CRN filters. Returns (accounts, extra filters, period)."""
     import tpv as T
     info = raw.get("tpv") or {}
-    comps = info.get("companies") or {}
-    link = info.get("csm_company") or {}
+    recs = info.get("records") or {}
     base_args = {}  # TPV uses only its own filters: company name, client ID and CRN
     rows, _, _, _ = filter_csm(raw, base_args, today, cfg)
     per = args.get("tper") if args.get("tper") in dict(TPV_PERIODS) else "month"
     accounts = []
     for r in rows:
-        c = comps.get(link.get(r["id"]) or "")
+        c = recs.get(r["id"])
         if c is None:
             continue
-        accounts.append({"csm": r["id"], "company": link[r["id"]], "owner": r["owner"], "stage": r["stage"], "tier": r.get("tier"), **c})
+        # "company" is the key the saved history is kept under: the CSM record itself
+        accounts.append({"csm": r["id"], "company": r["id"], "owner": r["owner"], "stage": r["stage"], "tier": r.get("tier"), **c})
     names = Counter(a["name"] or "__none__" for a in accounts)
     cids = Counter(a["client_id"] or "__none__" for a in accounts)
     crns = Counter(a["crn"] or "__none__" for a in accounts)
@@ -686,16 +686,16 @@ def _tpv_period_blocks(raw, meta, accounts, per, f):
     pop = f["chg"]
     blocks = [{"type": "tiles", "title": "", "tiles": [
         {"label": f"This {word} so far", "value": round(f["this"]), "fmt": "sar", "tone": "hero", "note": f"{T.label(ser[-1][0], per)} to date · {f['act_this']:,} accounts transacting",
-         "drill": D(tpv="this", tp=per), "help": f"Sum of the companies’ This {W} TPV: the current calendar {word} so far (Asia/Riyadh). Click to list the accounts."},
+         "drill": D(tpv="this", tp=per), "help": f"Sum of the CSM records’ This {W} TPV: the current calendar {word} so far (Asia/Riyadh). Click to list the accounts."},
         {"label": f"Last {word}", "value": round(f["last"]), "fmt": "sar", "note": f"{T.label(ser[-2][0], per)} · {f['act_last']:,} accounts transacting", "drill": D(tpv="last", tp=per),
-         "help": f"Sum of the companies’ Last {W} TPV: the whole previous calendar {word}. Click to list the accounts."},
+         "help": f"Sum of the CSM records’ Last {W} TPV: the whole previous calendar {word}. Click to list the accounts."},
         {"label": f"{W} before", "value": f["before"], "fmt": "sar", "note": T.label(ser[-3][0], per) + ("" if f["before"] is not None else ": no history yet"),
          "help": f"TPV in the {word} before last, from saved history (each pull saves the Last {W} TPV; the daily rebuild reads HubSpot’s history of it)."},
         {"label": f"{W} over {word}", "value": pop, "fmt": "pct", "tone": ("ok" if pop >= 0 else "bad") if pop is not None else None,
          "note": f"Last {word} vs the {word} before" if pop is not None else "Needs the previous period’s history",
          "help": f"(Last {word} − {word} before) ÷ {word} before: two complete {word}s, so a {word} in progress doesn’t skew it."},
-        {"label": f"Transactions last {word}", "value": round(f["tx_last"]), "note": f"{round(f['tx_this']):,} this {word} so far",
-         "help": f"Sum of the companies’ Last {W} Transactions: qualifying payments in the previous calendar {word}."},
+        {"label": f"Accounts transacting last {word}", "value": f["act_last"], "note": f"{f['act_this']:,} this {word} so far", "drill": D(tpv="last", tp=per),
+         "help": f"CSM accounts with Last {W} TPV above 0. Click to list them."},
         {"label": "Avg TPV per transacting account", "value": round(f["last"] / f["act_last"]) if f["act_last"] else None, "fmt": "sar", "note": f"Last {word}",
          "help": f"Last {word}’s TPV ÷ accounts with TPV above 0 last {word}."}]},
         {"type": "lines", "title": f"{adj} TPV, {word} over {word} (SAR)", "labels": [T.label(k, per).replace("Week of ", "") for k, _, _ in ser],
@@ -729,10 +729,10 @@ def _csm_tpv_blocks(raw, args, today, cfg, accounts):
     blocks = []
     if info.get("error"):
         blocks.append({"type": "message", "tone": "error", "text": f"TPV couldn’t be read from HubSpot: {info['error']}"})
-    if not info.get("companies"):
-        return blocks + [{"type": "message", "text": "No TPV yet. It’s read from the CSM accounts’ companies at the next pull."}], 0
+    if not info.get("records"):
+        return blocks + [{"type": "message", "text": "No TPV yet. It’s read from the CSM records at the next pull."}], 0
     if accounts and not any(a[p]["this"] is not None or a[p]["last"] is not None for a in accounts for p in T.PERIODS):
-        blocks.append({"type": "message", "tone": "error", "text": "The companies’ TPV fields (This/Last Week, Month, Quarter and Year TPV) are empty in HubSpot, so everything here shows 0. "
+        blocks.append({"type": "message", "tone": "error", "text": "The CSM records’ TPV fields (This/Last Week, Month, Quarter and Year TPV) are empty in HubSpot, so everything here shows 0. "
                        "They fill in once the payment-system sync writes them; this report updates at the next pull after that."})
     facts = {per: _tpv_period_facts(raw, accounts, per, today, cfg) for per, _ in TPV_PERIODS}
     overview = []
@@ -745,7 +745,7 @@ def _csm_tpv_blocks(raw, args, today, cfg, accounts):
          "note": f"Last {TPV_WORD[per]}: SAR {round(facts[per]['last']):,}" + ("" if facts[per]["chg"] is not None else " · no earlier history yet"),
          "help": f"Last {TPV_WORD[per]} against the {TPV_WORD[per]} before it."} for per, adj in TPV_PERIODS] + [
         {"label": "All-time TPV", "value": round(sum(a.get("all") or 0 for a in accounts)), "fmt": "sar", "tone": "hero", "note": f"{len(accounts):,} accounts",
-         "help": "Sum of the companies’ All Time TPV: every qualifying payment, with no date limit."}]})
+         "help": "Sum of the CSM records’ All Time TPV: every qualifying payment, with no date limit."}]})
     blocks.append({"type": "table", "title": "Every period at a glance", "compact": True, "no_total": True,
                    "help_cols": {"Period": "Weekly, monthly, quarterly or yearly TPV.", "Current": "The period in progress.", "This period so far": "TPV of the period in progress, to date.",
                                  "Last period": "TPV of the whole previous period.", "Period before": "TPV of the period before that (from saved history).",
@@ -803,12 +803,12 @@ def csm_tpv_drill(raw, args, spec, page, cfg):
         b = series.get(a["company"], {}).get(bkey)
         items_all.append({"id": a["csm"], "name": a["name"] or f"Account {a['csm']}", "url": f"https://app.hubspot.com/contacts/{portal}/record/{type_id}/{a['csm']}" if portal and type_id else None,
                           "owner": _owner_name(meta, a["owner"]), "cid": a["client_id"] or "—", "crn": a["crn"] or "—", "stage": a["stage"] or "—",
-                          "this": a[per]["this"], "last": a[per]["last"], "before": b, "chg": _chg(a[per]["last"], b), "tx": a[per]["last_tx"], "all": a.get("all")})
+                          "this": a[per]["this"], "last": a[per]["last"], "before": b, "chg": _chg(a[per]["last"], b), "all": a.get("all")})
     start = max(0, page) * PAGE
     return {"total": len(items_all), "page": page, "pages": (len(items_all) + PAGE - 1) // PAGE, "items": items_all[start:start + PAGE], "named": True,
             "note": f"Sorted by last {w}’s TPV, largest first.", "sorted": True,
             "columns": [["owner", "CSM"], ["cid", "Client ID"], ["crn", "CRN"], ["stage", "CSM stage"], ["this", f"This {w} so far", "sar"], ["last", f"Last {w}", "sar"],
-                        ["before", f"{w.capitalize()} before", "sar"], ["chg", "Change", "pct"], ["tx", f"Transactions last {w}", "n"], ["all", "All-time TPV", "sar"]]}
+                        ["before", f"{w.capitalize()} before", "sar"], ["chg", "Change", "pct"], ["all", "All-time TPV", "sar"]]}
 
 
 # ---------------------------------------------------------------- Marketing
