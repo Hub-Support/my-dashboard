@@ -126,7 +126,7 @@
     <h2>CSM: TPV</h2>
     <dl>
       <dt>Source</dt><dd>Each CSM account’s company (the company linked to the CSM record), from the fields the payment system syncs to it: This and Last Week, Month, Quarter and Year TPV and Transactions, and All Time TPV. Calendar periods in Asia/Riyadh, in SAR.</dd>
-      <dt>TPV period</dt><dd>Weekly, monthly, quarterly or yearly. Every tile, chart and table follows it.</dd>
+      <dt>Layout</dt><dd>TPV overview first (the change for each period, and every period at a glance), then a block each for weekly, monthly, quarterly and yearly TPV with its tiles, its chart over time and its TPV by CSM, and accounts by change for every period at the end.</dd>
       <dt>Filters</dt><dd>CSM (owner), stage and tier from the CSM record, and company name, client ID and CRN from the company, all multi-select. Create, assign date and churn reason don’t apply to TPV.</dd>
       <dt>This … so far · Last … · … before</dt><dd>The current period to date, the whole previous period, and the one before it. HubSpot holds only the current and previous period, so earlier periods come from saved history: every pull saves each company’s “Last …” value under that period, and the daily rebuild reads HubSpot’s own history of those fields, so past periods fill in once the fields have been populated for a while. On a period’s first day the saved value waits for HubSpot’s history, because the payment sync may not have rolled over yet.</dd>
       <dt>… over … (week over week, month over month, quarter over quarter, year over year)</dt><dd>Last complete period against the one before it. The chart and table show up to 12 earlier periods plus the current one so far.</dd>

@@ -446,7 +446,7 @@ def filter_csm(raw, args, today, cfg):
     rows = base
     for key, (opts, label) in picks.items():
         val = picked(args, key)
-        filters.append({"key": key, "label": label, "options": opts, "value": val, "multi": True, **({"hide_tabs": ["tpv"]} if key == "churn" else {})})
+        filters.append({"key": key, "label": label, "options": opts, "value": val, "multi": True, "hide_tabs": ["tpv"]})
         rows = [r for r in rows if _match(r[key], val)]
     return rows, filters, cpre, apre
 
@@ -454,9 +454,9 @@ def filter_csm(raw, args, today, cfg):
 def compute_csm(raw, args, today, cfg):
     meta = raw["meta"]
     rows, filters, cpre, apre = filter_csm(raw, args, today, cfg)
-    tpv_accounts, tpv_filters, tpv_per = _tpv_accounts(raw, args, today, cfg)
+    tpv_accounts, tpv_filters, _ = _tpv_accounts(raw, args, today, cfg)
     filters = filters + tpv_filters
-    tpv_blocks, tpv_last = _csm_tpv_blocks(raw, args, today, cfg, tpv_accounts, tpv_per)
+    tpv_blocks, tpv_last = _csm_tpv_blocks(raw, args, today, cfg, tpv_accounts)
     g = Counter(r["group"] for r in rows)
     tiers = Counter(r["tier"] for r in rows)
     kyb_n = sum(1 for r in rows if r["active_client"] == "yes")
@@ -541,7 +541,7 @@ def compute_csm(raw, args, today, cfg):
                 {"type": "table", "title": "Every churn reason by client tier", "columns": [["label", "Churn reason"], ["KA", "KA", "n", {"tier": "KA"}], ["SMB", "SMB", "n", {"tier": "SMB"}], ["none", "No tier", "n", {"tier": "__none__"}], ["total", "Accounts", "n", {}], ["tpv", "Monthly TPV", "sar"]], "rows": churn_rows}]},
             {"id": "tpv", "title": "TPV", "blocks": tpv_blocks},
         ],
-        "summary_by_tab": {"tpv": [("n", len(tpv_accounts)), ("t", " CSM accounts; "), ("n", round(tpv_last)), ("t", f" SAR TPV last {TPV_WORD[tpv_per]}.")]},
+        "summary_by_tab": {"tpv": [("n", len(tpv_accounts)), ("t", " CSM accounts; "), ("n", round(tpv_last)), ("t", " SAR TPV last month.")]},
         "notes": ["Accounts are records of the CSMs object whose owner’s main HubSpot team is CSMs, created in the picked create-date range and, if picked, assigned in the assign-date range.",
                   "Onboarding: KYB Approved, First Card Ordered, Wallet Funded. Churn risk: the 3+ and 14+ day stages. Churned or lost: Churned (30+ Days) and Customer Lost.",
                   "Monthly TPV and Active Cards are summed from each record’s own fields.",
@@ -562,7 +562,7 @@ def _tpv_accounts(raw, args, today, cfg):
     info = raw.get("tpv") or {}
     comps = info.get("companies") or {}
     link = info.get("csm_company") or {}
-    base_args = {k: v for k, v in args.items() if not k.startswith(("cpre", "apre")) and k != "churn"}
+    base_args = {}  # TPV uses only its own filters: company name, client ID and CRN
     rows, _, _, _ = filter_csm(raw, base_args, today, cfg)
     per = args.get("tper") if args.get("tper") in dict(TPV_PERIODS) else "month"
     accounts = []
@@ -575,8 +575,7 @@ def _tpv_accounts(raw, args, today, cfg):
     cids = Counter(a["client_id"] or "__none__" for a in accounts)
     crns = Counter(a["crn"] or "__none__" for a in accounts)
     num_sort = lambda k: (0, int(k)) if str(k).isdigit() else (1, str(k))
-    extra = [{"key": "tper", "label": "TPV period", "value": per, "tabs": ["tpv"], "options": [(k, f"{v} TPV") for k, v in TPV_PERIODS]},
-             {"key": "tname", "label": "Company name", "multi": True, "tabs": ["tpv"], "value": picked(args, "tname"),
+    extra = [{"key": "tname", "label": "Company name", "multi": True, "tabs": ["tpv"], "value": picked(args, "tname"),
               "options": [_opt("", "All companies")] + [_opt(k, "No name" if k == "__none__" else k) for k in sorted(names, key=lambda x: str(x).lower())]},
              {"key": "tcid", "label": "Client ID", "multi": True, "tabs": ["tpv"], "value": picked(args, "tcid"),
               "options": [_opt("", "All client IDs")] + [_opt(k, "No client ID" if k == "__none__" else k) for k in sorted(cids, key=num_sort)]},
@@ -618,107 +617,127 @@ def _chg(a, b):
     return None if a is None or not b else round((a - b) / b * 100, 1)
 
 
-def _csm_tpv_blocks(raw, args, today, cfg, accounts, per):
+def _tpv_band(last, before):
+    if last is None and before is None:
+        return None
+    last = last or 0
+    if before is None:
+        return "new"
+    if before > 0 and last == 0:
+        return "stopped"
+    if before == 0 and last > 0:
+        return "started"
+    if before and last >= before * 1.1:
+        return "up"
+    if before and last <= before * 0.9:
+        return "down"
+    return "flat"
+
+
+TPV_BANDS = [("up", "Growing (10%+ up)", "ok"), ("flat", "Steady (within 10%)", None), ("down", "Declining (10%+ down)", "bad"),
+             ("stopped", "Stopped (TPV before, none last period)", "bad"), ("started", "Started (none before, some last period)", "ok"),
+             ("new", "No earlier history yet", None)]
+
+
+def _tpv_period_facts(raw, accounts, per, today, cfg):
+    """Everything one period’s block needs: totals for this, last and the period before, and the series."""
+    import tpv as T
+    ser = _tpv_series(raw, accounts, per, today, cfg)
+    series = ((raw.get("tpv") or {}).get("series") or {}).get(per) or {}
+    bkey = ser[-3][0]
+    f = {"ser": ser, "bkey": bkey,
+         "this": sum(a[per]["this"] or 0 for a in accounts), "last": sum(a[per]["last"] or 0 for a in accounts), "before": ser[-3][1],
+         "tx_this": sum(a[per]["this_tx"] or 0 for a in accounts), "tx_last": sum(a[per]["last_tx"] or 0 for a in accounts),
+         "act_this": sum(1 for a in accounts if (a[per]["this"] or 0) > 0), "act_last": sum(1 for a in accounts if (a[per]["last"] or 0) > 0),
+         "bands": Counter(b for b in (_tpv_band(a[per]["last"], series.get(a["company"], {}).get(bkey)) for a in accounts) if b)}
+    f["chg"] = _chg(f["last"], f["before"])
+    return f
+
+
+def _tpv_period_blocks(raw, meta, accounts, per, f):
+    import tpv as T
+    word, W = TPV_WORD[per], TPV_WORD[per].capitalize()
+    adj = dict(TPV_PERIODS)[per]
+    ser = f["ser"]
+    series = ((raw.get("tpv") or {}).get("series") or {}).get(per) or {}
+    pop = f["chg"]
+    blocks = [{"type": "tiles", "title": f"{adj} TPV: {word} over {word}", "tiles": [
+        {"label": f"This {word} so far", "value": round(f["this"]), "fmt": "sar", "tone": "hero", "note": f"{T.label(ser[-1][0], per)} to date · {f['act_this']:,} accounts transacting",
+         "drill": D(tpv="this", tp=per), "help": f"Sum of the companies’ This {W} TPV: the current calendar {word} so far (Asia/Riyadh). Click to list the accounts."},
+        {"label": f"Last {word}", "value": round(f["last"]), "fmt": "sar", "note": f"{T.label(ser[-2][0], per)} · {f['act_last']:,} accounts transacting", "drill": D(tpv="last", tp=per),
+         "help": f"Sum of the companies’ Last {W} TPV: the whole previous calendar {word}. Click to list the accounts."},
+        {"label": f"{W} before", "value": f["before"], "fmt": "sar", "note": T.label(ser[-3][0], per) + ("" if f["before"] is not None else ": no history yet"),
+         "help": f"TPV in the {word} before last, from saved history (each pull saves the Last {W} TPV; the daily rebuild reads HubSpot’s history of it)."},
+        {"label": f"{W} over {word}", "value": pop, "fmt": "pct", "tone": ("ok" if pop >= 0 else "bad") if pop is not None else None,
+         "note": f"Last {word} vs the {word} before" if pop is not None else "Needs the previous period’s history",
+         "help": f"(Last {word} − {word} before) ÷ {word} before: two complete {word}s, so a {word} in progress doesn’t skew it."},
+        {"label": f"Transactions last {word}", "value": round(f["tx_last"]), "note": f"{round(f['tx_this']):,} this {word} so far",
+         "help": f"Sum of the companies’ Last {W} Transactions: qualifying payments in the previous calendar {word}."},
+        {"label": "Avg TPV per transacting account", "value": round(f["last"] / f["act_last"]) if f["act_last"] else None, "fmt": "sar", "note": f"Last {word}",
+         "help": f"Last {word}’s TPV ÷ accounts with TPV above 0 last {word}."}]},
+        {"type": "lines", "title": f"{adj} TPV, {word} over {word} (SAR)", "labels": [T.label(k, per).replace("Week of ", "") for k, _, _ in ser],
+         "series": [{"name": "TPV (SAR)", "tone": "ok", "values": [v or 0 for _, v, _ in ser]}]}]
+    by = defaultdict(list)
+    for a in accounts:
+        by[a["owner"]].append(a)
+    rows_ = []
+    for o, as_ in by.items():
+        bv = [series.get(a["company"], {}).get(f["bkey"]) for a in as_]
+        bv = sum(v for v in bv if v is not None) if any(v is not None for v in bv) else None
+        l = sum(a[per]["last"] or 0 for a in as_)
+        rows_.append({"label": _owner_name(meta, o), "n": len(as_), "this": round(sum(a[per]["this"] or 0 for a in as_)), "last": round(l),
+                      "before": round(bv) if bv is not None else None, "chg": _chg(l, bv), "acc": sum(1 for a in as_ if (a[per]["last"] or 0) > 0),
+                      "drill": D(tpv="all", tp=per, owner=o)})
+    rows_.sort(key=lambda r: -r["last"])
+    blocks.append({"type": "table", "title": f"{adj} TPV by CSM", "compact": True,
+                   "help_cols": {"CSM": "The CSM record’s owner.", "Accounts": "CSM accounts with a linked company.", f"This {word} so far": f"TPV this {word} to date.",
+                                 f"Last {word}": f"TPV in the whole last {word}.", f"{W} before": f"TPV in the {word} before that (from saved history).",
+                                 "Change": f"Last {word} vs the {word} before.", f"Transacting last {word}": f"Accounts with TPV above 0 last {word}."},
+                   "columns": [["label", "CSM"], ["n", "Accounts", "n", {}], ["this", f"This {word} so far", "sar", {"tpv": "this"}], ["last", f"Last {word}", "sar", {"tpv": "last"}],
+                               ["before", f"{W} before", "sar"], ["chg", "Change", "pct"], ["acc", f"Transacting last {word}", "n", {"tpv": "last"}]], "rows": rows_})
+    return blocks
+
+
+def _csm_tpv_blocks(raw, args, today, cfg, accounts):
+    """The TPV report: an overview of every period, then a block for each (weekly, monthly, quarterly, yearly)."""
     import tpv as T
     meta = raw["meta"]
     info = raw.get("tpv") or {}
-    word = TPV_WORD[per]
-    W = word.capitalize()
     blocks = []
     if info.get("error"):
         blocks.append({"type": "message", "tone": "error", "text": f"TPV couldn’t be read from HubSpot: {info['error']}"})
     if not info.get("companies"):
         return blocks + [{"type": "message", "text": "No TPV yet. It’s read from the CSM accounts’ companies at the next pull."}], 0
-    filled = sum(1 for a in accounts if any(a[p]["this"] is not None or a[p]["last"] is not None for p in T.PERIODS))
-    if accounts and not filled:
+    if accounts and not any(a[p]["this"] is not None or a[p]["last"] is not None for a in accounts for p in T.PERIODS):
         blocks.append({"type": "message", "tone": "error", "text": "The companies’ TPV fields (This/Last Week, Month, Quarter and Year TPV) are empty in HubSpot, so everything here shows 0. "
                        "They fill in once the payment-system sync writes them; this report updates at the next pull after that."})
-    ser = _tpv_series(raw, accounts, per, today, cfg)
-    this_v, last_v = ser[-1][1], ser[-2][1]
-    before_v = ser[-3][1]
-    s_this = sum(a[per]["this"] or 0 for a in accounts)
-    s_last = sum(a[per]["last"] or 0 for a in accounts)
-    tx_this = sum(a[per]["this_tx"] or 0 for a in accounts)
-    tx_last = sum(a[per]["last_tx"] or 0 for a in accounts)
-    act_last = sum(1 for a in accounts if (a[per]["last"] or 0) > 0)
-    act_this = sum(1 for a in accounts if (a[per]["this"] or 0) > 0)
-    pop = _chg(s_last, before_v)
-    blocks.append({"type": "tiles", "title": f"TPV: {word} over {word}", "tiles": [
-        {"label": f"This {word} so far", "value": round(s_this), "fmt": "sar", "tone": "hero", "note": f"{T.label(ser[-1][0], per)} to date · {act_this:,} accounts transacting", "drill": D(tpv="this", tp=per),
-         "help": f"Sum of the companies’ This {W} TPV: the current calendar {word} so far (Asia/Riyadh). Click to list the accounts."},
-        {"label": f"Last {word}", "value": round(s_last), "fmt": "sar", "note": f"{T.label(ser[-2][0], per)} · {act_last:,} accounts transacting", "drill": D(tpv="last", tp=per),
-         "help": f"Sum of the companies’ Last {W} TPV: the whole previous calendar {word}. Click to list the accounts."},
-        {"label": f"{W} before", "value": before_v, "fmt": "sar", "note": T.label(ser[-3][0], per) + ("" if before_v is not None else ": no history yet"),
-         "help": f"TPV in the {word} before last, from saved history (each pull saves the Last {W} TPV; the daily rebuild reads HubSpot’s history of it)."},
-        {"label": f"{W} over {word}", "value": pop, "fmt": "pct", "tone": ("ok" if (pop or 0) >= 0 else "bad") if pop is not None else None,
-         "note": f"Last {word} vs the {word} before" if pop is not None else "Needs the previous period’s history",
-         "help": f"(Last {word} − {word} before) ÷ {word} before. Two complete {word}s, so it isn’t skewed by a {word} still in progress."},
-        {"label": f"Transactions last {word}", "value": round(tx_last), "note": f"{round(tx_this):,} this {word} so far",
-         "help": f"Sum of the companies’ Last {W} Transactions: qualifying payments in the previous calendar {word}."},
-        {"label": f"Avg TPV per transacting account", "value": round(s_last / act_last) if act_last else None, "fmt": "sar", "note": f"Last {word}",
-         "help": f"Last {word}’s TPV ÷ accounts with TPV above 0 last {word}."},
-        {"label": "All-time TPV", "value": round(sum(a.get("all") or 0 for a in accounts)), "fmt": "sar", "note": f"{len(accounts):,} accounts",
+    facts = {per: _tpv_period_facts(raw, accounts, per, today, cfg) for per, _ in TPV_PERIODS}
+    overview = []
+    for per, adj in TPV_PERIODS:
+        f = facts[per]
+        overview.append({"label": adj, "cur": T.label(f["ser"][-1][0], per), "this": round(f["this"]), "last": round(f["last"]),
+                         "before": round(f["before"]) if f["before"] is not None else None, "chg": f["chg"], "acc": f["act_last"], "drill": D(tpv="last", tp=per)})
+    blocks.append({"type": "tiles", "title": "TPV overview", "tiles": [
+        {"label": f"{adj} change", "value": facts[per]["chg"], "fmt": "pct", "tone": ("ok" if facts[per]["chg"] >= 0 else "bad") if facts[per]["chg"] is not None else None,
+         "note": f"Last {TPV_WORD[per]}: SAR {round(facts[per]['last']):,}" + ("" if facts[per]["chg"] is not None else " · no earlier history yet"),
+         "help": f"Last {TPV_WORD[per]} against the {TPV_WORD[per]} before it."} for per, adj in TPV_PERIODS] + [
+        {"label": "All-time TPV", "value": round(sum(a.get("all") or 0 for a in accounts)), "fmt": "sar", "tone": "hero", "note": f"{len(accounts):,} accounts",
          "help": "Sum of the companies’ All Time TPV: every qualifying payment, with no date limit."}]})
-    rows_ = []
-    prev = None
-    for key, v, n in ser:
-        rows_.append({"label": T.label(key, per) + (" (so far)" if key == ser[-1][0] else ""), "value": v or 0, "tpv": v, "acc": n,
-                      "chg": _chg(v, prev) if key != ser[-1][0] else None, "drill": None})
-        prev = v
-    blocks.append({"type": "lines", "title": f"TPV {word} over {word} (SAR)", "labels": [T.label(k, per).replace("Week of ", "") for k, _, _ in ser],
-                   "series": [{"name": "TPV (SAR)", "tone": "ok", "values": [v or 0 for _, v, _ in ser]}]})
-    blocks.append({"type": "table", "title": f"{W} over {word}", "compact": True, "no_total": True,
-                   "help_cols": {W: f"The calendar {word} (Asia/Riyadh).", "TPV": "Total payment volume of the accounts here, in SAR. Empty when that period’s value hasn’t been saved yet.",
-                                 "Change": f"Against the {word} before. The current {word} isn’t compared, because it isn’t over.", "Accounts transacting": "Accounts with TPV above 0 in that period."},
-                   "columns": [["label", W], ["tpv", "TPV", "sar"], ["chg", "Change", "pct"], ["acc", "Accounts transacting", "n"]], "rows": list(reversed(rows_))})
-    # by CSM
-    by = defaultdict(list)
-    for a in accounts:
-        by[a["owner"]].append(a)
-    series = (info.get("series") or {}).get(per) or {}
-    bkey = ser[-3][0]
-    csm_rows = []
-    for o, as_ in by.items():
-        t = sum(a[per]["this"] or 0 for a in as_)
-        l = sum(a[per]["last"] or 0 for a in as_)
-        bv = [series.get(a["company"], {}).get(bkey) for a in as_]
-        bv = sum(v for v in bv if v is not None) if any(v is not None for v in bv) else None
-        csm_rows.append({"label": _owner_name(meta, o), "n": len(as_), "this": round(t), "last": round(l), "before": round(bv) if bv is not None else None,
-                         "chg": _chg(l, bv), "acc": sum(1 for a in as_ if (a[per]["last"] or 0) > 0), "drill": D(tpv="all", tp=per, owner=o)})
-    csm_rows.sort(key=lambda r: -r["last"])
-    blocks.append({"type": "table", "title": f"TPV by CSM ({word})", "compact": True,
-                   "help_cols": {"CSM": "The CSM record’s owner.", "Accounts": "CSM accounts with a linked company.", f"This {word} so far": f"TPV this {word} to date.",
-                                 f"Last {word}": f"TPV in the whole last {word}.", f"{W} before": f"TPV in the {word} before that (from saved history).",
-                                 "Change": f"Last {word} vs the {word} before.", "Transacting last " + word: f"Accounts with TPV above 0 last {word}."},
-                   "columns": [["label", "CSM"], ["n", "Accounts", "n", {}], ["this", f"This {word} so far", "sar", {"tpv": "this"}], ["last", f"Last {word}", "sar", {"tpv": "last"}],
-                               ["before", f"{W} before", "sar"], ["chg", "Change", "pct"], ["acc", "Transacting last " + word, "n", {"tpv": "last"}]], "rows": csm_rows})
-    # movers: last period against the one before, per account
-    movers = []
-    for a in accounts:
-        l = a[per]["last"]
-        b = series.get(a["company"], {}).get(bkey)
-        if l is None and b is None:
-            continue
-        movers.append((a, l or 0, b))
-    bands = Counter()
-    for a, l, b in movers:
-        if b is None:
-            bands["new"] += 1
-        elif b > 0 and l == 0:
-            bands["stopped"] += 1
-        elif b == 0 and l > 0:
-            bands["started"] += 1
-        elif b and l >= b * 1.1:
-            bands["up"] += 1
-        elif b and l <= b * 0.9:
-            bands["down"] += 1
-        else:
-            bands["flat"] += 1
-    names = [("up", f"Growing (10%+ up)", "ok"), ("flat", "Steady (within 10%)", None), ("down", "Declining (10%+ down)", "bad"), ("stopped", f"Stopped (TPV before, none last {word})", "bad"),
-             ("started", f"Started (no TPV before, some last {word})", "ok"), ("new", "No earlier history yet", None)]
-    blocks.append({"type": "bars", "title": f"Accounts by change, last {word} vs the {word} before",
-                   "rows": [{"label": l, "value": bands.get(k, 0), "tone": t, "drill": D(tpv="band", tp=per, band=k)} for k, l, t in names if bands.get(k)]})
-    return blocks, s_last
+    blocks.append({"type": "table", "title": "Every period at a glance", "compact": True, "no_total": True,
+                   "help_cols": {"Period": "Weekly, monthly, quarterly or yearly TPV.", "Current": "The period in progress.", "This period so far": "TPV of the period in progress, to date.",
+                                 "Last period": "TPV of the whole previous period.", "Period before": "TPV of the period before that (from saved history).",
+                                 "Change": "Last period vs the period before.", "Transacting last period": "Accounts with TPV above 0 in the last period."},
+                   "columns": [["label", "Period"], ["cur", "Current"], ["this", "This period so far", "sar", {"tpv": "this"}], ["last", "Last period", "sar", {"tpv": "last"}],
+                               ["before", "Period before", "sar"], ["chg", "Change", "pct"], ["acc", "Transacting last period", "n", {}]], "rows": overview})
+    for per, _ in TPV_PERIODS:
+        blocks += _tpv_period_blocks(raw, meta, accounts, per, facts[per])
+    blocks.append({"type": "table", "title": "Accounts by change, last period vs the period before", "compact": True, "no_total": True,
+                   "help_cols": {"Change": "Growing: 10% or more up. Declining: 10% or more down. Steady: within 10%. Stopped: TPV before, none last period. Started: none before, some last period.",
+                                 **{adj: f"Accounts, comparing last {TPV_WORD[per]} with the {TPV_WORD[per]} before. Click to list them." for per, adj in TPV_PERIODS}},
+                   "columns": [["label", "Change"]] + [[per, adj, "n", {"tp": per}] for per, adj in TPV_PERIODS],
+                   "rows": [{"label": lbl, **{per: facts[per]["bands"].get(k, 0) for per, _ in TPV_PERIODS}, "drill": D(tpv="band", band=k)}
+                            for k, lbl, _ in TPV_BANDS if any(facts[per]["bands"].get(k) for per, _ in TPV_PERIODS)]})
+    return blocks, facts["month"]["last"]
 
 
 def csm_tpv_drill(raw, args, spec, page, cfg):
@@ -740,23 +759,7 @@ def csm_tpv_drill(raw, args, spec, page, cfg):
     elif what == "last":
         accounts = [a for a in accounts if (a[per]["last"] or 0) > 0]
     elif what == "band":
-        def band(a):
-            l, b = a[per]["last"], series.get(a["company"], {}).get(bkey)
-            if l is None and b is None:
-                return None
-            l = l or 0
-            if b is None:
-                return "new"
-            if b > 0 and l == 0:
-                return "stopped"
-            if b == 0 and l > 0:
-                return "started"
-            if b and l >= b * 1.1:
-                return "up"
-            if b and l <= b * 0.9:
-                return "down"
-            return "flat"
-        accounts = [a for a in accounts if band(a) == spec.get("band")]
+        accounts = [a for a in accounts if _tpv_band(a[per]["last"], series.get(a["company"], {}).get(bkey)) == spec.get("band")]
     portal = meta.get("portal") or str(cfg.get("portal_id") or "")
     type_id = meta.get("csm_type") or cfg.get("csm_type_id")
     accounts.sort(key=lambda a: -(a[per]["last"] or 0))
