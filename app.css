@@ -275,3 +275,12 @@ details.msel > summary:focus-visible { outline: 2px solid var(--silver); outline
 .drill-actions a.btn { text-decoration: none; }
 
 .drill-note { font-size: 13px; max-width: 520px; }
+
+/* ---------- a group: a card with its own title, summary and filters ---------- */
+.card.group { padding: 20px 22px; display: flex; flex-direction: column; gap: 14px; margin: 18px 0; }
+.card.group .grouptitle { font-size: 17px; margin: 0; }
+.card.group .groupsum { margin: -6px 0 0; color: var(--muted); }
+.card.group .groupfilters { display: flex; gap: 8px; flex-wrap: wrap; }
+.card.group .groupfilters .msel summary { background: var(--panel); border: 1px solid var(--line); }
+.card.group .card { box-shadow: none; border: 1px solid var(--line); margin: 0; }
+.card.group .tiles { margin: 0; }

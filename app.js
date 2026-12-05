@@ -124,16 +124,7 @@
       const sec = el('section', 'section');
       sec.id = 'sec-' + s.id;
       sec.hidden = s.id !== section;
-      let grid = null;
-      for (const b of s.blocks) {
-        if (b.type === 'tiles') { grid = null; sec.append(el('h2', 'blocktitle', b.title), tiles(b.tiles)); continue; }
-        if (b.type === 'message') { grid = null; sec.append(el('p', 'msg' + (b.tone ? ' ' + b.tone : ''), b.text)); continue; }
-        const card = b.type === 'table' ? table(b) : b.type === 'stack' ? stack(b) : b.type === 'pie' ? pie(b) : b.type === 'lines' ? lines(b) : bars(b);
-        if (b.type === 'table' || b.type === 'lines') { grid = null; sec.append(card); continue; }
-        const kind = b.type === 'pie' ? 'grid pies' : 'grid';
-        if (!grid || grid.className !== kind) { grid = el('div', kind); sec.append(grid); }
-        grid.append(card);
-      }
+      renderBlocks(sec, s.blocks);
       return sec;
     }));
 
@@ -187,6 +178,35 @@
   }
   document.addEventListener('click', (e) => { document.querySelectorAll('details.msel[open]').forEach((d) => { if (!d.contains(e.target)) d.open = false; }); });
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape') document.querySelectorAll('details.msel[open]').forEach((d) => { d.open = false; d.querySelector('summary').focus(); }); });
+
+  // Draws a list of blocks into a container. A "group" is a card with its own title, summary line and filters
+  // (which change only that group), holding its own blocks.
+  function renderBlocks(sec, blocks) {
+    let grid = null;
+    for (const b of blocks) {
+      if (b.type === 'group') {
+        grid = null;
+        const box = el('section', 'card group');
+        box.append(el('h2', 'grouptitle', b.title));
+        if (b.summary) box.append(el('p', 'groupsum', b.summary));
+        if (b.filters && b.filters.length) {
+          const fb = el('div', 'groupfilters');
+          for (const f of b.filters) fb.append(multiFilter(f));
+          box.append(fb);
+        }
+        renderBlocks(box, b.blocks || []);
+        sec.append(box);
+        continue;
+      }
+      if (b.type === 'tiles') { grid = null; if (b.title) sec.append(el('h2', 'blocktitle', b.title)); sec.append(tiles(b.tiles)); continue; }
+      if (b.type === 'message') { grid = null; sec.append(el('p', 'msg' + (b.tone ? ' ' + b.tone : ''), b.text)); continue; }
+      const card = b.type === 'table' ? table(b) : b.type === 'stack' ? stack(b) : b.type === 'pie' ? pie(b) : b.type === 'lines' ? lines(b) : bars(b);
+      if (b.type === 'table' || b.type === 'lines') { grid = null; sec.append(card); continue; }
+      const kind = b.type === 'pie' ? 'grid pies' : 'grid';
+      if (!grid || grid.className !== kind) { grid = el('div', kind); sec.append(grid); }
+      grid.append(card);
+    }
+  }
 
   function tiles(list) {
     const g = el('div', 'tiles');

@@ -570,7 +570,7 @@ def _tpv_accounts(raw, args, today, cfg):
         c = comps.get(link.get(r["id"]) or "")
         if c is None:
             continue
-        accounts.append({"csm": r["id"], "company": link[r["id"]], "owner": r["owner"], "stage": r["stage"], **c})
+        accounts.append({"csm": r["id"], "company": link[r["id"]], "owner": r["owner"], "stage": r["stage"], "tier": r.get("tier"), **c})
     names = Counter(a["name"] or "__none__" for a in accounts)
     cids = Counter(a["client_id"] or "__none__" for a in accounts)
     crns = Counter(a["crn"] or "__none__" for a in accounts)
@@ -639,6 +639,29 @@ TPV_BANDS = [("up", "Growing (10%+ up)", "ok"), ("flat", "Steady (within 10%)", 
              ("new", "No earlier history yet", None)]
 
 
+TPV_LOCAL = [("owner", "CSM", "All CSMs"), ("stage", "Stage", "All stages"), ("tier", "Client tier", "All tiers")]
+
+
+def _tpv_local(raw, args, accounts, per):
+    """A period block’s own filters (CSM, stage, tier), and the accounts that pass them. Keys are per period, e.g. week_owner."""
+    meta = raw["meta"]
+    filters, out = [], accounts
+    for key, label, all_label in TPV_LOCAL:
+        k = f"{per}_{key}"
+        c = Counter((a.get(key) or "__none__") for a in accounts)
+        if key == "owner":
+            opts = sorted(((o, _owner_name(meta, None if o == "__none__" else o)) for o in c), key=lambda x: x[1])
+        elif key == "stage":
+            opts = [(st, "No stage" if st == "__none__" else st) for st in sorted(c, key=lambda x: CSM_ORDER.index(x) if x in CSM_ORDER else 99)]
+        else:
+            opts = [(t, "No tier" if t == "__none__" else t) for t in sorted(c)]
+        val = picked(args, k)
+        filters.append({"key": k, "label": label, "multi": True, "value": val, "options": [_opt("", all_label)] + [_opt(v, t) for v, t in opts]})
+        if val:
+            out = [a for a in out if _match(a.get(key), val)]
+    return out, filters
+
+
 def _tpv_period_facts(raw, accounts, per, today, cfg):
     """Everything one period’s block needs: totals for this, last and the period before, and the series."""
     import tpv as T
@@ -661,7 +684,7 @@ def _tpv_period_blocks(raw, meta, accounts, per, f):
     ser = f["ser"]
     series = ((raw.get("tpv") or {}).get("series") or {}).get(per) or {}
     pop = f["chg"]
-    blocks = [{"type": "tiles", "title": f"{adj} TPV: {word} over {word}", "tiles": [
+    blocks = [{"type": "tiles", "title": "", "tiles": [
         {"label": f"This {word} so far", "value": round(f["this"]), "fmt": "sar", "tone": "hero", "note": f"{T.label(ser[-1][0], per)} to date · {f['act_this']:,} accounts transacting",
          "drill": D(tpv="this", tp=per), "help": f"Sum of the companies’ This {W} TPV: the current calendar {word} so far (Asia/Riyadh). Click to list the accounts."},
         {"label": f"Last {word}", "value": round(f["last"]), "fmt": "sar", "note": f"{T.label(ser[-2][0], per)} · {f['act_last']:,} accounts transacting", "drill": D(tpv="last", tp=per),
@@ -729,8 +752,17 @@ def _csm_tpv_blocks(raw, args, today, cfg, accounts):
                                  "Change": "Last period vs the period before.", "Transacting last period": "Accounts with TPV above 0 in the last period."},
                    "columns": [["label", "Period"], ["cur", "Current"], ["this", "This period so far", "sar", {"tpv": "this"}], ["last", "Last period", "sar", {"tpv": "last"}],
                                ["before", "Period before", "sar"], ["chg", "Change", "pct"], ["acc", "Transacting last period", "n", {}]], "rows": overview})
-    for per, _ in TPV_PERIODS:
-        blocks += _tpv_period_blocks(raw, meta, accounts, per, facts[per])
+    for per, adj in TPV_PERIODS:
+        local, lf = _tpv_local(raw, args, accounts, per)
+        lfacts = _tpv_period_facts(raw, local, per, today, cfg) if len(local) != len(accounts) else facts[per]
+        inner = _tpv_period_blocks(raw, meta, local, per, lfacts)
+        _mark_drills(inner, loc="1")
+        word = TPV_WORD[per]
+        chg = lfacts["chg"]
+        blocks.append({"type": "group", "title": f"{adj} TPV", "filters": lf, "blocks": inner,
+                       "summary": f"SAR {round(lfacts['last']):,} last {word} across {len(local):,} accounts" +
+                                  (f", {'+' if chg >= 0 else ''}{chg}% {word} over {word}." if chg is not None else ".") +
+                                  " Filter by CSM, stage or tier to narrow this block."})
     blocks.append({"type": "table", "title": "Accounts by change, last period vs the period before", "compact": True, "no_total": True,
                    "help_cols": {"Change": "Growing: 10% or more up. Declining: 10% or more down. Steady: within 10%. Stopped: TPV before, none last period. Started: none before, some last period.",
                                  **{adj: f"Accounts, comparing last {TPV_WORD[per]} with the {TPV_WORD[per]} before. Click to list them." for per, adj in TPV_PERIODS}},
@@ -746,6 +778,8 @@ def csm_tpv_drill(raw, args, spec, page, cfg):
     today = datetime.now(ZoneInfo(cfg["timezone"])).date()
     accounts, _, _ = _tpv_accounts(raw, args, today, cfg)
     per = spec.get("tp") if spec.get("tp") in dict(TPV_PERIODS) else "month"
+    if spec.get("loc"):  # a number inside a period block: that block’s CSM, stage and tier filters apply
+        accounts, _ = _tpv_local(raw, args, accounts, per)
     meta = raw["meta"]
     series = ((raw.get("tpv") or {}).get("series") or {}).get(per) or {}
     cur = T.period_start(today, per, cfg["week_starts_on"])
@@ -3252,8 +3286,15 @@ HELP = {
 def _add_help(dash, out):
     """Puts each tile’s and column’s definition next to it, for the hover tooltips."""
     base = {**STAGE_HELP, **TIER_HELP, **HELP.get(dash, {})}
+
+    def walk(blocks):
+        for b in blocks:
+            if b["type"] == "group":
+                yield from walk(b.get("blocks") or [])
+            else:
+                yield b
     for sec in out["sections"]:
-        for b in sec["blocks"]:
+        for b in walk(sec["blocks"]):
             words = {**base, **(b.get("help_cols") or {})}  # a table can explain a heading its own way
             if b["type"] == "tiles":
                 for t in b["tiles"]:
