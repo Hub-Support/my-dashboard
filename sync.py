@@ -318,7 +318,7 @@ class Store:
                     log.error("HubSpot health: %s", e)
                     data["hsh"] = {**old, "error": str(e)}
 
-            if "adm" in want:  # small and quick, so it’s read in full at every pull; each part fails on its own
+            if "adm" in want or "hsh" in want:  # small and quick, so it’s read in full at every pull; each part fails on its own
                 admin_audit.pull_admin(hs, data, now_ms(), progress=lambda m: self.set(message=m))
 
             if "bdm" in want and todo("bdm"):

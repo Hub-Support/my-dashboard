@@ -346,6 +346,8 @@ def create_app(start_sync=True):
                 _results[key] = hit
                 while len(_results) > 40:
                     _results.popitem(last=False)
+        if dash == "hsh" and (g.user or {}).get("role") != "admin":  # the Admin audit report is for admins only
+            hit = {**hit, "sections": [s_ for s_ in hit["sections"] if s_.get("id") != "audit"]}
         return jsonify({**hit, "status": store.status()})
 
     def build_list(dash, raw, args, spec, page):
@@ -356,7 +358,11 @@ def create_app(start_sync=True):
         if dash == "adm":
             return adm_drill(raw, args, {str(k): str(v) for k, v in spec.items()}, page, g.cfg), None
         if dash == "hsh":
+            if str(spec.get("adm")) == "1" and (g.user or {}).get("role") != "admin":
+                return None, (jsonify(error="The Admin audit is for admins only."), 403)
             out = hsh_drill(raw, args, {str(k): str(v) for k, v in spec.items()}, page, g.cfg)
+            if out.pop("_adm", False):
+                return out, None
             if out.get("named"):
                 return out, None
         elif dash == "sgn":

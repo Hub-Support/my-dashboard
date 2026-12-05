@@ -117,7 +117,8 @@
       <dt>What happened to the signups</dt><dd>Only the clients who signed up in the dates picked: how many have reached each step so far, as a share of them, and the median days from signup to that step.</dd>
       <dt>Week by week</dt><dd>For each week (Sunday–Saturday, Riyadh time): signups, wallet top-ups, first transactions and last transactions, each counted in the week it happened, whenever the client signed up. “Last transactions” counts clients whose most recent transaction fell in that week.</dd>
       <dt>Business type &amp; status</dt><dd>One page with the business type report, the client status report and Client status by business type (how many signups of each business type have each status). For each report: The signups in the dates picked, per business type or client status: how many reached Nafath, KYB approval, AML rejection, card order, wallet top-up and first transaction, and the first-transaction rate.</dd>
-      <dt>In HubSpot</dt><dd>Each signup’s HubSpot Record ID is checked live against HubSpot at every pull: found, merged into another contact (HubSpot keeps the surviving record), not found (usually deleted), or no HubSpot ID in the sheet at all.</dd>
+      <dt>Sheet vs HubSpot</dt><dd>For the signups in the dates picked: each sheet field against the same property on the HubSpot contact (matched by the sheet’s HubSpot Record ID). A blank in the sheet isn’t compared, because the sync never clears a value; dates a day apart count as the same, because of time zones. Every count lists the clients with both values and their sheet row.</dd>
+            <dt>In HubSpot</dt><dd>Each signup’s HubSpot Record ID is checked live against HubSpot at every pull: found, merged into another contact (HubSpot keeps the surviving record), not found (usually deleted), or no HubSpot ID in the sheet at all.</dd>
     </dl>
   </section>
 
@@ -135,7 +136,6 @@
       <dt>Same KYC ID on several contacts</dt><dd>More than one contact carries the same KYC ID. Each KYC record should have exactly one contact.</dd>
       <dt>Same client ID on several contacts</dt><dd>More than one contact carries the same client ID. Usually a resubmitted KYC (new KYC ID, same client); check whether all are needed.</dd>
       <dt>KYC ID looks wrong</dt><dd>The KYC ID isn’t in the platform’s format (it starts with c, followed by about 24 letters and digits).</dd>
-      <dt>Not in the data sheet · Differs from the data sheet</dt><dd>Matched by the sheet’s HubSpot Record ID column. A blank in the sheet isn’t compared, because the sync never clears a value; dates a day apart count as the same, because of time zones.</dd>
     </dl>
   </section>
 

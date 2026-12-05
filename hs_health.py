@@ -341,8 +341,6 @@ CHECKS = [  # key, label, what it means / what to do
     ("dup_kyc", "Same KYC ID on several contacts", "Each KYC record should have exactly one contact. Merge the duplicates."),
     ("dup_client", "Same client ID on several contacts", "Several contacts share a client ID: usually a resubmitted KYC (new KYC ID, same client). Check they’re all needed."),
     ("bad_kyc", "KYC ID looks wrong", "The KYC ID isn’t in the platform’s format (it starts with c and has about 25 letters and digits)."),
-    ("not_in_sheet", "Not in the data sheet", "No row of the client data sheet points to this contact (its HubSpot Record ID)."),
-    ("sheet_diff", "Differs from the data sheet", "At least one synced field differs from the client data sheet."),
 ]
 
 
@@ -427,15 +425,11 @@ def evaluate(hsh, sheet_rows):
             fails.add("dup_client")
         if c.get("kyc_id") and not _kyc_ok(c["kyc_id"]):
             fails.add("bad_kyc")
-        row = sheet_by_hs.get(cid)
-        if sheet_rows and row is None:
-            fails.add("not_in_sheet")
+        row = sheet_by_hs.get(cid)  # the sheet comparison is reported on Signups & activation, not as a HubSpot check
         if row is not None:
             for f, _, kind in COMPARE:
                 sv = sheet_value(row, f)
                 if compare_value(kind, sv, c.get(f)):
                     diffs[f] = (sv, c.get(f))
-            if diffs:
-                fails.add("sheet_diff")
         out[cid] = {"fails": fails, "diffs": diffs, "row": row.get("row") if row else None}
     return out
