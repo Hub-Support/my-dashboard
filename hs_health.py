@@ -27,7 +27,8 @@ COMPANY_PROPS = ["name", "hubspot_owner_id", "client_id", "crn__commercial_regis
                  "client_tier", "cr_capital_sar", "num_associated_deals", "num_associated_contacts", "num_contacted_notes", "notes_last_updated"]
 DEAL_PROPS = ["dealname", "dealstage", "hubspot_owner_id", "client_id", "crn", "createdate"]
 CSM_PROPS = ["company_name", "verified_company_name", "csm_stage", "hubspot_owner_id", "client_id", "crn__commercial_registration_number", "hs_createdate",
-             "client_tier", "cr_capital_sar", "capital_sar", "monthly_tpv", "expected_monthly_spend", "client_status"]
+             "client_tier", "cr_capital_sar", "capital_sar", "monthly_tpv", "expected_monthly_spend", "client_status", "first_transaction_date",
+             "last_transaction_date"]
 ENGAGEMENTS = ["calls", "emails", "meetings", "notes", "tasks"]
 
 # The BD pipeline and its stages (from HubSpot)
@@ -81,13 +82,12 @@ OBJECT_CHECKS = {
         ("no_owner", "No owner", "Every company needs an owner, the same person as its contact’s owner."),
         ("owner_mismatch", "Owner differs from the contact’s", "The company owner should be the contact owner."),
         ("name_mismatch", "Name ≠ verified company name", "The company should carry its contact’s verified company name."),
-        ("stage_mismatch", "Funnel stage differs from the contact’s", "The company’s funnel stage should match its contact’s."),
+        ("stage_mismatch", "Funnel stage behind its contacts", "The company’s funnel stage should be the furthest stage any of its contacts has reached."),
         ("no_client_id", "No client ID", "A client company (it has a CRN, or its contact has an account) without its client ID."),
         ("no_crn", "No CRN", "A client company (it has a client ID, or its contact has an account) without its CRN."),
         ("dup_client", "Same client ID as another company", "Each client ID should be on exactly one company."),
         ("dup_crn", "Same CRN as another company", "Each CRN should be on exactly one company."),
         ("no_contact", "No contact", "No contact is linked to the company."),
-        ("many_contacts", "More than one contact", "Several contacts are linked to the company. Expected for prospects with a team; for a client, check they belong there."),
     ],
     "deals": [
         ("no_owner", "No owner", "Every deal should be assigned to a BD team member."),
@@ -107,7 +107,7 @@ OBJECT_CHECKS = {
         ("no_crn", "No CRN", "Every CSM record should have its CRN."),
         ("dup_client", "Same client ID as another CSM record", "Each client should have exactly one CSM record."),
         ("dup_crn", "Same CRN as another CSM record", "Each CRN should have exactly one CSM record."),
-        ("no_contact", "No contact", "No contact is linked to the CSM record."),
+        ("no_contact", "No company or contact", "The CSM record isn’t linked to a company or a contact."),
     ],
 }
 
@@ -148,8 +148,6 @@ def evaluate_objects(hsh):
                 fails.add("dup_crn")
             if not c and client_stage:
                 fails.add("no_contact")
-            if obj == "companies" and n_contacts[rid] > 1:
-                fails.add("many_contacts")
             if obj == "companies" and c:
                 if c.get("hubspot_owner_id") and r.get("owner") and str(r["owner"]) != str(c["hubspot_owner_id"]):
                     fails.add("owner_mismatch")
@@ -175,6 +173,8 @@ def evaluate_objects(hsh):
 def expected_text(obj, exp):
     if not exp:
         return "—"
+    if obj == "csms" and exp.get("last_tx") and isinstance(exp.get("csm"), set):
+        return " or ".join(sorted(exp["csm"], key=lambda x: [s for _, s in CHURN_STEPS].index(x) if x in [s for _, s in CHURN_STEPS] else 9)) + f" (last transaction {exp['last_tx']})"
     if obj == "deals":
         return " or ".join(DEAL_STAGES[x] for x in sorted(exp["deal"])) if exp["deal"] else "Any sales stage"
     if obj == "csms":
@@ -441,9 +441,11 @@ C_KEYS = {"hubspot_owner_id": "o", "createdate": "c", "lifecyclestage": "lc", "h
           "funnel_stage": "fs", "client_id": "cid", "verified_company_name": "vn", "associatedcompanyid": "co",
           "num_associated_deals": "nd", "num_contacted_notes": "na", "expected_monthly_spend": "sp", "cr_capital": "cap",
           "date_of_account_creation": "acct", "date_of_kyb_approved": "kyb", "date_of_amb_rejected": "aml", "date_of_card_order": "card",
-          "wallet_top_up_approved_date": "wal", "date_of_first_transaction": "ftx", "lead_source": "src"}
+          "wallet_top_up_approved_date": "wal", "date_of_first_transaction": "ftx", "lead_source": "src", "kyc_id": "kyc"}
 LONG = {v: k for k, v in C_KEYS.items()}
-ALL_DEAL_PROPS = ["dealname", "dealstage", "pipeline", "hubspot_owner_id", "client_id", "crn", "createdate", "amount"]
+HSH_VERSION = 4  # bump when new fields are read, so the next pull reads every record again
+ALL_DEAL_PROPS = ["dealname", "dealstage", "pipeline", "hubspot_owner_id", "client_id", "crn", "createdate", "amount",
+                  "first_transaction_date", "kyb_status_client_status"]
 
 
 def long_view(c):
@@ -468,6 +470,8 @@ def _contact_short(p):
             v = _day(v)
         elif k in ("client_id", "associatedcompanyid"):
             v = _id(v)
+        elif k == "kyc_id":
+            v = 1  # only whether the contact is the client’s own (KYC) contact
         out[short] = v
     return out
 
@@ -477,7 +481,7 @@ def pull_all(hs, cfg, old, full, since_ms, history_ms, progress=None):
     A full read rebuilds everything; otherwise only records changed since since_ms are read and merged into old."""
     say = progress or (lambda m: None)
     old = old or {}
-    full = full or not old.get("all_contacts")
+    full = full or not old.get("all_contacts") or old.get("ver") != HSH_VERSION  # new fields: read everything once
     contacts = {} if full else dict(old.get("all_contacts") or {})
     companies = {} if full else dict(old.get("all_companies") or {})
     deals = {} if full else dict(old.get("all_deals") or {})
@@ -491,7 +495,9 @@ def pull_all(hs, cfg, old, full, since_ms, history_ms, progress=None):
     say("HubSpot health: reading contacts" + ("" if full else " that changed"))
     hs.search_each("contacts", [], list(C_KEYS), "createdate" if full else "lastmodifieddate", history_ms if full else since_ms, page_c)
     say("HubSpot health: reading companies" + ("" if full else " that changed"))
-    for r in hs.search("companies", [], COMPANY_PROPS + ["lifecyclestage"], "createdate" if full else "hs_lastmodifieddate", 0 if full else since_ms):
+    for r in hs.search("companies", [], COMPANY_PROPS + ["lifecyclestage", "client_status", "darb_first_transaction_date", "first_wallet_top_up", "first_card_order_date",
+                                       "kyb_approved", "kyb_rejected", "last_transaction_date", "business_type", "number_of_active_cards"],
+                       "createdate" if full else "hs_lastmodifieddate", 0 if full else since_ms):
         p = r.get("properties") or {}
 
         def num(k):
@@ -504,7 +510,11 @@ def pull_all(hs, cfg, old, full, since_ms, history_ms, progress=None):
                                    "created": _day(p.get("createdate")), "tier": p.get("client_tier") or None, "capital": num("cr_capital_sar"),
                                    "n_deals": int(num("num_associated_deals") or 0), "n_contacts": int(num("num_associated_contacts") or 0),
                                    "n_activities": int(num("num_contacted_notes") or 0), "last_activity": _day(p.get("notes_last_updated")),
-                                   "lifecycle": p.get("lifecyclestage") or None}
+                                   "lifecycle": p.get("lifecyclestage") or None, "kyb": p.get("client_status") or None,
+                                   "ftx": _day(p.get("darb_first_transaction_date")), "wal": _day(p.get("first_wallet_top_up")),
+                                   "card": _day(p.get("first_card_order_date")), "kyb_ok": _day(p.get("kyb_approved")),
+                                   "kyb_no": _day(p.get("kyb_rejected")), "ltx": _day(p.get("last_transaction_date")),
+                                   "btype": p.get("business_type") or None, "cards": int(num("number_of_active_cards") or 0)}
     say("HubSpot health: reading deals" + ("" if full else " that changed"))
     changed = []
     for r in hs.search("deals", [], ALL_DEAL_PROPS, "createdate" if full else "hs_lastmodifieddate", 0 if full else since_ms):
@@ -513,6 +523,7 @@ def pull_all(hs, cfg, old, full, since_ms, history_ms, progress=None):
         prev = deals.get(did) or {}
         deals[did] = {"name": p.get("dealname"), "stage": p.get("dealstage"), "pipeline": p.get("pipeline"), "owner": p.get("hubspot_owner_id"),
                       "client_id": _id(p.get("client_id")), "crn": _id(p.get("crn")), "created": _day(p.get("createdate")),
+                      "ftx": _day(p.get("first_transaction_date")), "kyb": p.get("kyb_status_client_status") or None,
                       "companies": prev.get("companies", []), "contacts": prev.get("contacts", [])}
         changed.append(did)
     if changed:
@@ -538,7 +549,8 @@ def pull_all(hs, cfg, old, full, since_ms, history_ms, progress=None):
                                       "owner": p.get("hubspot_owner_id"), "client_id": _id(p.get("client_id")),
                                       "crn": _id(p.get("crn__commercial_registration_number")), "created": _day(p.get("hs_createdate")),
                                       "tier": p.get("client_tier") or None, "capital": num("cr_capital_sar") if num("cr_capital_sar") is not None else num("capital_sar"),
-                                      "tpv": num("monthly_tpv"), "spend_band": p.get("expected_monthly_spend") or None, "kyb": p.get("client_status") or None}
+                                      "tpv": num("monthly_tpv"), "spend_band": p.get("expected_monthly_spend") or None, "kyb": p.get("client_status") or None,
+                                      "ftx": _day(p.get("first_transaction_date")), "ltx": _day(p.get("last_transaction_date"))}
             cids = list(csms)
             if cids:
                 say(f"HubSpot health: linking {len(cids):,} CSM records")
@@ -564,21 +576,118 @@ def pull_all(hs, cfg, old, full, since_ms, history_ms, progress=None):
                         csms[x]["n_activities"] = acts.get(x, 0)
         except Exception:
             csm_ok, csms = False, {}
-    return {"all_contacts": contacts, "all_companies": companies, "all_deals": deals, "csms": csms, "csm_available": csm_ok}
+    return {"all_contacts": contacts, "all_companies": companies, "all_deals": deals, "csms": csms, "csm_available": csm_ok, "ver": HSH_VERSION}
 
 
 CONTACT_CHECKS = [
     ("no_owner", "No contact owner", "Every contact needs an owner. Assign one."),
     ("no_company", "No company", "The contact isn’t linked to a company (no primary company)."),
-    ("no_deal", "No deal (has an account)", "The contact has an account (an account created date or a client ID) but no deal."),
+    ("no_deal", "No deal (has an account)", "The contact has an account (an account created date or a client ID), but neither it nor any other contact of the same client has a deal."),
     ("many_deals", "More than one deal", "The contact is linked to several deals. Each client should have one."),
-    ("no_csm", "No CSM record (KYB approved or ACTIVE)", "Once KYB is approved or the client is ACTIVE, a CSM record should exist."),
+    ("no_csm", "No CSM record (KYB approved or ACTIVE)", "KYB is approved or the client is ACTIVE, but no contact of the client is linked to a CSM record."),
     ("csm_pending", "CSM record while PENDING", "A PENDING client shouldn’t be in CSM yet; the deal should be in KYB pending."),
     ("many_csm", "More than one CSM record", "Each client should have one CSM record."),
     ("owner_mismatch", "Company owner differs", "The contact owner and its company’s owner should be the same person."),
     ("name_mismatch", "Company name ≠ verified name", "The company should carry the contact’s verified company name."),
-    ("dup_client", "Same client ID on several contacts", "Several contacts share a client ID. Check they’re all needed."),
 ]
+
+
+STAGE_RANK = {"lead": 0, "account": 1, "pending": 2, "kyb": 3, "card": 4, "wallet": 5, "active": 6, "suspended": 7, "rejected": 8}
+
+
+def client_view(contacts, ids, rec=None):
+    """The client’s situation for a company, deal or CSM record linked to several contacts.
+    Uses the client’s own contact (the one with a KYC ID); without one, the linked contact that has gone furthest.
+    The record’s own first transaction date and client status are added, so a team member’s contact
+    (which the sync doesn’t fill with transaction dates) can’t make a client look less advanced than it is."""
+    linked = [contacts[x] for x in ids or [] if x in contacts]
+    if not linked and not (rec and (rec.get("ftx") or rec.get("kyb"))):
+        return None, None
+    own = [c for c in linked if c.get("kyc")]
+    pool = own or linked
+    best = max(pool, key=lambda c: STAGE_RANK.get(expected(long_view(c))["key"], 0), default={})
+    lv = long_view(best)
+    if rec:
+        if rec.get("ftx") and not lv.get("date_of_first_transaction"):
+            lv["date_of_first_transaction"] = rec["ftx"]
+        if rec.get("kyb") and not lv.get("client_status"):
+            lv["client_status"] = rec["kyb"]
+    cid = next((x for x in ids or [] if x in contacts and contacts[x] is best), None)
+    return lv, cid
+
+
+STATUS_PRIORITY = ["ACTIVE", "SUSPENDED", "OFFBOARDED", "PENDING", "REJECTED"]
+FUNNEL_PRIORITY = ["Transaction Done", "Wallet Funded", "Card Ordered", "Account Created", "Nafath Verified", "AML Rejected", "CRN"]
+_MERGE_DATES = ["date_of_first_transaction", "wallet_top_up_approved_date", "date_of_card_order", "date_of_kyb_approved", "date_of_account_creation"]
+
+
+def company_view(company, contacts_list, rec=None):
+    """The client’s situation, company first: the company record carries the client’s ID, KYB status and every
+    milestone date (KYB approved or rejected, first card order, first wallet top-up, first transaction). Whatever the
+    company lacks is filled from its contacts (each KYC record counts, whoever got furthest) and the deal’s or CSM
+    record’s own facts."""
+    lv = {}
+    company = company or {}
+    for short, long in (("ftx", "date_of_first_transaction"), ("wal", "wallet_top_up_approved_date"), ("card", "date_of_card_order"),
+                        ("kyb_ok", "date_of_kyb_approved")):
+        if company.get(short):
+            lv[long] = company[short]
+    if company.get("client_id"):
+        lv["client_id"] = company["client_id"]
+    for c in contacts_list:
+        lc = long_view(c)
+        for k in _MERGE_DATES:
+            if lc.get(k) and not lv.get(k):  # only what the company doesn’t already say
+                lv[k] = lc[k]
+        if lc.get("client_id") and not lv.get("client_id"):
+            lv["client_id"] = lc["client_id"]
+    statuses = [long_view(c).get("client_status") for c in contacts_list] + [(company or {}).get("kyb"), (rec or {}).get("kyb")]
+    statuses = [str(x).upper() for x in statuses if x]
+    if (company or {}).get("kyb"):
+        lv["client_status"] = str(company["kyb"]).upper()  # the company’s own status wins
+    elif statuses:
+        lv["client_status"] = min(statuses, key=lambda x: STATUS_PRIORITY.index(x) if x in STATUS_PRIORITY else 99)
+    for short, long in (("ftx", "date_of_first_transaction"), ("wal", "wallet_top_up_approved_date"), ("card", "date_of_card_order")):
+        if (rec or {}).get(short) and not lv.get(long):
+            lv[long] = rec[short]
+    # rejected only when the client as a whole is rejected (another KYC record of the same company may have gone through)
+    if (lv.get("client_status") == "REJECTED" or (company.get("kyb_no") and not company.get("kyb"))) and not lv.get("date_of_first_transaction"):
+        lv["client_status"] = "REJECTED"
+        lv["date_of_amb_rejected"] = company.get("kyb_no") or "rejected"
+    funnels = [c.get("fs") for c in contacts_list if c.get("fs")]
+    if lv.get("date_of_first_transaction"):  # the company’s or any contact’s first transaction
+        funnels.append("Transaction Done")
+    elif lv.get("wallet_top_up_approved_date"):
+        funnels.append("Wallet Funded")
+    elif lv.get("date_of_card_order"):
+        funnels.append("Card Ordered")
+    if funnels:
+        lv["funnel_stage"] = min(funnels, key=lambda f: FUNNEL_PRIORITY.index(f) if f in FUNNEL_PRIORITY else 99)
+    return lv if (lv or contacts_list) else None
+
+
+# The “CSM - Active - Churn” workflow: after the first transaction, the CSM stage follows the last transaction date
+CHURN_STEPS = [(30, "Churned (30+ Days)"), (14, "Churn Risk (14+ Days)"), (3, "Churn Risk (3+ Days)"), (-1, "Active/Healthy")]
+
+
+def churn_stages(last_day, today=None):
+    """The CSM stage(s) the workflow would set for this last transaction date. Within a day of a boundary both
+    neighbouring stages are accepted, because the workflow runs on a schedule. None when there’s no date."""
+    from datetime import date as _date
+    if not last_day:
+        return None
+    today = today or _date.today()
+    try:
+        days = (today - _date.fromisoformat(last_day)).days
+    except ValueError:
+        return None
+    ok = set()
+    for d in (days - 1, days, days + 1):
+        for limit, stage in CHURN_STEPS:
+            if d > limit:
+                ok.add(stage)
+                break
+    return ok
 
 
 def evaluate_all(hsh):
@@ -596,11 +705,24 @@ def evaluate_all(hsh):
     for did, d in deals.items():
         for cid in d.get("contacts") or []:
             c2d.setdefault(cid, []).append(did)
-    comp_first = {}
-    for cid, c in sorted(contacts.items()):
+    comp_contacts = {}
+    for cid, c in contacts.items():
         if c.get("co"):
-            comp_first.setdefault(c["co"], cid)
-    by_client = Counter(c["cid"] for c in contacts.values() if c.get("cid"))
+            comp_contacts.setdefault(c["co"], []).append(cid)
+    comp_csm, comp_deal = Counter(), Counter()
+    for m in csms.values():
+        for x in m.get("companies") or []:
+            comp_csm[x] += 1
+    for d in deals.values():
+        for x in d.get("companies") or []:
+            comp_deal[x] += 1
+    by_client = Counter(c["cid"] for c in contacts.values() if c.get("cid") and c.get("kyc"))  # the clients’ own contacts
+    # a client’s deals and CSM records count for every contact of that client (team members share them)
+    client_deals, client_csms = Counter(), Counter()
+    for cid, c in contacts.items():
+        if c.get("cid"):
+            client_deals[c["cid"]] += max(c.get("nd") or 0, len(c2d.get(cid, [])))
+            client_csms[c["cid"]] += len(c2m.get(cid, []))
     res_c = {}
     for cid, c in contacts.items():
         f = set()
@@ -611,13 +733,15 @@ def evaluate_all(hsh):
         if not c.get("co"):
             f.add("no_company")
         nd = max(c.get("nd") or 0, len(c2d.get(cid, [])))
-        if expects_deal(lv) and not nd:
+        co = c.get("co")
+        company_has_deal = bool(co and (comp_deal[co] or (companies.get(co) or {}).get("n_deals")))
+        if expects_deal(lv) and not nd and not company_has_deal and not (c.get("cid") and client_deals[c["cid"]]):
             f.add("no_deal")
         if nd > 1:
             f.add("many_deals")
         if hsh.get("csm_available"):
             ms = c2m.get(cid, [])
-            if exp["csm_needed"] and not ms:
+            if exp["csm_needed"] and not ms and not (co and comp_csm[co]) and not (c.get("cid") and client_csms[c["cid"]]):
                 f.add("no_csm")
             if (c.get("st") or "").upper() == "PENDING" and ms:
                 f.add("csm_pending")
@@ -629,23 +753,28 @@ def evaluate_all(hsh):
                 f.add("owner_mismatch")
             if c.get("vn") and _norm(comp.get("name")) != _norm(c["vn"]):
                 f.add("name_mismatch")
-        if c.get("cid") and by_client[c["cid"]] > 1:
-            f.add("dup_client")
         res_c[cid] = f
     out = {"contacts": res_c, "c2m": c2m, "c2d": c2d}
     # companies, deals and CSM records, checked against the contact they belong to
     for obj, recs in (("companies", companies), ("deals", deals), ("csms", csms)):
-        by_cl = Counter(r.get("client_id") for r in recs.values() if r.get("client_id"))
-        by_crn = Counter(r.get("crn") for r in recs.values() if r.get("crn"))
+        same = (lambda r: r.get("pipeline") == BD_PIPELINE) if obj == "deals" else (lambda r: True)  # duplicates count within the BD pipeline
+        by_cl = Counter(r.get("client_id") for r in recs.values() if r.get("client_id") and same(r))
+        by_crn = Counter(r.get("crn") for r in recs.values() if r.get("crn") and same(r))
         res = {}
         for rid, r in recs.items():
             fails = set()
             if obj == "companies":
-                cid = comp_first.get(rid)
+                comp_id = rid
             else:
-                cid = next((x for x in (r.get("contacts") or []) if x in contacts), None)
+                comp_id = next((x for x in (r.get("companies") or []) if x in companies), None)
+            if comp_id:
+                links = comp_contacts.get(comp_id, [])
+                lv = company_view(companies.get(comp_id), [contacts[x] for x in links], r if obj != "companies" else None)
+                cid = next(iter(sorted(links, key=lambda x: -STAGE_RANK.get(expected(long_view(contacts[x]))["key"], 0))), None)
+            else:
+                links = r.get("contacts") or []
+                lv, cid = client_view(contacts, links, r if obj != "companies" else None)
             c = contacts.get(cid) if cid else None
-            lv = long_view(c) if c else None
             exp = expected(lv) if lv else None
             is_client = bool(r.get("client_id") or r.get("crn") or (lv and expects_deal(lv)))
             if obj == "deals":
@@ -656,21 +785,19 @@ def evaluate_all(hsh):
                 fails.add("no_client_id")
             if is_client and not r.get("crn"):
                 fails.add("no_crn")
-            if r.get("client_id") and by_cl[r["client_id"]] > 1:
+            if r.get("client_id") and same(r) and by_cl[r["client_id"]] > 1:
                 fails.add("dup_client")
-            if r.get("crn") and by_crn[r["crn"]] > 1:
+            if r.get("crn") and same(r) and by_crn[r["crn"]] > 1:
                 fails.add("dup_crn")
             if obj == "companies":
                 if not r.get("n_contacts") and cid is None:
                     fails.add("no_contact")
-                if (r.get("n_contacts") or 0) > 1:
-                    fails.add("many_contacts")
                 if c:
                     if c.get("o") and r.get("owner") and str(r["owner"]) != str(c["o"]):
                         fails.add("owner_mismatch")
                     if c.get("vn") and _norm(r.get("name")) != _norm(c["vn"]):
                         fails.add("name_mismatch")
-                    if c.get("fs") and (r.get("funnel_stage") or "") != c["fs"]:
+                    if lv and lv.get("funnel_stage") and (r.get("funnel_stage") or "") != lv["funnel_stage"]:
                         fails.add("stage_mismatch")
             elif obj == "deals":
                 if not r.get("contacts"):
@@ -680,8 +807,13 @@ def evaluate_all(hsh):
                 if r.get("pipeline") == BD_PIPELINE and exp and exp["deal"] and r.get("stage") not in exp["deal"]:
                     fails.add("stage_mismatch")
             else:
-                if not (r.get("contacts")):
+                if not r.get("contacts") and not r.get("companies"):  # CSM records hang off the company
                     fails.add("no_contact")
+                if exp and exp["key"] == "active":  # follow the churn workflow: the last transaction date sets the stage
+                    last = r.get("ltx") or (companies.get(comp_id) or {}).get("ltx") if comp_id else r.get("ltx")
+                    allowed = churn_stages(last)
+                    if allowed:
+                        exp = {**exp, "csm": allowed, "last_tx": last}
                 if exp:
                     if exp["csm"] == "none":
                         fails.add("too_early")

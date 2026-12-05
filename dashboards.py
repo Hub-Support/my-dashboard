@@ -2221,7 +2221,9 @@ def _stage_rule_table(tab, ids, ev, obj):
                           "Should be in": "The stage the record should be in for that situation." + (" Only BD-pipeline deals are checked." if obj == "deals" else ""),
                           "Records": "Records whose contact is in that situation.", "In the wrong stage": "Records not in the expected stage. Click to list them."},
             "columns": [["label", "Client’s situation"], ["should", "Should be in"], ["n", "Records", "n"], ["wrong", "In the wrong stage", "n", {}]],
-            "rows": [{"label": labels[k], "should": _HSH_CACHE["exp_text"].get((obj, k), "—"), "n": by_exp[k]["n"], "wrong": by_exp[k]["wrong"], "drill": D(t=tab, exp=k)}
+            "rows": [{"label": labels[k], "should": ("Active/Healthy, Churn Risk (3+ Days), Churn Risk (14+ Days) or Churned (30+ Days), by days since the last transaction"
+                                                    if obj == "csms" and k == "active" else _HSH_CACHE["exp_text"].get((obj, k), "—")),
+                      "n": by_exp[k]["n"], "wrong": by_exp[k]["wrong"], "drill": D(t=tab, exp=k)}
                      for k in order if k in by_exp]}
 
 
