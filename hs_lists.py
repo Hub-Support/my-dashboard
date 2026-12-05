@@ -7,6 +7,7 @@
 Only lists whose names start with "Dashboard: " are ever created or changed. Records themselves are never touched.
 """
 import re
+from urllib.parse import quote
 
 from hubspot_client import HubSpotError
 
@@ -35,7 +36,7 @@ def created_after(prop, day, tz):
 
 def _find(hs, type_id, name):
     try:
-        j = hs.call("GET", f"/crm/v3/lists/object-type-id/{type_id}/name/{name}")
+        j = hs.call("GET", f"/crm/v3/lists/object-type-id/{type_id}/name/{quote(name, safe='')}")
     except HubSpotError as e:
         if "404" in str(e):
             return None

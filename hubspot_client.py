@@ -47,7 +47,7 @@ class HubSpot:
             if r.status_code == 401:
                 raise HubSpotError("HubSpot rejected the key (401). Check HUBSPOT_TOKEN.")
             if r.status_code == 403:
-                raise HubSpotError(f"The key is missing a scope for {path} (403).")
+                raise HubSpotError(f"The key is missing a scope for {path} (403): {self._why(r)}")
             if not r.ok:
                 raise HubSpotError(f"{method} {path} failed with {r.status_code}: {self._why(r)}")
             return r.json() if r.text else {}
@@ -61,6 +61,10 @@ class HubSpot:
         except ValueError:
             return "no details"
         msg = str(j.get("message") or j.get("category") or "no details")
+        ctx = j.get("context") or {}
+        need = ctx.get("requiredGranularScopes") or ctx.get("requiredScopes") or []
+        if need:
+            msg += " | needs: " + ", ".join(str(x) for x in need)[:200]
         errs = j.get("errors") or []
         if errs and isinstance(errs, list):
             msg += " | " + "; ".join(str(e.get("message", ""))[:160] for e in errs[:3])

@@ -445,7 +445,9 @@ def create_app(start_sync=True):
         except HubSpotError as e:
             msg = str(e)
             if "403" in msg:
-                msg = "HubSpot refused: the private app needs the crm.lists.write scope (Settings → Integrations → Private apps → Scopes)."
+                detail = msg.split("(403):", 1)[-1].strip() if "(403):" in msg else ""
+                msg = ("HubSpot refused the list (403). " + (f"HubSpot says: {detail}. " if detail else "") +
+                       "Check that the token in Railway (HUBSPOT_TOKEN) belongs to the private app that has crm.lists.write, and that its changes were committed.")
             return jsonify(error=msg), 502
         auth.audit(g.email, "hubspot_list", f"{kind} {title[:150]} ({len(ids)} records)")
         return jsonify(url=url, kind=kind, size=size, title=title)
