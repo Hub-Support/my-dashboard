@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% block title %}{{ meta.title }} · Darb RevOps{% endblock %}
 {% block main %}
-<div class="dash" id="dash" data-dash="{{ dash }}">
+<div class="dash" id="dash" data-dash="{{ dash }}" data-export="{{ 1 if can_export else 0 }}">
   <div class="bar">
     <h1>{{ meta.title }}</h1>
     <div class="filters" id="filters"></div>

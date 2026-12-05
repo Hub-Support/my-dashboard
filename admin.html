@@ -109,10 +109,10 @@
           <tr>
             <td>{{ u.name }}<br><small class="muted">{{ e }}</small></td>
             <td>{{ 'Admin' if u.role == 'admin' else 'Viewer' }}</td>
-            <td>{% if u.role == 'admin' %}All{% else %}{{ u.dashboards | map('upper') | join(', ') or 'None' }}{% endif %}</td>
+            <td>{% if u.role == 'admin' %}All · can export{% else %}{{ u.dashboards | map('upper') | join(', ') or 'None' }}{% if u.get('export') %} · can export{% endif %}{% endif %}</td>
             <td>{{ 'Active' if u.get('active', True) else 'Disabled' }}</td>
             <td class="actions">
-              <button type="button" class="linkbtn" data-edit='{{ {"email": e, "name": u.name, "role": u.role, "dashboards": u.dashboards, "active": u.get("active", True)} | tojson }}'>Edit</button>
+              <button type="button" class="linkbtn" data-edit='{{ {"email": e, "name": u.name, "role": u.role, "dashboards": u.dashboards, "active": u.get("active", True), "export": u.get("export", False)} | tojson }}'>Edit</button>
               {% if e != email %}
               <form method="post" action="{{ url_for('admin_delete_user') }}" data-confirm="Remove {{ e }}? They won’t be able to sign in.">
                 <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="email" value="{{ e }}">
@@ -138,6 +138,9 @@
       </label>
       <fieldset><legend>Dashboards</legend>
         {% for key, d in dashboards.items() %}<label class="check"><input type="checkbox" name="dashboards" value="{{ key }}"> {{ d.title }}</label>{% endfor %}
+      </fieldset>
+      <fieldset><legend>Permissions</legend>
+        <label class="check"><input type="checkbox" name="export"> Can export lists to CSV <small class="muted">(admins always can)</small></label>
       </fieldset>
       {% if auth_mode == 'password' %}
       <label>Password <small class="muted">(12+ characters; leave empty to keep the current one)</small><input type="password" name="password" autocomplete="new-password" minlength="12"></label>

@@ -499,7 +499,8 @@
       panel.sub.textContent = `${fmt(data.total)} records${data.sorted ? '' : ', newest first'}. Showing ${fmt(shown)}.` + (data.named && data.note ? '' : ' Click a name to open it in HubSpot.') + (data.note ? ' ' + data.note : '');
       panel.more.hidden = page + 1 >= data.pages;
     };
-    {
+    panel.exp.hidden = root.dataset.export !== '1';  // only people allowed to export see the button
+    if (!panel.exp.hidden) {
       const q = new URLSearchParams(params); q.set('d', JSON.stringify(spec)); q.set('_tab', section); q.set('title', title);
       panel.exp.href = `/api/drill-export/${encodeURIComponent(dash)}?${q}`;
     }

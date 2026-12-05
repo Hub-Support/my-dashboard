@@ -18,6 +18,7 @@
     form.email.value = u.email; form.name.value = u.name || ''; form.role.value = u.role;
     form.querySelectorAll('input[name="dashboards"]').forEach((c) => { c.checked = (u.dashboards || []).includes(c.value); });
     form.active.checked = u.active !== false;
+    if (form.export) form.export.checked = !!u.export;
     if (form.password) form.password.value = '';
     form.scrollIntoView({ behavior: 'smooth', block: 'start' });
     form.email.focus();

@@ -321,7 +321,7 @@ def create_app(start_sync=True):
         if not auth.can_open(g.user, dash):
             abort(403)
         auth.audit(g.email, "open_dashboard", dash)
-        return render_template("dashboard.html", dash=dash, meta=DASHBOARDS[dash])
+        return render_template("dashboard.html", dash=dash, meta=DASHBOARDS[dash], can_export=auth.can_export(g.user))
 
     # ------------------------------------------------------------------ API
     @app.get("/api/data/<dash>")
@@ -414,6 +414,8 @@ def create_app(start_sync=True):
         """The whole list as a CSV file (every page), with the HubSpot link and record ID of each row."""
         import csv, io, re as _re
         import dashboards as dmod
+        if not auth.can_export(g.user):
+            return jsonify(error="You don’t have permission to export lists. Ask an admin."), 403
         raw, args, spec, _, err = list_request(dash)
         if err:
             return err
@@ -500,11 +502,11 @@ def create_app(start_sync=True):
             return redirect(url_for("admin"))
         try:
             auth.save(email, request.form.get("name"), role, [d for d in request.form.getlist("dashboards") if d in DASHBOARDS],
-                      password=request.form.get("password") or None, active=active)
+                      password=request.form.get("password") or None, active=active, export=request.form.get("export") == "on")
         except ValueError as e:
             flash(str(e), "error")
             return redirect(url_for("admin"))
-        auth.audit(g.email, "save_user", f"{email} role={role} dashboards={','.join(request.form.getlist('dashboards'))} active={active}")
+        auth.audit(g.email, "save_user", f"{email} role={role} dashboards={','.join(request.form.getlist('dashboards'))} export={request.form.get('export') == 'on'} active={active}")
         flash(f"Saved {email}.", "ok")
         return redirect(url_for("admin"))
 

@@ -46,7 +46,7 @@ def get(email):
     return u if u and u.get("active", True) else None
 
 
-def save(email, name, role, dashboards, password=None, active=True):
+def save(email, name, role, dashboards, password=None, active=True, export=False):
     email = norm(email)
     if "@" not in email:
         raise ValueError("Enter a full email address.")
@@ -56,7 +56,7 @@ def save(email, name, role, dashboards, password=None, active=True):
         users = _read()
         u = users.get(email, {})
         u.update({"name": (name or "").strip() or email.split("@")[0], "role": role,
-                  "dashboards": sorted(set(dashboards)), "active": bool(active)})
+                  "dashboards": sorted(set(dashboards)), "active": bool(active), "export": bool(export)})
         if password:
             if len(password) < 12:
                 raise ValueError("Passwords need at least 12 characters.")
@@ -94,6 +94,11 @@ def check_password(email, password, ip):
         return None, "That email and password don’t match an active account."
     _failures.pop(email, None)
     return u, None
+
+
+def can_export(user):
+    """Admins can always export lists; viewers only when an admin ticked “Can export lists”."""
+    return bool(user) and (user.get("role") == "admin" or bool(user.get("export")))
 
 
 def can_open(user, dash):
