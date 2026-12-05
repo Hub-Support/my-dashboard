@@ -102,7 +102,8 @@ OBJECT_CHECKS = {
     ],
     "csms": [
         ("no_owner", "No owner", "Every CSM record should be assigned to a CSM team member."),
-        ("stage_mismatch", "Wrong stage for the client", "The CSM stage isn’t what the CSM workflows would set (Set CSM Status, CSM - Active - Churn, kyb non active)."),
+        ("stage_mismatch", "Wrong stage for the client", "The CSM stage isn’t what the CSM workflows would set (Set CSM Status, CSM - Active - Churn, kyb non active). Records marked Customer Lost are counted separately."),
+        ("lost_but_active", "Marked Customer Lost, but the client is active", "The CSM record is in Customer Lost, yet the client is ACTIVE and its data points to another stage (see the breakdown)."),
         ("lost_owner", "Not ACTIVE, not owned by CSM Darbpay", "“kyb non active CSM”: a client whose KYB status isn’t ACTIVE should be owned by CSM Darbpay (and in Customer Lost)."),
         ("not_csm_team", "Owner isn’t in the CSM team", "The CSM record is owned by someone outside the CSMs and CSM Admin teams in HubSpot."),
         ("no_deal", "No deal", "“CSM ASSo”: every CSM record should be linked to the client’s deal."),
@@ -862,7 +863,8 @@ def evaluate_all(hsh, owners=None, owner_teams=None, csm_teams=None):
                 if not r.get("deals"):
                     fails.add("no_deal")
                 if exp and r.get("stage") not in exp["csm"]:
-                    fails.add("stage_mismatch")
+                    # a CSM marking a client Customer Lost is a decision: reported on its own, not as a wrong stage
+                    fails.add("lost_but_active" if r.get("stage") == "Customer Lost" else "stage_mismatch")
                 oname = (owners or {}).get(str(r.get("owner") or ""), "")
                 if exp and exp["key"] == "lost" and owners is not None and oname.strip().lower() != "csm darbpay":
                     fails.add("lost_owner")

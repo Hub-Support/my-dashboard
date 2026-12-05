@@ -2182,6 +2182,8 @@ def _check_blocks(tab, ids, recs, fails_of, checks, meta, owner_of, noun, one, e
     healthy = sum(1 for r in ids if not fails_of(r))
     lab = {k: l for k, l, _ in checks}
     main = [k for k, _, _ in checks][:6]
+    if "lost_but_active" in lab and "lost_but_active" not in main:
+        main = main[:5] + ["lost_but_active"]
     blocks = [{"type": "tiles", "title": f"{cap(noun)} in HubSpot", "tiles": [
         {"label": cap(noun), "value": n, "note": f"{healthy:,} pass every check", "tone": "hero", "drill": D(t=tab, chk="")}] + [
         {"label": lab[k], "value": cnt.get(k, 0), "note": f"{_pct2(cnt.get(k, 0), n) or 0}% of {noun}", "tone": "bad" if cnt.get(k) else "ok", "drill": D(t=tab, chk=k)} for k in main]},
@@ -2328,6 +2330,20 @@ def _hsh_csm_tab(raw, info, meta, recs, ids):
     blocks, n, healthy = _check_blocks("csm", ids, recs, lambda r: ev[r]["fails"], hs_health.OBJECT_CHECKS["csms"], meta,
                                        lambda r: recs[r].get("owner"), "CSM records", "CSM record")
     blocks.insert(2, _stage_rule_table("csm", ids, ev, "csms"))
+    # Customer Lost records whose client data points to another stage
+    lost = [r for r in ids if "lost_but_active" in ev[r]["fails"]]
+    if lost:
+        by = Counter()
+        for r in lost:
+            e = ev[r]["expected"] or {}
+            by[e.get("key") or "other"] += 1
+        names = {"active": "Active/Healthy or a churn stage (has transacted)", "wallet": "Wallet Funded", "card": "First Card Ordered", "kyb": "KYB Approved"}
+        order = ["active", "wallet", "card", "kyb"]
+        blocks.insert(3, {"type": "table", "title": f"Customer Lost, but the client’s data says otherwise ({len(lost):,})", "compact": True,
+                          "help_cols": {"The client’s data says": "The stage the CSM workflows would set from the record’s own fields (the client is ACTIVE).",
+                                        "Records": "CSM records in Customer Lost with that data. Click to list them."},
+                          "columns": [["label", "The client’s data says"], ["n", "Records", "n", {}]],
+                          "rows": [{"label": names.get(k, k), "n": by[k], "drill": D(t="csm", chk="lost_but_active", lexp=k)} for k in order + sorted(set(by) - set(order)) if by.get(k)]})
     x = lambda r: recs[r]
     g = lambda key: (lambda r: x(r).get(key) or 0)
     has_acts = any("n_activities" in x(r) for r in ids)
@@ -2342,7 +2358,8 @@ def _hsh_csm_tab(raw, info, meta, recs, ids):
     import hs_health as _hh
     keep_ids = set(ids)
     groups = [g for g in _hh.csm_duplicates(recs) if keep_ids & set(g[3])]
-    blocks.insert(3, {"type": "table", "title": f"Duplicate CSM records ({len(groups):,} groups)", "compact": True, "no_total": True,
+    dup_pos = 3 + (1 if any(str(b.get("title", "")).startswith("Customer Lost, but") for b in blocks) else 0)  # after the Customer Lost breakdown
+    blocks.insert(dup_pos, {"type": "table", "title": f"Duplicate CSM records ({len(groups):,} groups)", "compact": True, "no_total": True,
                       "help_cols": {"Same": "What the records share.", "Value": "The shared client ID, CRN or name.", "Records": "CSM records that share it. Click to list them and decide which one to keep."},
                       "columns": [["kind", "Same"], ["label", "Value"], ["n", "Records", "n", {}]],
                       "rows": [{"kind": k, "label": shown, "n": len(rs), "drill": D(t="csm", dupk=k, dupv=key)} for k, key, shown, rs in groups[:300]]}
@@ -2551,6 +2568,8 @@ def hsh_drill(raw, args, spec, page, cfg):
         ids = [r for r in ids if (recs[r].get("kyb") or "Blank") == v]
     elif grp == "Company tier":
         ids = [r for r in ids if (recs[r].get("ctier") or "No tier") == v]
+    if spec.get("lexp"):
+        ids = [r for r in ids if (ev[obj][r]["expected"] or {}).get("key") == spec["lexp"]]
     if spec.get("dupk"):
         group = next((g for g in hs_health.csm_duplicates(recs) if g[0] == spec["dupk"] and g[1] == spec.get("dupv")), None)
         ids = [r for r in ids if group and r in group[3]]
