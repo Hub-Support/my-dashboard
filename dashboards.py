@@ -2093,7 +2093,7 @@ def _hsh_all(raw):
     key = info.get("read_at")
     if _HSH_CACHE.get("all_key") != key:
         _HSH_CACHE["all_key"] = key
-        _HSH_CACHE["all"] = hs_health.evaluate_all(info)
+        _HSH_CACHE["all"] = hs_health.evaluate_all(info, owners=(raw.get("meta") or {}).get("owners") or {})
     return _HSH_CACHE["all"]
 
 
@@ -2175,15 +2175,16 @@ def _hsh_filters(raw, args, tab, today, cfg):
 
 
 def _check_blocks(tab, ids, recs, fails_of, checks, meta, owner_of, noun, one, extra_owner_cols=None):
+    cap = lambda t: t[:1].upper() + t[1:]  # keeps “CSM” in capitals
     n = len(ids)
     cnt = Counter(k for r in ids for k in fails_of(r))
     healthy = sum(1 for r in ids if not fails_of(r))
     lab = {k: l for k, l, _ in checks}
     main = [k for k, _, _ in checks][:6]
-    blocks = [{"type": "tiles", "title": f"{noun.capitalize()} in HubSpot", "tiles": [
-        {"label": noun.capitalize(), "value": n, "note": f"{healthy:,} pass every check", "tone": "hero", "drill": D(t=tab, chk="")}] + [
+    blocks = [{"type": "tiles", "title": f"{cap(noun)} in HubSpot", "tiles": [
+        {"label": cap(noun), "value": n, "note": f"{healthy:,} pass every check", "tone": "hero", "drill": D(t=tab, chk="")}] + [
         {"label": lab[k], "value": cnt.get(k, 0), "note": f"{_pct2(cnt.get(k, 0), n) or 0}% of {noun}", "tone": "bad" if cnt.get(k) else "ok", "drill": D(t=tab, chk=k)} for k in main]},
-        {"type": "table", "title": f"{one.capitalize()} checks", "compact": True, "no_total": True,
+        {"type": "table", "title": f"{cap(one)} checks", "compact": True, "no_total": True,
          "help_cols": {"Check": f"A rule every {one} should meet.", "Records": "Records that break the rule. Click to list them.", "What it means": "Why it matters and what to do."},
          "columns": [["label", "Check"], ["n", "Records", "n", {}], ["why", "What it means"]],
          "rows": [{"label": l, "n": cnt.get(k, 0), "why": w, "drill": D(t=tab, chk=k)} for k, l, w in checks]}]
@@ -2195,7 +2196,7 @@ def _check_blocks(tab, ids, recs, fails_of, checks, meta, owner_of, noun, one, e
             by_owner[o][k] += 1
     cols = extra_owner_cols or [k for k, _, _ in checks if k != "no_owner"][:6]
     blocks.append({"type": "table", "title": f"Checks by {one} owner", "compact": True,
-                   "help_cols": {"Owner": "The record owner.", "Records": f"{noun.capitalize()} this person owns.", **{l: w for _, l, w in checks}},
+                   "help_cols": {"Owner": "The record owner.", "Records": f"{cap(noun)} this person owns.", **{l: w for _, l, w in checks}},
                    "columns": [["label", "Owner"], ["n", "Records", "n", {}]] + [[k, lab[k], "n", {"chk": k}] for k in cols],
                    "rows": [{"label": _owner_name(meta, o), "n": v["n"], **{k: v.get(k, 0) for k in cols}, "drill": D(t=tab, owner=o or "__none__")}
                             for o, v in sorted(by_owner.items(), key=lambda kv: -kv[1]["n"])]})
@@ -2213,12 +2214,12 @@ def _stage_rule_table(tab, ids, ev, obj):
         by_exp[e["key"]]["wrong"] += 1 if ({"stage_mismatch", "too_early"} & ev[r]["fails"]) else 0
         by_exp[e["key"]]["_e"] = 0
         _HSH_CACHE.setdefault("exp_text", {})[(obj, e["key"])] = hs_health.expected_text(obj, e)
-    order = ["rejected", "suspended", "pending", "active", "wallet", "card", "kyb", "account", "lead"]
-    labels = {"rejected": "Rejected", "suspended": "Suspended", "pending": "KYB pending", "active": "First transaction made", "wallet": "Wallet topped up",
+    order = ["lost", "rejected", "suspended", "pending", "active", "wallet", "card", "kyb", "account", "lead"]
+    labels = {"lost": "KYB status not ACTIVE", "rejected": "Rejected", "suspended": "Suspended", "pending": "KYB pending", "active": "First transaction made", "wallet": "Wallet topped up",
               "card": "Card ordered", "kyb": "KYB approved", "account": "Account created", "lead": "Before an account"}
     return {"type": "table", "title": "Stage rules: what the client has done, and the stage it should be in", "compact": True,
             "help_cols": {"Client’s situation": "From the linked contact, checked in this order: rejected, suspended, KYB pending, first transaction, wallet topped up, card ordered, KYB approved, account created.",
-                          "Should be in": "The stage the record should be in for that situation." + (" Only BD-pipeline deals are checked." if obj == "deals" else ""),
+                          "Should be in": "The stage the record should be in for that situation." + (" Only BD-pipeline deals are checked." if obj == "deals" else " As the CSM workflows set it, from the CSM record’s own fields."),
                           "Records": "Records whose contact is in that situation.", "In the wrong stage": "Records not in the expected stage. Click to list them."},
             "columns": [["label", "Client’s situation"], ["should", "Should be in"], ["n", "Records", "n"], ["wrong", "In the wrong stage", "n", {}]],
             "rows": [{"label": labels[k], "should": ("Active/Healthy, Churn Risk (3+ Days), Churn Risk (14+ Days) or Churned (30+ Days), by days since the last transaction"

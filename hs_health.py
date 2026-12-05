@@ -28,7 +28,7 @@ COMPANY_PROPS = ["name", "hubspot_owner_id", "client_id", "crn__commercial_regis
 DEAL_PROPS = ["dealname", "dealstage", "hubspot_owner_id", "client_id", "crn", "createdate"]
 CSM_PROPS = ["company_name", "verified_company_name", "csm_stage", "hubspot_owner_id", "client_id", "crn__commercial_registration_number", "hs_createdate",
              "client_tier", "cr_capital_sar", "capital_sar", "monthly_tpv", "expected_monthly_spend", "client_status", "first_transaction_date",
-             "last_transaction_date"]
+             "last_transaction_date", "client", "kyb_approved", "first_card_order_date", "first_wallet_top_up"]
 ENGAGEMENTS = ["calls", "emails", "meetings", "notes", "tasks"]
 
 # The BD pipeline and its stages (from HubSpot)
@@ -88,6 +88,7 @@ OBJECT_CHECKS = {
         ("dup_client", "Same client ID as another company", "Each client ID should be on exactly one company."),
         ("dup_crn", "Same CRN as another company", "Each CRN should be on exactly one company."),
         ("no_contact", "No contact", "No contact is linked to the company."),
+        ("no_csm", "ACTIVE and KYB approved, no CSM record", "The “CSM creation” workflow should have created a CSM record for this company."),
     ],
     "deals": [
         ("no_owner", "No owner", "Every deal should be assigned to a BD team member."),
@@ -101,13 +102,18 @@ OBJECT_CHECKS = {
     ],
     "csms": [
         ("no_owner", "No owner", "Every CSM record should be assigned to a CSM team member."),
-        ("stage_mismatch", "Wrong stage for the client", "The CSM stage doesn’t match what the client has done (see the stage rules)."),
-        ("too_early", "Shouldn’t be in CSM yet", "The client is PENDING or has only created an account: CSM starts at KYB approval."),
+        ("stage_mismatch", "Wrong stage for the client", "The CSM stage isn’t what the CSM workflows would set (Set CSM Status, CSM - Active - Churn, kyb non active)."),
+        ("lost_owner", "Not ACTIVE, not owned by CSM Darbpay", "“kyb non active CSM”: a client whose KYB status isn’t ACTIVE should be owned by CSM Darbpay (and in Customer Lost)."),
+        ("off_rota", "Owner isn’t on the CSM rota for its tier", "“CSM creation” assigns KA clients to the KA CSMs and SMB clients to the SMB CSMs. Fine if reassigned on purpose."),
+        ("no_deal", "No deal", "“CSM ASSo”: every CSM record should be linked to the client’s deal."),
+        ("no_company", "No company", "“CSM ASSo”: every CSM record should be linked to its company."),
+        ("no_contact", "No contact", "“CSM ASSo”: every CSM record should be linked to the client’s contact."),
+        ("name_mismatch", "Client ≠ verified company name", "“Set Verified company name on CSM”: Client should be the Verified company name."),
+        ("no_first_csm", "Company has no First CSM", "“Set on company level - First CSM”: the company’s First CSM should be set to the CSM record’s owner."),
         ("no_client_id", "No client ID", "Every CSM record should have its client ID."),
         ("no_crn", "No CRN", "Every CSM record should have its CRN."),
         ("dup_client", "Same client ID as another CSM record", "Each client should have exactly one CSM record."),
         ("dup_crn", "Same CRN as another CSM record", "Each CRN should have exactly one CSM record."),
-        ("no_contact", "No company or contact", "The CSM record isn’t linked to a company or a contact."),
     ],
 }
 
@@ -173,6 +179,8 @@ def evaluate_objects(hsh):
 def expected_text(obj, exp):
     if not exp:
         return "—"
+    if obj == "csms" and exp.get("key") == "lost":
+        return "Customer Lost (owner CSM Darbpay)"
     if obj == "csms" and exp.get("last_tx") and isinstance(exp.get("csm"), set):
         return " or ".join(sorted(exp["csm"], key=lambda x: [s for _, s in CHURN_STEPS].index(x) if x in [s for _, s in CHURN_STEPS] else 9)) + f" (last transaction {exp['last_tx']})"
     if obj == "deals":
@@ -443,7 +451,7 @@ C_KEYS = {"hubspot_owner_id": "o", "createdate": "c", "lifecyclestage": "lc", "h
           "date_of_account_creation": "acct", "date_of_kyb_approved": "kyb", "date_of_amb_rejected": "aml", "date_of_card_order": "card",
           "wallet_top_up_approved_date": "wal", "date_of_first_transaction": "ftx", "lead_source": "src", "kyc_id": "kyc"}
 LONG = {v: k for k, v in C_KEYS.items()}
-HSH_VERSION = 4  # bump when new fields are read, so the next pull reads every record again
+HSH_VERSION = 5  # bump when new fields are read, so the next pull reads every record again
 ALL_DEAL_PROPS = ["dealname", "dealstage", "pipeline", "hubspot_owner_id", "client_id", "crn", "createdate", "amount",
                   "first_transaction_date", "kyb_status_client_status"]
 
@@ -496,7 +504,7 @@ def pull_all(hs, cfg, old, full, since_ms, history_ms, progress=None):
     hs.search_each("contacts", [], list(C_KEYS), "createdate" if full else "lastmodifieddate", history_ms if full else since_ms, page_c)
     say("HubSpot health: reading companies" + ("" if full else " that changed"))
     for r in hs.search("companies", [], COMPANY_PROPS + ["lifecyclestage", "client_status", "darb_first_transaction_date", "first_wallet_top_up", "first_card_order_date",
-                                       "kyb_approved", "kyb_rejected", "last_transaction_date", "business_type", "number_of_active_cards"],
+                                       "kyb_approved", "kyb_rejected", "last_transaction_date", "business_type", "number_of_active_cards", "first_csm"],
                        "createdate" if full else "hs_lastmodifieddate", 0 if full else since_ms):
         p = r.get("properties") or {}
 
@@ -514,7 +522,8 @@ def pull_all(hs, cfg, old, full, since_ms, history_ms, progress=None):
                                    "ftx": _day(p.get("darb_first_transaction_date")), "wal": _day(p.get("first_wallet_top_up")),
                                    "card": _day(p.get("first_card_order_date")), "kyb_ok": _day(p.get("kyb_approved")),
                                    "kyb_no": _day(p.get("kyb_rejected")), "ltx": _day(p.get("last_transaction_date")),
-                                   "btype": p.get("business_type") or None, "cards": int(num("number_of_active_cards") or 0)}
+                                   "btype": p.get("business_type") or None, "cards": int(num("number_of_active_cards") or 0),
+                                   "first_csm": p.get("first_csm") or None}
     say("HubSpot health: reading deals" + ("" if full else " that changed"))
     changed = []
     for r in hs.search("deals", [], ALL_DEAL_PROPS, "createdate" if full else "hs_lastmodifieddate", 0 if full else since_ms):
@@ -550,7 +559,10 @@ def pull_all(hs, cfg, old, full, since_ms, history_ms, progress=None):
                                       "crn": _id(p.get("crn__commercial_registration_number")), "created": _day(p.get("hs_createdate")),
                                       "tier": p.get("client_tier") or None, "capital": num("cr_capital_sar") if num("cr_capital_sar") is not None else num("capital_sar"),
                                       "tpv": num("monthly_tpv"), "spend_band": p.get("expected_monthly_spend") or None, "kyb": p.get("client_status") or None,
-                                      "ftx": _day(p.get("first_transaction_date")), "ltx": _day(p.get("last_transaction_date"))}
+                                      "ftx": _day(p.get("first_transaction_date")), "ltx": _day(p.get("last_transaction_date")),
+                                      "client_name": p.get("client") or None, "vname": p.get("verified_company_name") or None,
+                                      "kyb_ok": _day(p.get("kyb_approved")), "card": _day(p.get("first_card_order_date")),
+                                      "wal": _day(p.get("first_wallet_top_up"))}
             cids = list(csms)
             if cids:
                 say(f"HubSpot health: linking {len(cids):,} CSM records")
@@ -690,7 +702,34 @@ def churn_stages(last_day, today=None):
     return ok
 
 
-def evaluate_all(hsh):
+# “CSM creation”: who gets a new CSM record, by client tier
+CSM_ROTA = {"KA": {"95468185", "95792304"}, "SMB": {"97126628", "92326336", "100193718", "91182504"}}
+
+
+def csm_expected(r, comp):
+    """The CSM stage the workflows set, from the CSM record’s own fields (the company’s where the CSM record lacks one):
+    “kyb non active CSM”: KYB status not ACTIVE → Customer Lost (owner CSM Darbpay).
+    “Set CSM Status”: first transaction → Active/Healthy, else first wallet top-up → Wallet Funded,
+                      else first card order → First Card Ordered, else KYB approved → KYB Approved.
+    “CSM - Active - Churn”: after the first transaction, the stage follows the last transaction date."""
+    comp = comp or {}
+    get = lambda k: r.get(k) or comp.get(k)
+    status = str(get("kyb") or "").upper()
+    if status and status != "ACTIVE":
+        return {"key": "lost", "label": f"KYB status {status}", "csm": {"Customer Lost"}, "deal": None, "csm_needed": False, "owner": "CSM Darbpay"}
+    if get("ftx"):
+        last = get("ltx")
+        return {"key": "active", "label": "First transaction made", "csm": churn_stages(last) or {"Active/Healthy"}, "deal": None, "csm_needed": True, "last_tx": last}
+    if get("wal"):
+        return {"key": "wallet", "label": "Wallet topped up", "csm": {"Wallet Funded"}, "deal": None, "csm_needed": True}
+    if get("card"):
+        return {"key": "card", "label": "Card ordered", "csm": {"First Card Ordered"}, "deal": None, "csm_needed": True}
+    if get("kyb_ok"):
+        return {"key": "kyb", "label": "KYB approved", "csm": {"KYB Completed"}, "deal": None, "csm_needed": True}
+    return None
+
+
+def evaluate_all(hsh, owners=None):
     """Checks for every contact, company, deal and CSM record. Returns {"contacts": {id: set}, "companies": ..., ...}
     plus the links used by the reports."""
     contacts = hsh.get("all_contacts") or {}
@@ -792,6 +831,8 @@ def evaluate_all(hsh):
             if obj == "companies":
                 if not r.get("n_contacts") and cid is None:
                     fails.add("no_contact")
+                if hsh.get("csm_available") and r.get("kyb_ok") and str(r.get("kyb") or "").upper() == "ACTIVE" and not comp_csm[rid]:
+                    fails.add("no_csm")
                 if c:
                     if c.get("o") and r.get("owner") and str(r["owner"]) != str(c["o"]):
                         fails.add("owner_mismatch")
@@ -806,19 +847,27 @@ def evaluate_all(hsh):
                     fails.add("no_company")
                 if r.get("pipeline") == BD_PIPELINE and exp and exp["deal"] and r.get("stage") not in exp["deal"]:
                     fails.add("stage_mismatch")
-            else:
-                if not r.get("contacts") and not r.get("companies"):  # CSM records hang off the company
+            else:  # CSM records, by the CSM workflows
+                comp = companies.get(comp_id) if comp_id else None
+                exp = csm_expected(r, comp)
+                if not r.get("contacts"):
                     fails.add("no_contact")
-                if exp and exp["key"] == "active":  # follow the churn workflow: the last transaction date sets the stage
-                    last = r.get("ltx") or (companies.get(comp_id) or {}).get("ltx") if comp_id else r.get("ltx")
-                    allowed = churn_stages(last)
-                    if allowed:
-                        exp = {**exp, "csm": allowed, "last_tx": last}
-                if exp:
-                    if exp["csm"] == "none":
-                        fails.add("too_early")
-                    elif exp["csm"] and r.get("stage") not in exp["csm"]:
-                        fails.add("stage_mismatch")
+                if not r.get("companies"):
+                    fails.add("no_company")
+                if not r.get("deals"):
+                    fails.add("no_deal")
+                if exp and r.get("stage") not in exp["csm"]:
+                    fails.add("stage_mismatch")
+                oname = (owners or {}).get(str(r.get("owner") or ""), "")
+                if exp and exp["key"] == "lost" and owners is not None and oname.strip().lower() != "csm darbpay":
+                    fails.add("lost_owner")
+                tier = r.get("tier") or (comp or {}).get("tier")
+                if (not exp or exp["key"] != "lost") and tier in CSM_ROTA and r.get("owner") and str(r["owner"]) not in CSM_ROTA[tier]:
+                    fails.add("off_rota")
+                if r.get("vname") and _norm(r.get("client_name")) != _norm(r["vname"]):
+                    fails.add("name_mismatch")
+                if comp is not None and r.get("owner") and not comp.get("first_csm"):
+                    fails.add("no_first_csm")
             res[rid] = {"fails": fails, "contact": cid, "expected": exp}
         out[obj] = res
     return out
