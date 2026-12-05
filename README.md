@@ -195,3 +195,6 @@ Add `hsh` to `DARB_DASHBOARD`. It reads every contact with a KYC ID, with its co
 
 ### Open in HubSpot (HubSpot health)
 Needs the `crm.lists.write` scope on the private app (lists only; records are never changed). Lists are named “Dashboard: …”. Simple checks become active lists; comparisons and date-filtered numbers become static lists refreshed on each click. Shown to admins and to people with “Can export lists”.
+
+### CSM → TPV
+Reads the companies linked to the CSM accounts at every pull (This/Last Week, Month, Quarter and Year TPV and Transactions, All Time TPV), and on the daily rebuild HubSpot’s history of the “Last …” fields, to build period-over-period history. Needs no new scope. History is kept in the stored data across rebuilds.

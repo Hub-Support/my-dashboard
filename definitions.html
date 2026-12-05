@@ -123,6 +123,18 @@
   </section>
 
   <section class="card">
+    <h2>CSM: TPV</h2>
+    <dl>
+      <dt>Source</dt><dd>Each CSM account’s company (the company linked to the CSM record), from the fields the payment system syncs to it: This and Last Week, Month, Quarter and Year TPV and Transactions, and All Time TPV. Calendar periods in Asia/Riyadh, in SAR.</dd>
+      <dt>TPV period</dt><dd>Weekly, monthly, quarterly or yearly. Every tile, chart and table follows it.</dd>
+      <dt>Filters</dt><dd>CSM (owner), stage and tier from the CSM record, and company name, client ID and CRN from the company, all multi-select. Create, assign date and churn reason don’t apply to TPV.</dd>
+      <dt>This … so far · Last … · … before</dt><dd>The current period to date, the whole previous period, and the one before it. HubSpot holds only the current and previous period, so earlier periods come from saved history: every pull saves each company’s “Last …” value under that period, and the daily rebuild reads HubSpot’s own history of those fields, so past periods fill in once the fields have been populated for a while. On a period’s first day the saved value waits for HubSpot’s history, because the payment sync may not have rolled over yet.</dd>
+      <dt>… over … (week over week, month over month, quarter over quarter, year over year)</dt><dd>Last complete period against the one before it. The chart and table show up to 12 earlier periods plus the current one so far.</dd>
+      <dt>Accounts by change</dt><dd>Growing: 10% or more up on the period before. Declining: 10% or more down. Steady: within 10%. Stopped: TPV before, none last period. Started: none before, some last period.</dd>
+    </dl>
+  </section>
+
+  <section class="card">
     <h2>HubSpot health: Contacts</h2>
     <dl>
       <dt>Which contacts</dt><dd>Every HubSpot contact created since the dashboards’ start (1 January 2026), whoever created it. Read in full at the daily rebuild, and only the ones that changed at every other pull. Filters: created date, owner, lifecycle stage, lead status, client status and lead source.</dd>

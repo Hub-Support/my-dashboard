@@ -17,11 +17,12 @@
 
   // A number that opens the list of records behind it.
   function num(tag, cls, value, kind, spec, title) {
-    if (!spec || !value || kind === 'sar' || kind === 'hours') return el(tag, cls, fmt(value, kind));
+    // amounts aren’t counts, so they open a list only where the report says so (TPV lists its accounts)
+    if (!spec || !value || (kind === 'sar' && !spec.tpv) || kind === 'hours') return el(tag, cls, fmt(value, kind));
     const b = el('button', 'num' + (cls ? ' ' + cls : ''), fmt(value, kind));
     b.type = 'button';
     b.title = 'Show these records';
-    b.addEventListener('click', () => openList(spec, title, value));
+    b.addEventListener('click', () => openList(spec, title, kind === 'sar' ? null : value));
     if (tag === 'b') { const w = el('b', cls); w.append(b); b.className = 'num'; return w; }
     return b;
   }
@@ -315,7 +316,8 @@
     for (let k = 0; k <= 4; k++) {
       const v = top * k / 4;
       svg.append(mk('line', { x1: L, x2: W - R, y1: y(v), y2: y(v), class: 'grid' }));
-      svg.append(mk('text', { x: L - 6, y: y(v) + 4, 'text-anchor': 'end', class: 'axis' }, fmt(Math.round(v))));
+      const short = v >= 1e9 ? (v / 1e9).toFixed(v % 1e9 ? 1 : 0) + 'B' : v >= 1e6 ? (v / 1e6).toFixed(v % 1e6 ? 1 : 0) + 'M' : v >= 1e4 ? Math.round(v / 1e3) + 'K' : fmt(Math.round(v));
+      svg.append(mk('text', { x: L - 6, y: y(v) + 4, 'text-anchor': 'end', class: 'axis' }, short));
     }
     const every = Math.max(1, Math.ceil(n / 12));
     b.labels.forEach((lab, i) => { if (i % every === 0 || i === n - 1) svg.append(mk('text', { x: x(i), y: H - B + 18, 'text-anchor': 'middle', class: 'axis' }, lab)); });
@@ -340,7 +342,7 @@
     for (const r of rows) {
       const row = el('div', 'hrow');
       const name = el('span', null, r.label); name.title = r.label;
-      const wrap = el('span'); const track = el('span', 'track'); const bar = el('i', toneClass(b.tone || 'slate'));
+      const wrap = el('span'); const track = el('span', 'track'); const bar = el('i', toneClass(r.tone || b.tone || 'slate'));
       bar.style.width = '100%'; track.style.width = (100 * r.value / max) + '%';
       track.append(bar); wrap.append(track);
       row.append(name, wrap, num('b', null, r.value, b.fmt || null, r.drill, `${b.title} · ${r.label}`));
@@ -460,7 +462,7 @@
     lastFocus = document.activeElement;
     panel.wrap.hidden = false;
     panel.h.textContent = title;
-    panel.sub.textContent = `Loading ${fmt(count)} records…`;
+    panel.sub.textContent = count == null ? 'Loading records…' : `Loading ${fmt(count)} records…`;
     panel.body.replaceChildren();
     panel.more.hidden = true;
     panel.close.focus();

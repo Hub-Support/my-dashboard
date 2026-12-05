@@ -22,6 +22,7 @@ import ad_spend
 import admin_audit
 import signup_data
 import hs_health
+import tpv
 import cadence
 import google_sheet
 from hubspot_client import HubSpot, HubSpotError
@@ -207,7 +208,7 @@ class Store:
                 cutoff = self.synced_at() - 10 * 60_000
                 since = {"sdr": cutoff, "bdm": cutoff, "csm": cutoff}
                 dates = {"sdr": "lastmodifieddate", "bdm": "hs_lastmodifieddate", "csm": "hs_lastmodifieddate"}
-                data = {k: dict(self.raw.get(k, {})) for k in ("sdr", "bdm", "csm", "mkt", "company_tier", "unknown_daily", "seq_emails", "meetings", "deal_contacts", "tpl_subject", "wa_threads", "wa_groups", "adm", "signups", "hsh")}
+                data = {k: dict(self.raw.get(k, {})) for k in ("sdr", "bdm", "csm", "mkt", "company_tier", "unknown_daily", "seq_emails", "meetings", "deal_contacts", "tpl_subject", "wa_threads", "wa_groups", "adm", "signups", "hsh", "tpv")}
 
             team = cfg["teams"]
             want = set(cfg["dashboards"])
@@ -334,6 +335,15 @@ class Store:
                 hs.search_each(cfg["csm_object"], [{"propertyName": "hubspot_team_id", "operator": "EQ", "value": team["csm"]}], CSM_PROPS, dates["csm"], since["csm"],
                                lambda page: self._csm(page, data, meta, tz, cfg))
                 finished("csm")
+
+            if "csm" in want and todo("tpv"):  # TPV of the CSM accounts, from their companies
+                old_tpv = (self.raw or {}).get("tpv") or data.get("tpv") or {}
+                try:
+                    data["tpv"] = tpv.pull(hs, cfg["csm_object"], list(data["csm"]), old_tpv, full, tz, cfg["week_starts_on"], lambda m: self.set(message=m))
+                except HubSpotError as e:
+                    log.error("TPV: %s", e)
+                    data["tpv"] = {**old_tpv, "error": str(e)}
+                finished("tpv")
 
             if "mkt" in want and data["bdm"]:
                 self.set(message="Linking deals to contacts")
