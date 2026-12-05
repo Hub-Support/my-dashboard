@@ -135,6 +135,18 @@
   </section>
 
   <section class="card">
+    <h2>CSM: Auth &amp; Transactions</h2>
+    <dl>
+      <dt>Source</dt><dd>Each CSM record’s own fields, synced from the payment system for its client ID: This and Last Week, Month, Quarter and Year Transactions (qualifying payments) and Auth rate (the share of payment attempts that were not rejected), plus All Time Transactions. Calendar periods in Asia/Riyadh.</dd>
+      <dt>Layout and filters</dt><dd>As on the TPV report: an overview of every period, then a block each for weekly, monthly, quarterly and yearly, with its own CSM, stage and tier filters; company name, client ID and CRN at the top apply to the whole report.</dd>
+      <dt>Transactions change</dt><dd>Last complete period against the one before, as a percentage.</dd>
+      <dt>Auth rate</dt><dd>The average of the accounts’ auth rates, across accounts that have one (HubSpot holds each account’s rate, not its number of attempts, so a weighted rate can’t be worked out). Its change is in percentage points.</dd>
+      <dt>Accounts by auth rate</dt><dd>Accounts by last period’s auth rate: 95% and above, 80% to 95%, 50% to 80%, under 50%, or no rate. Lists of auth rates are sorted lowest first.</dd>
+      <dt>History</dt><dd>Earlier periods come from saved history, built like TPV’s: every pull saves the “Last …” values, and the daily rebuild reads HubSpot’s history of those fields.</dd>
+    </dl>
+  </section>
+
+  <section class="card">
     <h2>HubSpot health: Contacts</h2>
     <dl>
       <dt>Which contacts</dt><dd>Every HubSpot contact created since the dashboards’ start (1 January 2026), whoever created it. Read in full at the daily rebuild, and only the ones that changed at every other pull. Filters: created date, owner, lifecycle stage, lead status, client status and lead source.</dd>

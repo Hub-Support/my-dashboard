@@ -21,7 +21,7 @@ import auth
 import cf_access
 from hubspot_client import HubSpot, HubSpotError
 import cadence
-from dashboards import DASHBOARDS, PAGE, adm_drill, cad_drill, sgn_drill, hsh_drill, csm_tpv_drill, compute, date_range, drill, email_drill
+from dashboards import DASHBOARDS, PAGE, adm_drill, cad_drill, sgn_drill, hsh_drill, csm_tpv_drill, csm_atx_drill, compute, date_range, drill, email_drill
 from settings import BASE, REFRESH_CHOICES, hubspot_token, load_config, save_schedule, secret_key
 from sync import Scheduler, Store
 
@@ -359,6 +359,8 @@ def create_app(start_sync=True):
             return adm_drill(raw, args, {str(k): str(v) for k, v in spec.items()}, page, g.cfg), None
         if dash == "csm" and spec.get("tpv"):
             return csm_tpv_drill(raw, args, {str(k): str(v) for k, v in spec.items()}, page, g.cfg), None
+        if dash == "csm" and spec.get("atx"):
+            return csm_atx_drill(raw, args, {str(k): str(v) for k, v in spec.items()}, page, g.cfg), None
         if dash == "hsh":
             if str(spec.get("adm")) == "1" and (g.user or {}).get("role") != "admin":
                 return None, (jsonify(error="The Admin audit is for admins only."), 403)

@@ -441,12 +441,12 @@ def filter_csm(raw, args, today, cfg):
         "tier": ([_opt("", "All tiers"), _opt("KA", "KA"), _opt("SMB", "SMB"), _opt("__none__", "No tier")], "Client tier"),
         "churn": (_choices(Counter(r["churn"] for r in base), "All churn reasons", "No churn reason"), "Churn reason"),
     }
-    for f in filters:  # the TPV report is about payments, not when the record was created or assigned
-        f["hide_tabs"] = ["tpv"]
+    for f in filters:  # the TPV and Auth & Transactions reports are about payments, not when the record was created or assigned
+        f["hide_tabs"] = ["tpv", "atx"]
     rows = base
     for key, (opts, label) in picks.items():
         val = picked(args, key)
-        filters.append({"key": key, "label": label, "options": opts, "value": val, "multi": True, "hide_tabs": ["tpv"]})
+        filters.append({"key": key, "label": label, "options": opts, "value": val, "multi": True, "hide_tabs": ["tpv", "atx"]})
         rows = [r for r in rows if _match(r[key], val)]
     return rows, filters, cpre, apre
 
@@ -457,6 +457,7 @@ def compute_csm(raw, args, today, cfg):
     tpv_accounts, tpv_filters, _ = _tpv_accounts(raw, args, today, cfg)
     filters = filters + tpv_filters
     tpv_blocks, tpv_last = _csm_tpv_blocks(raw, args, today, cfg, tpv_accounts)
+    atx_blocks, atx_last = _csm_atx_blocks(raw, args, today, cfg, tpv_accounts)
     g = Counter(r["group"] for r in rows)
     tiers = Counter(r["tier"] for r in rows)
     kyb_n = sum(1 for r in rows if r["active_client"] == "yes")
@@ -540,8 +541,10 @@ def compute_csm(raw, args, today, cfg):
             {"id": "churn", "title": "Churn reasons", "blocks": [
                 {"type": "table", "title": "Every churn reason by client tier", "columns": [["label", "Churn reason"], ["KA", "KA", "n", {"tier": "KA"}], ["SMB", "SMB", "n", {"tier": "SMB"}], ["none", "No tier", "n", {"tier": "__none__"}], ["total", "Accounts", "n", {}], ["tpv", "Monthly TPV", "sar"]], "rows": churn_rows}]},
             {"id": "tpv", "title": "TPV", "blocks": tpv_blocks},
+            {"id": "atx", "title": "Auth & Transactions", "blocks": atx_blocks},
         ],
-        "summary_by_tab": {"tpv": [("n", len(tpv_accounts)), ("t", " CSM accounts; "), ("n", round(tpv_last)), ("t", " SAR TPV last month.")]},
+        "summary_by_tab": {"tpv": [("n", len(tpv_accounts)), ("t", " CSM accounts; "), ("n", round(tpv_last)), ("t", " SAR TPV last month.")],
+                           "atx": [("n", len(tpv_accounts)), ("t", " CSM accounts; "), ("n", round(atx_last)), ("t", " transactions last month.")]},
         "notes": ["Accounts are records of the CSMs object whose owner’s main HubSpot team is CSMs, created in the picked create-date range and, if picked, assigned in the assign-date range.",
                   "Onboarding: KYB Approved, First Card Ordered, Wallet Funded. Churn risk: the 3+ and 14+ day stages. Churned or lost: Churned (30+ Days) and Customer Lost.",
                   "Monthly TPV and Active Cards are summed from each record’s own fields.",
@@ -575,11 +578,11 @@ def _tpv_accounts(raw, args, today, cfg):
     cids = Counter(a["client_id"] or "__none__" for a in accounts)
     crns = Counter(a["crn"] or "__none__" for a in accounts)
     num_sort = lambda k: (0, int(k)) if str(k).isdigit() else (1, str(k))
-    extra = [{"key": "tname", "label": "Company name", "multi": True, "tabs": ["tpv"], "value": picked(args, "tname"),
+    extra = [{"key": "tname", "label": "Company name", "multi": True, "tabs": ["tpv", "atx"], "value": picked(args, "tname"),
               "options": [_opt("", "All companies")] + [_opt(k, "No name" if k == "__none__" else k) for k in sorted(names, key=lambda x: str(x).lower())]},
-             {"key": "tcid", "label": "Client ID", "multi": True, "tabs": ["tpv"], "value": picked(args, "tcid"),
+             {"key": "tcid", "label": "Client ID", "multi": True, "tabs": ["tpv", "atx"], "value": picked(args, "tcid"),
               "options": [_opt("", "All client IDs")] + [_opt(k, "No client ID" if k == "__none__" else k) for k in sorted(cids, key=num_sort)]},
-             {"key": "tcrn", "label": "CRN", "multi": True, "tabs": ["tpv"], "value": picked(args, "tcrn"),
+             {"key": "tcrn", "label": "CRN", "multi": True, "tabs": ["tpv", "atx"], "value": picked(args, "tcrn"),
               "options": [_opt("", "All CRNs")] + [_opt(k, "No CRN" if k == "__none__" else k) for k in sorted(crns, key=num_sort)]}]
     for key, field in (("tname", "name"), ("tcid", "client_id"), ("tcrn", "crn")):
         val = picked(args, key)
@@ -642,12 +645,12 @@ TPV_BANDS = [("up", "Growing (10%+ up)", "ok"), ("flat", "Steady (within 10%)", 
 TPV_LOCAL = [("owner", "CSM", "All CSMs"), ("stage", "Stage", "All stages"), ("tier", "Client tier", "All tiers")]
 
 
-def _tpv_local(raw, args, accounts, per):
+def _tpv_local(raw, args, accounts, per, prefix=""):
     """A period block’s own filters (CSM, stage, tier), and the accounts that pass them. Keys are per period, e.g. week_owner."""
     meta = raw["meta"]
     filters, out = [], accounts
     for key, label, all_label in TPV_LOCAL:
-        k = f"{per}_{key}"
+        k = f"{prefix}{per}_{key}"
         c = Counter((a.get(key) or "__none__") for a in accounts)
         if key == "owner":
             opts = sorted(((o, _owner_name(meta, None if o == "__none__" else o)) for o in c), key=lambda x: x[1])
@@ -809,6 +812,229 @@ def csm_tpv_drill(raw, args, spec, page, cfg):
             "note": f"Sorted by last {w}’s TPV, largest first.", "sorted": True,
             "columns": [["owner", "CSM"], ["cid", "Client ID"], ["crn", "CRN"], ["stage", "CSM stage"], ["this", f"This {w} so far", "sar"], ["last", f"Last {w}", "sar"],
                         ["before", f"{w.capitalize()} before", "sar"], ["chg", "Change", "pct"], ["all", "All-time TPV", "sar"]]}
+
+
+# ---------------------------------------------------------------- CSM → Auth & Transactions
+AUTH_BANDS = [("hi", "95% and above", "ok"), ("good", "80% to 95%", None), ("mid", "50% to 80%", "warn"), ("low", "Under 50%", "bad"), ("none", "No auth rate", None)]
+
+
+def _auth_band(v):
+    if v is None:
+        return "none"
+    return "hi" if v >= 95 else "good" if v >= 80 else "mid" if v >= 50 else "low"
+
+
+def _avg(xs):
+    xs = [x for x in xs if x is not None]
+    return round(sum(xs) / len(xs), 1) if xs else None
+
+
+def _pp(a, b):
+    return None if a is None or b is None else round(a - b, 1)
+
+
+def _atx_series(raw, accounts, per, today, cfg, n=12):
+    """[(period start, transactions, average auth rate)] for the last n completed periods plus the current one."""
+    import tpv as T
+    info = raw.get("tpv") or {}
+    stx = (info.get("series_tx") or {}).get(per) or {}
+    sau = (info.get("series_auth") or {}).get(per) or {}
+    cur = T.period_start(today, per, cfg["week_starts_on"])
+    prev = T.previous_start(cur, per)
+    starts = [cur]
+    for _ in range(n):
+        starts.append(T.previous_start(starts[-1], per))
+    out = []
+    for st in reversed(starts):
+        key = st.isoformat()
+        if st == cur:
+            tx = [a[per]["this_tx"] for a in accounts]
+            au = [a[per]["this_auth"] for a in accounts]
+        elif st == prev:
+            tx = [a[per]["last_tx"] if a[per]["last_tx"] is not None else stx.get(a["csm"], {}).get(key) for a in accounts]
+            au = [a[per]["last_auth"] if a[per]["last_auth"] is not None else sau.get(a["csm"], {}).get(key) for a in accounts]
+        else:
+            tx = [stx.get(a["csm"], {}).get(key) for a in accounts]
+            au = [sau.get(a["csm"], {}).get(key) for a in accounts]
+        txv = [x for x in tx if x is not None]
+        out.append((key, round(sum(txv)) if txv else None, _avg(au)))
+    return out
+
+
+def _atx_facts(raw, accounts, per, today, cfg):
+    ser = _atx_series(raw, accounts, per, today, cfg)
+    f = {"ser": ser, "tx_this": sum(a[per]["this_tx"] or 0 for a in accounts), "tx_last": sum(a[per]["last_tx"] or 0 for a in accounts), "tx_before": ser[-3][1],
+         "au_this": _avg(a[per]["this_auth"] for a in accounts), "au_last": _avg(a[per]["last_auth"] for a in accounts), "au_before": ser[-3][2],
+         "n_auth": sum(1 for a in accounts if a[per]["last_auth"] is not None),
+         "bands": Counter(_auth_band(a[per]["last_auth"]) for a in accounts)}
+    f["tx_chg"] = _chg(f["tx_last"], f["tx_before"])
+    f["au_chg"] = _pp(f["au_last"], f["au_before"])
+    return f
+
+
+def _atx_period_blocks(raw, meta, accounts, per, f):
+    import tpv as T
+    word, W = TPV_WORD[per], TPV_WORD[per].capitalize()
+    ser = f["ser"]
+    info = raw.get("tpv") or {}
+    stx = (info.get("series_tx") or {}).get(per) or {}
+    sau = (info.get("series_auth") or {}).get(per) or {}
+    bkey = ser[-3][0]
+    tone = lambda v: ("ok" if v >= 0 else "bad") if v is not None else None
+    blocks = [{"type": "tiles", "title": "", "tiles": [
+        {"label": f"Transactions this {word} so far", "value": round(f["tx_this"]), "tone": "hero", "note": f"{T.label(ser[-1][0], per)} to date", "drill": D(atx="this", tp=per),
+         "help": f"Sum of the CSM records’ This {W} Transactions: qualifying payments in the current calendar {word} so far. Click to list the accounts."},
+        {"label": f"Transactions last {word}", "value": round(f["tx_last"]), "note": T.label(ser[-2][0], per), "drill": D(atx="last", tp=per),
+         "help": f"Sum of the CSM records’ Last {W} Transactions: qualifying payments in the whole previous calendar {word}. Click to list the accounts."},
+        {"label": f"Transactions {word} before", "value": f["tx_before"], "note": T.label(ser[-3][0], per) + ("" if f["tx_before"] is not None else ": no history yet"),
+         "help": f"Transactions in the {word} before last, from saved history."},
+        {"label": f"Transactions {word} over {word}", "value": f["tx_chg"], "fmt": "pct", "tone": tone(f["tx_chg"]),
+         "note": f"Last {word} vs the {word} before" if f["tx_chg"] is not None else "Needs the previous period’s history",
+         "help": f"(Last {word} − {word} before) ÷ {word} before."},
+        {"label": f"Auth rate this {word} so far", "value": f["au_this"], "fmt": "pct", "note": "Average across accounts with a rate",
+         "help": f"Average of the CSM records’ This {W} Auth rate (the share of payment attempts not rejected), across accounts that have one."},
+        {"label": f"Auth rate last {word}", "value": f["au_last"], "fmt": "pct", "note": f"{f['n_auth']:,} accounts with a rate", "drill": D(atx="auth", tp=per),
+         "help": f"Average of the CSM records’ Last {W} Auth rate, across accounts that have one. Click to list them, lowest first."},
+        {"label": f"Auth rate {word} over {word} (pts)", "value": f["au_chg"], "fmt": "pct", "tone": tone(f["au_chg"]),
+         "note": "Points, last vs the " + word + " before" if f["au_chg"] is not None else "Needs the previous period’s history",
+         "help": f"Last {word}’s average auth rate minus the {word} before’s, in percentage points."}]},
+        {"type": "lines", "title": f"Transactions, {word} over {word}", "labels": [T.label(k, per).replace("Week of ", "") for k, _, _ in ser],
+         "series": [{"name": "Transactions", "tone": "slate", "values": [v or 0 for _, v, _ in ser]}]},
+        {"type": "lines", "max": 100, "title": f"Average auth rate, {word} over {word} (%)", "labels": [T.label(k, per).replace("Week of ", "") for k, _, _ in ser],
+         "series": [{"name": "Auth rate (%)", "tone": "ok", "values": [v or 0 for _, _, v in ser]}]}]
+    by = defaultdict(list)
+    for a in accounts:
+        by[a["owner"]].append(a)
+    rows_ = []
+    for o, as_ in by.items():
+        tb = [stx.get(a["csm"], {}).get(bkey) for a in as_]
+        tb = sum(v for v in tb if v is not None) if any(v is not None for v in tb) else None
+        tl = sum(a[per]["last_tx"] or 0 for a in as_)
+        al = _avg(a[per]["last_auth"] for a in as_)
+        ab = _avg(sau.get(a["csm"], {}).get(bkey) for a in as_)
+        rows_.append({"label": _owner_name(meta, o), "n": len(as_), "tx_this": round(sum(a[per]["this_tx"] or 0 for a in as_)), "tx_last": round(tl),
+                      "tx_before": round(tb) if tb is not None else None, "tx_chg": _chg(tl, tb), "au_last": al, "au_before": ab, "au_chg": _pp(al, ab),
+                      "low": sum(1 for a in as_ if _auth_band(a[per]["last_auth"]) == "low"), "drill": D(atx="all", tp=per, owner=o)})
+    rows_.sort(key=lambda r: -r["tx_last"])
+    blocks.append({"type": "table", "title": f"Transactions and auth rate by CSM ({word})", "compact": True,
+                   "help_cols": {"CSM": "The CSM record’s owner.", "Accounts": "CSM accounts.", f"Transactions this {word} so far": f"Qualifying payments this {word} to date.",
+                                 f"Transactions last {word}": f"Qualifying payments in the whole last {word}.", f"Transactions {word} before": f"The {word} before that (saved history).",
+                                 "Transactions change": f"Last {word} vs the {word} before.", f"Auth rate last {word}": "Average auth rate of these accounts last " + word + ".",
+                                 f"Auth rate {word} before": "Average auth rate the " + word + " before.", "Auth rate change (pts)": "Last period’s average auth rate minus the period before’s, in percentage points.",
+                                 "Auth rate under 50%": f"Accounts whose auth rate last {word} was under 50%. Click to list them."},
+                   "columns": [["label", "CSM"], ["n", "Accounts", "n", {}], ["tx_this", f"Transactions this {word} so far", "n", {"atx": "this"}],
+                               ["tx_last", f"Transactions last {word}", "n", {"atx": "last"}], ["tx_before", f"Transactions {word} before", "n"], ["tx_chg", "Transactions change", "pct"],
+                               ["au_last", f"Auth rate last {word}", "pct"], ["au_before", f"Auth rate {word} before", "pct"], ["au_chg", "Auth rate change (pts)", "pct"],
+                               ["low", "Auth rate under 50%", "n", {"atx": "band", "band": "low"}]], "rows": rows_})
+    return blocks
+
+
+def _csm_atx_blocks(raw, args, today, cfg, accounts):
+    """The Auth & Transactions report: an overview of every period, then a block for each, like the TPV report."""
+    import tpv as T
+    meta = raw["meta"]
+    info = raw.get("tpv") or {}
+    blocks = []
+    if info.get("error"):
+        blocks.append({"type": "message", "tone": "error", "text": f"The CSM records couldn’t be read from HubSpot: {info['error']}"})
+    if not info.get("records"):
+        return blocks + [{"type": "message", "text": "No data yet. It’s read from the CSM records at the next pull."}], 0
+    if accounts and not any(a[p]["this_tx"] is not None or a[p]["last_tx"] is not None or a[p]["last_auth"] is not None for a in accounts for p in T.PERIODS):
+        blocks.append({"type": "message", "tone": "error", "text": "The CSM records’ Transactions and Auth rate fields are empty in HubSpot, so everything here shows 0. "
+                       "They fill in once the payment-system sync writes them; this report updates at the next pull after that."})
+    facts = {per: _atx_facts(raw, accounts, per, today, cfg) for per, _ in TPV_PERIODS}
+    tone = lambda v: ("ok" if v >= 0 else "bad") if v is not None else None
+    blocks.append({"type": "tiles", "title": "Auth & transactions overview", "tiles": [
+        {"label": f"{adj} transactions change", "value": facts[per]["tx_chg"], "fmt": "pct", "tone": tone(facts[per]["tx_chg"]),
+         "note": f"Last {TPV_WORD[per]}: {round(facts[per]['tx_last']):,} transactions" + ("" if facts[per]["tx_chg"] is not None else " · no earlier history yet"),
+         "help": f"Transactions last {TPV_WORD[per]} against the {TPV_WORD[per]} before."} for per, adj in TPV_PERIODS] + [
+        {"label": "All-time transactions", "value": round(sum(a.get("all_tx") or 0 for a in accounts)), "tone": "hero", "note": f"{len(accounts):,} accounts",
+         "help": "Sum of the CSM records’ All Time Transactions."},
+        {"label": "Auth rate last month", "value": facts["month"]["au_last"], "fmt": "pct", "note": f"Average of {facts['month']['n_auth']:,} accounts",
+         "drill": D(atx="auth", tp="month"), "help": "Average Last Month Auth rate across accounts that have one. Click to list them, lowest first."}]})
+    overview = []
+    for per, adj in TPV_PERIODS:
+        f = facts[per]
+        overview.append({"label": adj, "cur": T.label(f["ser"][-1][0], per), "tx_this": round(f["tx_this"]), "tx_last": round(f["tx_last"]),
+                         "tx_before": f["tx_before"], "tx_chg": f["tx_chg"], "au_this": f["au_this"], "au_last": f["au_last"], "au_before": f["au_before"], "au_chg": f["au_chg"],
+                         "drill": D(atx="last", tp=per)})
+    blocks.append({"type": "table", "title": "Every period at a glance", "compact": True, "no_total": True,
+                   "help_cols": {"Period": "Weekly, monthly, quarterly or yearly.", "Current": "The period in progress.",
+                                 "Transactions so far": "Qualifying payments in the period in progress.", "Transactions last period": "Qualifying payments in the whole previous period.",
+                                 "Transactions period before": "The period before that (saved history).", "Transactions change": "Last period vs the period before.",
+                                 "Auth rate so far": "Average auth rate in the period in progress.", "Auth rate last period": "Average auth rate in the previous period.",
+                                 "Auth rate period before": "The period before that (saved history).", "Auth rate change (pts)": "Last period’s average auth rate minus the period before’s, in percentage points."},
+                   "columns": [["label", "Period"], ["cur", "Current"], ["tx_this", "Transactions so far", "n", {"atx": "this"}], ["tx_last", "Transactions last period", "n", {}],
+                               ["tx_before", "Transactions period before", "n"], ["tx_chg", "Transactions change", "pct"], ["au_this", "Auth rate so far", "pct"],
+                               ["au_last", "Auth rate last period", "pct"], ["au_before", "Auth rate period before", "pct"], ["au_chg", "Auth rate change (pts)", "pct"]], "rows": overview})
+    for per, adj in TPV_PERIODS:
+        local, lf = _tpv_local(raw, args, accounts, per, prefix="a_")
+        lfacts = _atx_facts(raw, local, per, today, cfg) if len(local) != len(accounts) else facts[per]
+        inner = _atx_period_blocks(raw, meta, local, per, lfacts)
+        _mark_drills(inner, loc="1")
+        word = TPV_WORD[per]
+        bits = [f"{round(lfacts['tx_last']):,} transactions last {word} across {len(local):,} accounts"]
+        if lfacts["tx_chg"] is not None:
+            bits.append(f"{'+' if lfacts['tx_chg'] >= 0 else ''}{lfacts['tx_chg']}% {word} over {word}")
+        if lfacts["au_last"] is not None:
+            bits.append(f"auth rate {lfacts['au_last']}%")
+        blocks.append({"type": "group", "title": f"{adj} auth & transactions", "filters": lf, "blocks": inner,
+                       "summary": ", ".join(bits) + ". Filter by CSM, stage or tier to narrow this block."})
+    blocks.append({"type": "table", "title": "Accounts by auth rate, last period", "compact": True, "no_total": True,
+                   "help_cols": {"Auth rate": "The account’s auth rate in the last complete period: the share of payment attempts not rejected.",
+                                 **{adj: f"Accounts, by Last {TPV_WORD[per].capitalize()} Auth rate. Click to list them." for per, adj in TPV_PERIODS}},
+                   "columns": [["label", "Auth rate"]] + [[per, adj, "n", {"tp": per}] for per, adj in TPV_PERIODS],
+                   "rows": [{"label": lbl, **{per: facts[per]["bands"].get(k, 0) for per, _ in TPV_PERIODS}, "drill": D(atx="band", band=k)} for k, lbl, _ in AUTH_BANDS]})
+    return blocks, facts["month"]["tx_last"]
+
+
+def csm_atx_drill(raw, args, spec, page, cfg):
+    """The accounts behind an Auth & Transactions number, with their figures for that period."""
+    import tpv as T
+    today = datetime.now(ZoneInfo(cfg["timezone"])).date()
+    accounts, _, _ = _tpv_accounts(raw, args, today, cfg)
+    per = spec.get("tp") if spec.get("tp") in dict(TPV_PERIODS) else "month"
+    if spec.get("loc"):
+        accounts, _ = _tpv_local(raw, args, accounts, per, prefix="a_")
+    meta = raw["meta"]
+    info = raw.get("tpv") or {}
+    stx = (info.get("series_tx") or {}).get(per) or {}
+    sau = (info.get("series_auth") or {}).get(per) or {}
+    cur = T.period_start(today, per, cfg["week_starts_on"])
+    bkey = T.previous_start(T.previous_start(cur, per), per).isoformat()
+    if "owner" in spec:
+        accounts = [a for a in accounts if (a["owner"] or "__none__") == spec["owner"]]
+    what = spec.get("atx")
+    order = lambda a: -(a[per]["last_tx"] or 0)
+    note = "Sorted by last " + TPV_WORD[per] + "’s transactions, most first."
+    if what == "this":
+        accounts = [a for a in accounts if (a[per]["this_tx"] or 0) > 0]
+    elif what == "last":
+        accounts = [a for a in accounts if (a[per]["last_tx"] or 0) > 0]
+    elif what == "auth":
+        accounts = [a for a in accounts if a[per]["last_auth"] is not None]
+        order, note = (lambda a: a[per]["last_auth"]), "Sorted by last " + TPV_WORD[per] + "’s auth rate, lowest first."
+    elif what == "band":
+        accounts = [a for a in accounts if _auth_band(a[per]["last_auth"]) == spec.get("band")]
+        order, note = (lambda a: (a[per]["last_auth"] if a[per]["last_auth"] is not None else 999)), "Sorted by last " + TPV_WORD[per] + "’s auth rate, lowest first."
+    accounts.sort(key=order)
+    portal = meta.get("portal") or str(cfg.get("portal_id") or "")
+    type_id = meta.get("csm_type") or cfg.get("csm_type_id")
+    w = TPV_WORD[per]
+    items_all = []
+    for a in accounts:
+        tb, ab = stx.get(a["csm"], {}).get(bkey), sau.get(a["csm"], {}).get(bkey)
+        items_all.append({"id": a["csm"], "name": a["name"] or f"Account {a['csm']}", "url": f"https://app.hubspot.com/contacts/{portal}/record/{type_id}/{a['csm']}" if portal and type_id else None,
+                          "owner": _owner_name(meta, a["owner"]), "cid": a["client_id"] or "—", "crn": a["crn"] or "—", "stage": a["stage"] or "—",
+                          "tx_this": a[per]["this_tx"], "tx_last": a[per]["last_tx"], "tx_before": tb, "tx_chg": _chg(a[per]["last_tx"], tb),
+                          "au_last": a[per]["last_auth"], "au_before": ab, "au_chg": _pp(a[per]["last_auth"], ab), "all_tx": a.get("all_tx")})
+    start = max(0, page) * PAGE
+    return {"total": len(items_all), "page": page, "pages": (len(items_all) + PAGE - 1) // PAGE, "items": items_all[start:start + PAGE], "named": True,
+            "note": note, "sorted": True,
+            "columns": [["owner", "CSM"], ["cid", "Client ID"], ["crn", "CRN"], ["stage", "CSM stage"], ["tx_this", f"Transactions this {w} so far", "n"],
+                        ["tx_last", f"Transactions last {w}", "n"], ["tx_before", f"Transactions {w} before", "n"], ["tx_chg", "Transactions change", "pct"],
+                        ["au_last", f"Auth rate last {w}", "pct"], ["au_before", f"Auth rate {w} before", "pct"], ["au_chg", "Auth rate change (pts)", "pct"],
+                        ["all_tx", "All-time transactions", "n"]]}
 
 
 # ---------------------------------------------------------------- Marketing

@@ -198,3 +198,6 @@ Needs the `crm.lists.write` scope on the private app (lists only; records are ne
 
 ### CSM → TPV
 Reads the CSM records’ own TPV fields at every pull (This/Last Week, Month, Quarter and Year TPV, All Time TPV), and on the daily rebuild HubSpot’s history of the “Last …” fields, to build period-over-period history. Needs no new scope. History is kept in the stored data across rebuilds.
+
+### CSM → Auth & Transactions
+Same pull as TPV: the CSM records’ This/Last Week, Month, Quarter and Year Transactions and Auth rate, All Time Transactions, and on the daily rebuild HubSpot’s history of the “Last …” fields.

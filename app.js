@@ -325,7 +325,7 @@
     const n = b.labels.length;
     const max = Math.max(1, ...b.series.flatMap((sr) => sr.values));
     const step = Math.pow(10, Math.floor(Math.log10(max)));
-    const top = Math.ceil(max / step) * step;
+    const top = b.max || Math.ceil(max / step) * step;  // a fixed top (e.g. 100 for rates) when the block sets one
     const x = (i) => L + (n === 1 ? (W - L - R) / 2 : i * (W - L - R) / (n - 1));
     const y = (v) => T + (H - T - B) * (1 - v / top);
     const NS = 'http://www.w3.org/2000/svg';
