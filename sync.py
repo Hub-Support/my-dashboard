@@ -313,7 +313,9 @@ class Store:
             if "hsh" in want:  # HubSpot health: the synced contacts with their links, read in full every pull
                 old = data.get("hsh") or {}
                 try:
-                    data["hsh"] = {**hs_health.pull(hs, cfg, lambda m: self.set(message=m)), "read_at": now_ms(), "error": None}
+                    say = lambda m: self.set(message=m)
+                    allr = hs_health.pull_all(hs, cfg, old, full, (since.get("sdr") if not full else 0), day_ms(cfg["history_start"], tz), say)
+                    data["hsh"] = {**allr, "contacts": hs_health.pull_synced(hs, say), "read_at": now_ms(), "error": None}
                 except HubSpotError as e:
                     log.error("HubSpot health: %s", e)
                     data["hsh"] = {**old, "error": str(e)}

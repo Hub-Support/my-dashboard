@@ -2072,111 +2072,29 @@ def sgn_drill(raw, args, spec, page, cfg):
 
 
 # ---------------------------------------------------------------- HubSpot health
-def filter_hsh(raw, args, today, cfg):
-    info = raw.get("hsh") or {}
-    meta = raw.get("meta") or {"owners": {}}
-    contacts = info.get("contacts") or {}
-    opts = date_options("Contact created", all_value="", all_label="All contacts (any create date)")
-    when = args.get("hcdate") if args.get("hcdate") in {o[0] for o in opts} else ""
-    rng = period(args, "hcdate", when, today, cfg)
-    def choices(key, label, all_label, namer=lambda v: v):
-        c = Counter((x.get(key) or "__none__") for x in contacts.values())
-        return {"key": key, "label": label, "multi": True, "value": picked(args, key),
-                "options": [_opt("", all_label)] + [_opt(k, "None" if k == "__none__" else namer(k)) for k, _ in c.most_common(80)]}
-    filters = [date_filter("hcdate", "Contact created", opts, when, args),
-               choices("hubspot_owner_id", "Owner", "All owners", lambda o: _owner_name(meta, o)),
-               choices("client_status", "Client status", "All client statuses"), choices("funnel_stage", "Funnel stage", "All funnel stages")]
-    sel = {f["key"]: f["value"] for f in filters[1:] if f["value"]}
-    keep = {cid: c for cid, c in contacts.items() if (not rng or (c.get("createdate") and in_range(c["createdate"], rng)))
-            and all(_match(c.get(k), v) for k, v in sel.items())}
-    return info, meta, keep, filters, when
-
-
+HSH_TABS = [("contacts", "Contacts"), ("companies", "Companies"), ("deals", "Deals"), ("csm", "CSM"), ("audit", "Admin audit")]
 _HSH_CACHE = {}
 
 
 def _hsh_eval(raw):
+    """The synced contacts against the client data sheet (used by Signups & activation → Sheet vs HubSpot)."""
     import hs_health
     info = raw.get("hsh") or {}
-    key = (info.get("read_at"), (raw.get("signups") or {}).get("read_at"))
-    if _HSH_CACHE.get("key") != key:
-        _HSH_CACHE.clear()
-        _HSH_CACHE.update(key=key, ev=hs_health.evaluate(info, (raw.get("signups") or {}).get("rows")), obj=hs_health.evaluate_objects(info))
-    return _HSH_CACHE["ev"]
+    key = ("sync", info.get("read_at"), (raw.get("signups") or {}).get("read_at"))
+    if _HSH_CACHE.get("sync_key") != key:
+        _HSH_CACHE["sync_key"] = key
+        _HSH_CACHE["sync"] = hs_health.evaluate({"contacts": info.get("contacts") or {}}, (raw.get("signups") or {}).get("rows"))
+    return _HSH_CACHE["sync"]
 
 
-def _hsh_obj(raw):
-    _hsh_eval(raw)
-    return _HSH_CACHE["obj"]
-
-
-def _hsh_object_section(raw, info, meta, keep, obj, title, noun, one=None):
-    """One report for companies, BD deals or CSM records: checks, stage rules and owners."""
+def _hsh_all(raw):
     import hs_health
-    recs = info.get(obj) or {}
-    ev = _hsh_obj(raw)[obj]
-    # follow the page filters through the linked contact; records with no synced contact stay in
-    ids = [rid for rid in recs if not ev[rid]["contact"] or ev[rid]["contact"] in keep]
-    n = len(ids)
-    if not recs:
-        return [{"type": "message", "text": f"No {noun} were read from HubSpot." + (" The private app needs read access to the CSM object." if obj == "csms" else "")}]
-    checks = hs_health.OBJECT_CHECKS[obj]
-    cnt = Counter(k for rid in ids for k in ev[rid]["fails"])
-    healthy = sum(1 for rid in ids if not ev[rid]["fails"])
-    main = [k for k, _, _ in checks][:4]
-    lab = {k: l for k, l, _ in checks}
-    one = one or noun[:-1]
-    blocks = [{"type": "tiles", "title": title, "tiles": [
-        {"label": noun.capitalize(), "value": n, "note": f"{healthy:,} pass every check", "tone": "hero", "drill": D(obj=obj, chk="")}] + [
-        {"label": lab[k], "value": cnt.get(k, 0), "note": f"{_pct2(cnt.get(k, 0), n) or 0}% of {noun}", "tone": "bad" if cnt.get(k) else "ok", "drill": D(obj=obj, chk=k)} for k in main]},
-        {"type": "table", "title": f"{noun.capitalize()} checks", "compact": True, "no_total": True,
-         "help_cols": {"Check": f"A rule every {one} should meet.", "Records": "Records that break the rule. Click to list them.", "What it means": "Why it matters and what to do."},
-         "columns": [["label", "Check"], ["n", "Records", "n", {}], ["why", "What it means"]],
-         "rows": [{"label": l, "n": cnt.get(k, 0), "why": w, "drill": D(obj=obj, chk=k)} for k, l, w in checks]}]
-    if obj in ("deals", "csms"):
-        by_exp = defaultdict(Counter)
-        for rid in ids:
-            e = ev[rid]["expected"]
-            if not e:
-                continue
-            by_exp[e["key"]]["label"] = 0
-            by_exp[e["key"]]["n"] += 1
-            by_exp[e["key"]]["wrong"] += 1 if ({"stage_mismatch", "too_early"} & ev[rid]["fails"]) else 0
-        order = ["rejected", "suspended", "pending", "active", "wallet", "card", "kyb", "account", "lead"]
-        labels = {"rejected": "Rejected", "suspended": "Suspended", "pending": "KYB pending", "active": "First transaction made", "wallet": "Wallet topped up",
-                  "card": "Card ordered", "kyb": "KYB approved", "account": "Account created", "lead": "Before an account"}
-        texts = {k: hs_health.expected_text(obj, next(ev[r]["expected"] for r in ids if ev[r]["expected"] and ev[r]["expected"]["key"] == k)) for k in by_exp}
-        blocks.append({"type": "table", "title": "Stage rules: what the client has done, and the stage it should be in", "compact": True,
-                       "help_cols": {"Client’s situation": "From the linked contact, checked in this order: rejected, suspended, KYB pending, first transaction, wallet topped up, card ordered, KYB approved, account created.",
-                                     "Should be in": "The stage the record should be in for that situation.", "Records": f"{noun.capitalize()} whose client is in that situation.",
-                                     "In the wrong stage": "Records not in the expected stage. Click to list them, with their current stage."},
-                       "columns": [["label", "Client’s situation"], ["should", "Should be in"], ["n", "Records", "n"], ["wrong", "In the wrong stage", "n", {}]],
-                       "rows": [{"label": labels[k], "should": texts[k], "n": by_exp[k]["n"], "wrong": by_exp[k]["wrong"], "drill": D(obj=obj, exp=k)} for k in order if k in by_exp]})
-    by_owner = defaultdict(Counter)
-    for rid in ids:
-        o = recs[rid].get("owner") or None
-        by_owner[o]["n"] += 1
-        for k in ev[rid]["fails"]:
-            by_owner[o][k] += 1
-    cols = [k for k, _, _ in checks if k != "no_owner"][:6]
-    if obj == "companies":
-        buckets = Counter()
-        for rid in ids:
-            k = ev[rid]["n_contacts"] or 0
-            buckets["3 or more" if k >= 3 else str(k)] += 1
-        names = {"0": "No synced contact", "1": "One synced contact", "2": "Two synced contacts", "3 or more": "Three or more"}
-        blocks.append({"type": "table", "title": "Synced contacts per company", "compact": True,
-                       "help_cols": {"Contacts linked": "How many contacts with a KYC ID are linked to the company. One is the rule.",
-                                     "Companies": "Companies with that many synced contacts. Click to list them.", "Share": "Companies ÷ all companies here."},
-                       "columns": [["label", "Contacts linked"], ["n", "Companies", "n", {}], ["share", "Share", "pct"]],
-                       "rows": [{"label": names[k], "n": buckets.get(k, 0), "share": _pct2(buckets.get(k, 0), n), "drill": D(obj=obj, nc=k)} for k in ("1", "0", "2", "3 or more")]})
-    blocks.append({"type": "table", "title": f"Checks by {one} owner", "compact": True,
-                   "help_cols": {"Owner": "The record owner.", "Records": f"{noun.capitalize()} this person owns.", **{lab[k]: w for k, _, w in checks}},
-                   "columns": [["label", "Owner"], ["n", "Records", "n", {}]] + [[k, lab[k], "n", {"chk": k}] for k in cols],
-                   "rows": [{"label": _owner_name(meta, o), "n": v["n"], **{k: v.get(k, 0) for k in cols}, "drill": D(obj=obj, owner=o or "__none__")}
-                            for o, v in sorted(by_owner.items(), key=lambda kv: -kv[1]["n"])]})
-    return blocks
-
+    info = raw.get("hsh") or {}
+    key = info.get("read_at")
+    if _HSH_CACHE.get("all_key") != key:
+        _HSH_CACHE["all_key"] = key
+        _HSH_CACHE["all"] = hs_health.evaluate_all(info)
+    return _HSH_CACHE["all"]
 
 
 def _capital_band(v):
@@ -2187,69 +2105,6 @@ def _capital_band(v):
 
 
 CAPITAL_BANDS = ["15M and above", "5M–15M", "1M–5M", "100K–1M", "Under 100K", "No CR capital"]
-
-
-def _hsh_profile_section(raw, info, meta, keep):
-    """Company profile: client tier, CR capital, deals, contacts and activities per company."""
-    recs = info.get("companies") or {}
-    ev = _hsh_obj(raw)["companies"]
-    ids = [rid for rid in recs if not ev[rid]["contact"] or ev[rid]["contact"] in keep]
-    if not ids:
-        return [{"type": "message", "text": "No companies were read from HubSpot."}]
-    n = len(ids)
-    tot = lambda key, sub: sum(recs[r].get(key) or 0 for r in sub)
-    caps = sorted(recs[r]["capital"] for r in ids if recs[r].get("capital") is not None)
-    median = caps[len(caps) // 2] if caps else None
-    no_act = sum(1 for r in ids if not recs[r].get("n_activities"))
-    blocks = [{"type": "tiles", "title": "Company profile", "tiles": [
-        {"label": "Companies", "value": n, "note": f"{sum(1 for r in ids if recs[r].get('tier')):,} with a client tier", "tone": "hero", "drill": D(obj="profile")},
-        {"label": "Deals", "value": tot("n_deals", ids), "note": f"{tot('n_deals', ids) / n:.1f} per company"},
-        {"label": "Contacts", "value": tot("n_contacts", ids), "note": f"{tot('n_contacts', ids) / n:.1f} per company"},
-        {"label": "Activities", "value": tot("n_activities", ids), "note": f"{tot('n_activities', ids) / n:.1f} per company"},
-        {"label": "Never contacted", "value": no_act, "note": f"{_pct2(no_act, n) or 0}% of companies have no activity", "tone": "bad" if no_act else "ok", "drill": D(obj="profile", act="0")},
-        {"label": "Median CR capital", "value": round(median) if median is not None else None, "fmt": "sar", "note": f"{len(caps):,} companies have a CR capital"}]}]
-
-    def group_table(title, key_of, order, label):
-        g = defaultdict(list)
-        for r in ids:
-            g[key_of(recs[r])].append(r)
-        keys = [k for k in order if k in g] + sorted(k for k in g if k not in order)
-        rows_ = []
-        for k in keys:
-            sub = g[k]
-            cs = [recs[r]["capital"] for r in sub if recs[r].get("capital") is not None]
-            rows_.append({"label": k, "n": len(sub), "capital": round(sum(cs) / len(cs)) if cs else None, "deals": tot("n_deals", sub),
-                          "contacts": tot("n_contacts", sub), "acts": tot("n_activities", sub), "acts_avg": round(tot("n_activities", sub) / len(sub), 1),
-                          "none": sum(1 for r in sub if not recs[r].get("n_activities")), "drill": D(obj="profile", grp=label, v=k)})
-        rows_.append({"label": "All companies", "n": n, "capital": round(sum(caps) / len(caps)) if caps else None, "deals": tot("n_deals", ids),
-                      "contacts": tot("n_contacts", ids), "acts": tot("n_activities", ids), "acts_avg": round(tot("n_activities", ids) / n, 1),
-                      "none": no_act, "_total": True, "drill": None})
-        return {"type": "table", "title": title, "compact": True,
-                "help_cols": {label: f"The company’s {label.lower()}.", "Companies": "Companies in this group. Click to list them, with each company’s figures.",
-                              "Average CR capital": "Average CR Capital (SAR) of the companies that have one.",
-                              "Deals": "Deals linked to these companies (HubSpot’s Number of Associated Deals).",
-                              "Contacts": "Contacts linked to these companies (Number of Associated Contacts).",
-                              "Activities": "Calls, chats, emails, meetings, SMS and WhatsApp logged on these companies (Number of times contacted).",
-                              "Activities per company": "Activities ÷ companies.", "Never contacted": "Companies with no activity logged. Click to list them."},
-                "columns": [["label", label], ["n", "Companies", "n", {}], ["capital", "Average CR capital", "sar"], ["deals", "Deals", "n"], ["contacts", "Contacts", "n"],
-                            ["acts", "Activities", "n"], ["acts_avg", "Activities per company", "n"], ["none", "Never contacted", "n", {"act": "0"}]],
-                "rows": rows_}
-    tiers = sorted({recs[r].get("tier") for r in ids if recs[r].get("tier")})
-    blocks.append(group_table("By client tier", lambda c: c.get("tier") or "No tier", tiers + ["No tier"], "Client tier"))
-    blocks.append(group_table("By CR capital", lambda c: _capital_band(c.get("capital")), CAPITAL_BANDS, "CR capital band"))
-    act_b = Counter()
-    for r in ids:
-        a = recs[r].get("n_activities") or 0
-        act_b["0" if a == 0 else "1–5" if a <= 5 else "6–20" if a <= 20 else "21–50" if a <= 50 else "51+"] += 1
-    blocks.append({"type": "bars", "title": "Companies by number of activities",
-                   "rows": [{"label": k, "value": act_b.get(k, 0), "drill": D(obj="profile", ab=k)} for k in ["0", "1–5", "6–20", "21–50", "51+"]]})
-    dc = Counter()
-    for r in ids:
-        k = recs[r].get("n_contacts") or 0
-        dc["0" if k == 0 else "1" if k == 1 else "2–3" if k <= 3 else "4+"] += 1
-    blocks.append({"type": "bars", "title": "Companies by number of contacts",
-                   "rows": [{"label": k, "value": dc.get(k, 0), "drill": D(obj="profile", cb=k)} for k in ["0", "1", "2–3", "4+"]]})
-    return blocks
 
 
 def _spend_label(v):
@@ -2263,103 +2118,236 @@ def _num(v):
         return None
 
 
-def _prof_table(title, ids, key_of, order, label, metrics, drill_obj, helps):
+def _prof_table(title, ids, key_of, order, label, metrics, drill, helps, noun="Records"):
     """A profile table: one row per group, with sums and averages, an overall row, and lists behind every group."""
     g = defaultdict(list)
     for r in ids:
         g[key_of(r)].append(r)
     keys = [k for k in order if k in g] + sorted(k for k in g if k not in order)
 
-    def row(lbl, sub, drill):
-        out = {"label": lbl, "n": len(sub), "drill": drill}
+    def row(lbl, sub, dr):
+        out = {"label": lbl, "n": len(sub), "drill": dr}
         for key, _, _, get, agg in metrics:
-            vals = [get(r) for r in sub]
-            vals = [v for v in vals if v is not None]
+            vals = [v for v in (get(r) for r in sub) if v is not None]
             out[key] = (round(sum(vals) / len(vals), 1 if agg == "avg1" else 0) if vals else None) if agg in ("avg", "avg1") else (sum(vals) if vals else 0)
         return out
-    rows_ = [row(k, g[k], D(obj=drill_obj, grp=label, v=k)) for k in keys]
+    rows_ = [row(k, g[k], {**drill, "grp": label, "v": k}) for k in keys]
     rows_.append({**row("All", ids, None), "_total": True})
     return {"type": "table", "title": title, "compact": True,
-            "help_cols": {label: helps.get(label, f"The record’s {label.lower()}."), "Records": "Records in this group. Click to list them, with each record’s figures.", **{m[1]: helps.get(m[1], "") for m in metrics}},
-            "columns": [["label", label], ["n", "Records", "n", {}]] + [[m[0], m[1], m[2]] for m in metrics], "rows": rows_}
+            "help_cols": {label: helps.get(label, f"The record’s {label.lower()}."), noun: f"{noun} in this group. Click to list them.", **{m[1]: helps.get(m[1], "") for m in metrics}},
+            "columns": [["label", label], ["n", noun, "n", {}]] + [[m[0], m[1], m[2]] for m in metrics], "rows": rows_}
 
 
-def _contact_profile(raw, info, meta, keep):
-    companies = info.get("companies") or {}
-    ids = list(keep)
-    if not ids:
-        return [{"type": "message", "text": "No contacts to show."}]
-    c = lambda i: keep[i]
-    comp = lambda i: companies.get((c(i).get("companies") or [None])[0] or "", {})
-    tier = lambda i: comp(i).get("tier") or "No tier"
-    cap = lambda i: _num(c(i).get("cr_capital")) if _num(c(i).get("cr_capital")) is not None else comp(i).get("capital")
-    acts = lambda i: int(_num(c(i).get("num_contacted_notes")) or 0)
-    spend = lambda i: _spend_label(c(i).get("expected_monthly_spend"))
-    nd, nc, nm = (lambda i: len(c(i).get("deals") or [])), (lambda i: len(c(i).get("companies") or [])), (lambda i: len(c(i).get("csm") or []))
-    n = len(ids)
-    sum_ = lambda f: sum(f(i) for i in ids)
-    never = sum(1 for i in ids if acts(i) == 0)
-    helps = {"Client tier": "The client tier of the contact’s company.", "Average CR capital": "Average CR capital of the contacts that have one (the contact’s CR capital, or its company’s).",
-             "Deals": "Deals linked to these contacts.", "Companies": "Companies linked to these contacts.", "CSM records": "CSM records linked to these contacts.",
-             "Activities": "Calls, chats, emails, meetings, SMS and WhatsApp logged on these contacts (Number of times contacted).",
-             "Activities per contact": "Activities ÷ contacts.", "Never contacted": "Contacts with no activity logged.",
-             "Monthly spend": "Expected Monthly Spend: the band the client gave at onboarding."}
-    metrics = [("cap", "Average CR capital", "sar", cap, "avg"), ("deals", "Deals", "n", nd, "sum"), ("comps", "Companies", "n", nc, "sum"),
-               ("csm", "CSM records", "n", nm, "sum"), ("acts", "Activities", "n", acts, "sum"), ("acts_avg", "Activities per contact", "n", acts, "avg1"),
-               ("never", "Never contacted", "n", lambda i: 1 if acts(i) == 0 else 0, "sum")]
-    caps = sorted(v for v in (cap(i) for i in ids) if v is not None)
-    blocks = [{"type": "tiles", "title": "Contact profile", "tiles": [
-        {"label": "Contacts", "value": n, "note": f"{sum(1 for i in ids if tier(i) != 'No tier'):,} with a client tier (from their company)", "tone": "hero", "drill": D(obj="cprofile")},
-        {"label": "Deals", "value": sum_(nd), "note": f"{sum_(nd) / n:.1f} per contact"},
-        {"label": "Companies", "value": sum_(nc), "note": f"{sum_(nc) / n:.1f} per contact"},
-        {"label": "CSM records", "value": sum_(nm), "note": f"{sum_(nm) / n:.1f} per contact"},
-        {"label": "Activities", "value": sum_(acts), "note": f"{sum_(acts) / n:.1f} per contact"},
-        {"label": "Never contacted", "value": never, "note": f"{_pct2(never, n) or 0}% of contacts", "tone": "bad" if never else "ok", "drill": D(obj="cprofile", act="0")},
-        {"label": "Median CR capital", "value": round(caps[len(caps) // 2]) if caps else None, "fmt": "sar", "note": f"{len(caps):,} contacts have a CR capital"}]}]
-    tiers = sorted({tier(i) for i in ids} - {"No tier"})
-    blocks.append(_prof_table("By client tier", ids, tier, tiers + ["No tier"], "Client tier", metrics, "cprofile", helps))
-    blocks.append(_prof_table("By CR capital", ids, lambda i: _capital_band(cap(i)), CAPITAL_BANDS, "CR capital band", metrics, "cprofile", helps))
-    blocks.append(_prof_table("By monthly spend", ids, spend, ["Over 200K", "100K–200K", "Under 100K", "Not given"], "Monthly spend", metrics, "cprofile", helps))
-    return blocks
-
-
-def _csm_profile(raw, info, meta, keep):
+def _hsh_filters(raw, args, tab, today, cfg):
+    """The filters of one HubSpot health report, and the record IDs that pass them."""
     import hs_health
-    recs = info.get("csms") or {}
-    ev = _hsh_obj(raw)["csms"]
-    ids = [r for r in recs if not ev[r]["contact"] or ev[r]["contact"] in keep]
-    if not ids:
-        return [{"type": "message", "text": "No CSM records were read from HubSpot."}]
-    x = lambda r: recs[r]
+    info = raw.get("hsh") or {}
+    meta = raw.get("meta") or {"owners": {}}
+    stages = meta.get("stages") or {}
+    pipes = meta.get("pipelines") or {}
+    recs = {"contacts": info.get("all_contacts") or {}, "companies": info.get("all_companies") or {},
+            "deals": info.get("all_deals") or {}, "csm": info.get("csms") or {}}.get(tab) or {}
+    created = (lambda r: r.get("c")) if tab == "contacts" else (lambda r: r.get("created"))
+    owner = (lambda r: r.get("o")) if tab == "contacts" else (lambda r: r.get("owner"))
+    opts = date_options("Created", all_value="", all_label="All create dates")
+    when = args.get("hdate") if args.get("hdate") in {o[0] for o in opts} else ""
+    rng = period(args, "hdate", when, today, cfg)
+    fields = {"contacts": [("hlc", "Lifecycle stage", lambda r: r.get("lc"), None), ("hls", "Lead status", lambda r: r.get("ls"), None),
+                           ("hst", "Client status", lambda r: r.get("st"), None), ("hsrc", "Lead source", lambda r: r.get("src"), None)],
+              "companies": [("hfs", "Funnel stage", lambda r: r.get("funnel_stage"), None), ("htier", "Client tier", lambda r: r.get("tier"), None)],
+              "deals": [("hpipe", "Pipeline", lambda r: r.get("pipeline"), lambda v: pipes.get(v, v)),
+                        ("hstage", "Stage", lambda r: r.get("stage"), lambda v: f"{(stages.get(v) or {}).get('label', v)} ({(stages.get(v) or {}).get('pipeline', '')})")],
+              "csm": [("hcs", "CSM stage", lambda r: r.get("stage"), lambda v: hs_health.CSM_STAGES.get(v, v)), ("htier", "Client tier", lambda r: r.get("tier"), None),
+                      ("hkyb", "KYB status", lambda r: r.get("kyb"), None)]}.get(tab, [])
+    oc = Counter(owner(r) or "__none__" for r in recs.values())
+    filters = [date_filter("hdate", "Created", opts, when, args),
+               {"key": "hown", "label": "Owner", "multi": True, "value": picked(args, "hown"),
+                "options": [_opt("", "All owners")] + [_opt(k, "No owner" if k == "__none__" else _owner_name(meta, k)) for k, _ in oc.most_common(120)]}]
+    for key, label, get, namer in fields:
+        c = Counter(get(r) or "__none__" for r in recs.values())
+        filters.append({"key": key, "label": label, "multi": True, "value": picked(args, key),
+                        "options": [_opt("", f"All: {label.lower()}")] + [_opt(k, "Blank" if k == "__none__" else (namer(k) if namer else k)) for k, _ in c.most_common(80)]})
+    sel = [(f["key"], f["value"]) for f in filters[1:] if f["value"]]
+    getters = {"hown": owner, **{k: g for k, _, g, _ in fields}}
+    ids = [rid for rid, r in recs.items() if (not rng or (created(r) and in_range(created(r), rng)))
+           and all(_match(getters[k](r), v) for k, v in sel)]
+    return info, meta, recs, ids, filters, when
+
+
+def _check_blocks(tab, ids, recs, fails_of, checks, meta, owner_of, noun, one, extra_owner_cols=None):
     n = len(ids)
+    cnt = Counter(k for r in ids for k in fails_of(r))
+    healthy = sum(1 for r in ids if not fails_of(r))
+    lab = {k: l for k, l, _ in checks}
+    main = [k for k, _, _ in checks][:6]
+    blocks = [{"type": "tiles", "title": f"{noun.capitalize()} in HubSpot", "tiles": [
+        {"label": noun.capitalize(), "value": n, "note": f"{healthy:,} pass every check", "tone": "hero", "drill": D(t=tab, chk="")}] + [
+        {"label": lab[k], "value": cnt.get(k, 0), "note": f"{_pct2(cnt.get(k, 0), n) or 0}% of {noun}", "tone": "bad" if cnt.get(k) else "ok", "drill": D(t=tab, chk=k)} for k in main]},
+        {"type": "table", "title": f"{one.capitalize()} checks", "compact": True, "no_total": True,
+         "help_cols": {"Check": f"A rule every {one} should meet.", "Records": "Records that break the rule. Click to list them.", "What it means": "Why it matters and what to do."},
+         "columns": [["label", "Check"], ["n", "Records", "n", {}], ["why", "What it means"]],
+         "rows": [{"label": l, "n": cnt.get(k, 0), "why": w, "drill": D(t=tab, chk=k)} for k, l, w in checks]}]
+    by_owner = defaultdict(Counter)
+    for r in ids:
+        o = owner_of(r) or None
+        by_owner[o]["n"] += 1
+        for k in fails_of(r):
+            by_owner[o][k] += 1
+    cols = extra_owner_cols or [k for k, _, _ in checks if k != "no_owner"][:6]
+    blocks.append({"type": "table", "title": f"Checks by {one} owner", "compact": True,
+                   "help_cols": {"Owner": "The record owner.", "Records": f"{noun.capitalize()} this person owns.", **{l: w for _, l, w in checks}},
+                   "columns": [["label", "Owner"], ["n", "Records", "n", {}]] + [[k, lab[k], "n", {"chk": k}] for k in cols],
+                   "rows": [{"label": _owner_name(meta, o), "n": v["n"], **{k: v.get(k, 0) for k in cols}, "drill": D(t=tab, owner=o or "__none__")}
+                            for o, v in sorted(by_owner.items(), key=lambda kv: -kv[1]["n"])]})
+    return blocks, n, healthy
+
+
+def _stage_rule_table(tab, ids, ev, obj):
+    import hs_health
+    by_exp = defaultdict(Counter)
+    for r in ids:
+        e = ev[r]["expected"]
+        if not e:
+            continue
+        by_exp[e["key"]]["n"] += 1
+        by_exp[e["key"]]["wrong"] += 1 if ({"stage_mismatch", "too_early"} & ev[r]["fails"]) else 0
+        by_exp[e["key"]]["_e"] = 0
+        _HSH_CACHE.setdefault("exp_text", {})[(obj, e["key"])] = hs_health.expected_text(obj, e)
+    order = ["rejected", "suspended", "pending", "active", "wallet", "card", "kyb", "account", "lead"]
+    labels = {"rejected": "Rejected", "suspended": "Suspended", "pending": "KYB pending", "active": "First transaction made", "wallet": "Wallet topped up",
+              "card": "Card ordered", "kyb": "KYB approved", "account": "Account created", "lead": "Before an account"}
+    return {"type": "table", "title": "Stage rules: what the client has done, and the stage it should be in", "compact": True,
+            "help_cols": {"Client’s situation": "From the linked contact, checked in this order: rejected, suspended, KYB pending, first transaction, wallet topped up, card ordered, KYB approved, account created.",
+                          "Should be in": "The stage the record should be in for that situation." + (" Only BD-pipeline deals are checked." if obj == "deals" else ""),
+                          "Records": "Records whose contact is in that situation.", "In the wrong stage": "Records not in the expected stage. Click to list them."},
+            "columns": [["label", "Client’s situation"], ["should", "Should be in"], ["n", "Records", "n"], ["wrong", "In the wrong stage", "n", {}]],
+            "rows": [{"label": labels[k], "should": _HSH_CACHE["exp_text"].get((obj, k), "—"), "n": by_exp[k]["n"], "wrong": by_exp[k]["wrong"], "drill": D(t=tab, exp=k)}
+                     for k in order if k in by_exp]}
+
+
+def _hsh_contacts_tab(raw, info, meta, recs, ids):
+    import hs_health
+    ev = _hsh_all(raw)
+    fails = lambda r: ev["contacts"].get(r, set())
+    if not info.get("csm_available"):
+        checks = [c for c in hs_health.CONTACT_CHECKS if c[0] not in ("no_csm", "csm_pending", "many_csm")]
+    else:
+        checks = hs_health.CONTACT_CHECKS
+    blocks, n, healthy = _check_blocks("contacts", ids, recs, fails, checks, meta, lambda r: recs[r].get("o"), "contacts", "contact",
+                                       ["no_company", "no_deal", "no_csm", "owner_mismatch", "name_mismatch", "many_deals"] if info.get("csm_available") else None)
+    lc = Counter((recs[r].get("lc") or "Blank") for r in ids if "no_owner" in fails(r))
+    blocks.append({"type": "bars", "title": "Contacts without an owner, by lifecycle stage",
+                   "rows": [{"label": k, "value": v, "drill": D(t="contacts", chk="no_owner", lcs=k)} for k, v in lc.most_common(12)]})
+    # profile
+    companies = info.get("all_companies") or {}
+    comp = lambda r: companies.get(recs[r].get("co") or "", {})
+    cap = lambda r: _num(recs[r].get("cap")) if _num(recs[r].get("cap")) is not None else comp(r).get("capital")
+    acts = lambda r: recs[r].get("na") or 0
+    nd = lambda r: max(recs[r].get("nd") or 0, len(ev["c2d"].get(r, [])))
+    helps = {"Client tier": "The client tier of the contact’s company.", "Average CR capital": "Average CR capital (the contact’s, or its company’s).",
+             "Deals": "Deals linked to these contacts.", "Companies": "Contacts linked to a company (primary company).", "CSM records": "CSM records linked to these contacts.",
+             "Activities": "Calls, chats, emails, meetings, SMS and WhatsApp logged on these contacts (Number of times contacted).",
+             "Activities per contact": "Activities ÷ contacts.", "Never contacted": "Contacts with no activity logged.", "Monthly spend": "Expected Monthly Spend, the band given at onboarding."}
+    metrics = [("cap", "Average CR capital", "sar", cap, "avg"), ("deals", "Deals", "n", nd, "sum"), ("comps", "Companies", "n", lambda r: 1 if recs[r].get("co") else 0, "sum"),
+               ("csm", "CSM records", "n", lambda r: len(ev["c2m"].get(r, [])), "sum"), ("acts", "Activities", "n", acts, "sum"),
+               ("acts_avg", "Activities per contact", "n", acts, "avg1"), ("never", "Never contacted", "n", lambda r: 0 if acts(r) else 1, "sum")]
+    tiers = sorted({comp(r).get("tier") for r in ids if comp(r).get("tier")})
+    never = sum(1 for r in ids if not acts(r))
+    blocks.append({"type": "tiles", "title": "Contact profile", "tiles": [
+        {"label": "Deals", "value": sum(nd(r) for r in ids), "note": "Linked to these contacts"},
+        {"label": "With a company", "value": sum(1 for r in ids if recs[r].get("co")), "note": f"{_pct2(sum(1 for r in ids if recs[r].get('co')), n) or 0}% of contacts"},
+        {"label": "CSM records", "value": sum(len(ev["c2m"].get(r, [])) for r in ids), "note": "Linked to these contacts"},
+        {"label": "Activities", "value": sum(acts(r) for r in ids), "note": f"{(sum(acts(r) for r in ids) / n if n else 0):.1f} per contact"},
+        {"label": "Never contacted", "value": never, "note": f"{_pct2(never, n) or 0}% of contacts", "tone": "bad" if never else "ok", "drill": D(t="contacts", act="0")}]})
+    blocks.append(_prof_table("By client tier", ids, lambda r: comp(r).get("tier") or "No tier", tiers + ["No tier"], "Client tier", metrics, D(t="contacts"), helps, "Contacts"))
+    blocks.append(_prof_table("By CR capital", ids, lambda r: _capital_band(cap(r)), CAPITAL_BANDS, "CR capital band", metrics, D(t="contacts"), helps, "Contacts"))
+    blocks.append(_prof_table("By monthly spend", ids, lambda r: _spend_label(recs[r].get("sp")), ["Over 200K", "100K–200K", "Under 100K", "Not given"], "Monthly spend", metrics, D(t="contacts"), helps, "Contacts"))
+    return blocks, [("n", n), ("t", " contacts; "), ("n", n - healthy), ("t", " fail at least one check.")]
+
+
+def _hsh_companies_tab(raw, info, meta, recs, ids):
+    import hs_health
+    ev = _hsh_all(raw)["companies"]
+    blocks, n, healthy = _check_blocks("companies", ids, recs, lambda r: ev[r]["fails"], hs_health.OBJECT_CHECKS["companies"], meta,
+                                       lambda r: recs[r].get("owner"), "companies", "company")
+    buckets = Counter()
+    for r in ids:
+        k = recs[r].get("n_contacts") or 0
+        buckets["3 or more" if k >= 3 else str(k)] += 1
+    names = {"0": "No contact", "1": "One contact", "2": "Two contacts", "3 or more": "Three or more"}
+    blocks.append({"type": "table", "title": "Contacts per company", "compact": True,
+                   "help_cols": {"Contacts linked": "How many contacts are linked to the company (Number of Associated Contacts).", "Companies": "Companies with that many contacts. Click to list them.", "Share": "Companies ÷ all companies here."},
+                   "columns": [["label", "Contacts linked"], ["n", "Companies", "n", {}], ["share", "Share", "pct"]],
+                   "rows": [{"label": names[k], "n": buckets.get(k, 0), "share": _pct2(buckets.get(k, 0), n), "drill": D(t="companies", nc=k)} for k in ("1", "0", "2", "3 or more")]})
+    tot = lambda key, sub: sum(recs[r].get(key) or 0 for r in sub)
+    helps = {"Client tier": "The company’s Client Tier.", "CR capital band": "The company’s CR Capital (SAR), in bands.", "Average CR capital": "Average CR Capital (SAR) of the companies that have one.",
+             "Deals": "Number of Associated Deals.", "Contacts": "Number of Associated Contacts.", "Activities": "Calls, chats, emails, meetings, SMS and WhatsApp logged (Number of times contacted).",
+             "Activities per company": "Activities ÷ companies.", "Never contacted": "Companies with no activity logged."}
+    metrics = [("cap", "Average CR capital", "sar", lambda r: recs[r].get("capital"), "avg"), ("deals", "Deals", "n", lambda r: recs[r].get("n_deals") or 0, "sum"),
+               ("contacts", "Contacts", "n", lambda r: recs[r].get("n_contacts") or 0, "sum"), ("acts", "Activities", "n", lambda r: recs[r].get("n_activities") or 0, "sum"),
+               ("acts_avg", "Activities per company", "n", lambda r: recs[r].get("n_activities") or 0, "avg1"), ("never", "Never contacted", "n", lambda r: 0 if recs[r].get("n_activities") else 1, "sum")]
+    never = sum(1 for r in ids if not recs[r].get("n_activities"))
+    caps = sorted(recs[r]["capital"] for r in ids if recs[r].get("capital") is not None)
+    blocks.append({"type": "tiles", "title": "Company profile", "tiles": [
+        {"label": "Deals", "value": tot("n_deals", ids), "note": f"{(tot('n_deals', ids) / n if n else 0):.1f} per company"},
+        {"label": "Contacts", "value": tot("n_contacts", ids), "note": f"{(tot('n_contacts', ids) / n if n else 0):.1f} per company"},
+        {"label": "Activities", "value": tot("n_activities", ids), "note": f"{(tot('n_activities', ids) / n if n else 0):.1f} per company"},
+        {"label": "Never contacted", "value": never, "note": f"{_pct2(never, n) or 0}% of companies", "tone": "bad" if never else "ok", "drill": D(t="companies", act="0")},
+        {"label": "Median CR capital", "value": round(caps[len(caps) // 2]) if caps else None, "fmt": "sar", "note": f"{len(caps):,} companies have a CR capital"}]})
+    tiers = sorted({recs[r].get("tier") for r in ids if recs[r].get("tier")})
+    blocks.append(_prof_table("By client tier", ids, lambda r: recs[r].get("tier") or "No tier", tiers + ["No tier"], "Client tier", metrics, D(t="companies"), helps, "Companies"))
+    blocks.append(_prof_table("By CR capital", ids, lambda r: _capital_band(recs[r].get("capital")), CAPITAL_BANDS, "CR capital band", metrics, D(t="companies"), helps, "Companies"))
+    return blocks, [("n", n), ("t", " companies; "), ("n", n - healthy), ("t", " fail at least one check.")]
+
+
+def _hsh_deals_tab(raw, info, meta, recs, ids):
+    import hs_health
+    ev = _hsh_all(raw)["deals"]
+    blocks, n, healthy = _check_blocks("deals", ids, recs, lambda r: ev[r]["fails"], hs_health.OBJECT_CHECKS["deals"], meta,
+                                       lambda r: recs[r].get("owner"), "deals", "deal")
+    blocks.insert(2, _stage_rule_table("deals", [r for r in ids if recs[r].get("pipeline") == hs_health.BD_PIPELINE], ev, "deals"))
+    stages, pipes = meta.get("stages") or {}, meta.get("pipelines") or {}
+    by = Counter((recs[r].get("pipeline"), recs[r].get("stage")) for r in ids)
+    rows_ = sorted(by.items(), key=lambda kv: (pipes.get(kv[0][0], "~"), (stages.get(kv[0][1]) or {}).get("order", 99)))
+    blocks.append({"type": "table", "title": "Deals by pipeline and stage", "compact": True,
+                   "help_cols": {"Pipeline": "The deal’s pipeline.", "Stage": "The deal’s stage.", "Deals": "Deals in that stage. Click to list them."},
+                   "columns": [["pipe", "Pipeline"], ["label", "Stage"], ["n", "Deals", "n", {}]],
+                   "rows": [{"pipe": pipes.get(p, p or "—"), "label": (stages.get(st) or {}).get("label", st or "—"), "n": c, "drill": D(t="deals", pipe=p or "", stg=st or "")} for (p, st), c in rows_]})
+    return blocks, [("n", n), ("t", " deals; "), ("n", n - healthy), ("t", " fail at least one check.")]
+
+
+def _hsh_csm_tab(raw, info, meta, recs, ids):
+    import hs_health
+    if not recs:
+        return [{"type": "message", "text": "No CSM records were read from HubSpot. The private app needs read access to the CSM object."}], [("n", 0), ("t", " CSM records.")]
+    ev = _hsh_all(raw)["csms"]
+    blocks, n, healthy = _check_blocks("csm", ids, recs, lambda r: ev[r]["fails"], hs_health.OBJECT_CHECKS["csms"], meta,
+                                       lambda r: recs[r].get("owner"), "CSM records", "CSM record")
+    blocks.insert(2, _stage_rule_table("csm", ids, ev, "csms"))
+    x = lambda r: recs[r]
     g = lambda key: (lambda r: x(r).get(key) or 0)
     has_acts = any("n_activities" in x(r) for r in ids)
-    sum_ = lambda key: sum(x(r).get(key) or 0 for r in ids)
-    tpv_total = sum(x(r).get("tpv") or 0 for r in ids)
-    helps = {"Client tier": "The CSM record’s Client Tier.", "CSM stage": "The CSM record’s stage.", "KYB status": "The client’s KYB Status (Client status) on the CSM record.",
-             "Average CR capital": "Average CR Capital (SAR) of the records that have one.", "Monthly TPV": "Total Monthly TPV of these records.",
-             "Deals": "Deals linked to these CSM records.", "Companies": "Companies linked to these CSM records.", "Contacts": "Contacts linked to these CSM records.",
-             "Activities": "Calls, emails, meetings, notes and tasks linked to these CSM records."}
+    helps = {"Client tier": "The CSM record’s Client Tier.", "CSM stage": "The CSM record’s stage.", "KYB status": "KYB Status (Client status) on the CSM record.",
+             "Average CR capital": "Average CR Capital (SAR).", "Monthly TPV": "Total Monthly TPV.", "Deals": "Deals linked.", "Companies": "Companies linked.",
+             "Contacts": "Contacts linked.", "Activities": "Calls, emails, meetings, notes and tasks linked."}
     metrics = [("cap", "Average CR capital", "sar", lambda r: x(r).get("capital"), "avg"), ("tpv", "Monthly TPV", "sar", lambda r: x(r).get("tpv"), "sum"),
                ("deals", "Deals", "n", g("n_deals"), "sum"), ("comps", "Companies", "n", g("n_companies"), "sum"), ("cons", "Contacts", "n", g("n_contacts"), "sum")]
     if has_acts:
         metrics.append(("acts", "Activities", "n", g("n_activities"), "sum"))
-    tiles = [{"label": "CSM records", "value": n, "note": f"{sum(1 for r in ids if x(r).get('tier')):,} with a client tier", "tone": "hero", "drill": D(obj="mprofile")},
-             {"label": "Monthly TPV", "value": round(tpv_total), "fmt": "sar", "note": f"{sum(1 for r in ids if x(r).get('tpv')):,} records with TPV"},
-             {"label": "Deals", "value": sum_("n_deals"), "note": f"{sum_('n_deals') / n:.1f} per record"},
-             {"label": "Companies", "value": sum_("n_companies"), "note": f"{sum_('n_companies') / n:.1f} per record"},
-             {"label": "Contacts", "value": sum_("n_contacts"), "note": f"{sum_('n_contacts') / n:.1f} per record"}]
+    tiles = [{"label": "Monthly TPV", "value": round(sum(x(r).get("tpv") or 0 for r in ids)), "fmt": "sar", "note": f"{sum(1 for r in ids if x(r).get('tpv')):,} records with TPV"},
+             {"label": "Deals", "value": sum(x(r).get("n_deals") or 0 for r in ids)}, {"label": "Companies", "value": sum(x(r).get("n_companies") or 0 for r in ids)},
+             {"label": "Contacts", "value": sum(x(r).get("n_contacts") or 0 for r in ids)}]
     if has_acts:
         none = sum(1 for r in ids if not x(r).get("n_activities"))
-        tiles += [{"label": "Activities", "value": sum_("n_activities"), "note": f"{sum_('n_activities') / n:.1f} per record"},
-                  {"label": "No activity", "value": none, "note": f"{_pct2(none, n) or 0}% of records", "tone": "bad" if none else "ok", "drill": D(obj="mprofile", act="0")}]
-    blocks = [{"type": "tiles", "title": "CSM profile", "tiles": tiles}]
+        tiles += [{"label": "Activities", "value": sum(x(r).get("n_activities") or 0 for r in ids)},
+                  {"label": "No activity", "value": none, "note": f"{_pct2(none, n) or 0}% of records", "tone": "bad" if none else "ok", "drill": D(t="csm", act="0")}]
+    blocks.append({"type": "tiles", "title": "CSM profile", "tiles": tiles})
     stage_order = [hs_health.CSM_STAGES[k] for k in hs_health.CSM_STAGES] + ["No stage"]
-    blocks.append(_prof_table("By CSM stage", ids, lambda r: hs_health.CSM_STAGES.get(x(r).get("stage"), x(r).get("stage") or "No stage"), stage_order, "CSM stage", metrics, "mprofile", helps))
+    blocks.append(_prof_table("By CSM stage", ids, lambda r: hs_health.CSM_STAGES.get(x(r).get("stage"), x(r).get("stage") or "No stage"), stage_order, "CSM stage", metrics, D(t="csm"), helps))
     tiers = sorted({x(r).get("tier") for r in ids if x(r).get("tier")})
-    blocks.append(_prof_table("By client tier", ids, lambda r: x(r).get("tier") or "No tier", tiers + ["No tier"], "Client tier", metrics, "mprofile", helps))
-    blocks.append(_prof_table("By KYB status", ids, lambda r: x(r).get("kyb") or "Blank", ["ACTIVE", "PENDING", "SUSPENDED", "REJECTED", "OFFBOARDED", "Blank"], "KYB status", metrics, "mprofile", helps))
-    return blocks
+    blocks.append(_prof_table("By client tier", ids, lambda r: x(r).get("tier") or "No tier", tiers + ["No tier"], "Client tier", metrics, D(t="csm"), helps))
+    blocks.append(_prof_table("By KYB status", ids, lambda r: x(r).get("kyb") or "Blank", ["ACTIVE", "PENDING", "SUSPENDED", "REJECTED", "OFFBOARDED", "Blank"], "KYB status", metrics, D(t="csm"), helps))
+    return blocks, [("n", n), ("t", " CSM records; "), ("n", n - healthy), ("t", " fail at least one check.")]
 
 
 def _mark_drills(node, **extra):
@@ -2380,275 +2368,142 @@ def _hsh_audit_blocks(raw, args, today, cfg):
     if not raw.get("adm"):
         return [{"type": "message", "text": "No admin data yet. It’s read at the next pull."}]
     out = compute_adm(raw, args, today, cfg)
-    blocks = []
-    for sec in out.get("sections") or []:
-        for b in sec.get("blocks") or []:
-            blocks.append(b)
+    blocks = [b for sec in out.get("sections") or [] for b in sec.get("blocks") or []]
     _mark_drills(blocks, adm="1")
     return blocks
 
 
-def _hsh_activity_sections(raw, args, today, cfg):
-    return []
-
 def compute_hsh(raw, args, today, cfg):
-    import hs_health
-    info, meta, keep, filters, when = filter_hsh(raw, args, today, cfg)
-    blocks = []
-    if info.get("error"):
-        blocks.append({"type": "message", "tone": "error", "text": f"HubSpot couldn’t be read for this report: {info['error']}"})
-    if not info.get("contacts"):
-        blocks.append({"type": "message", "text": "No data yet. The contacts are read at the next pull."})
-        return {"filters": filters, "summary": [("n", 0), ("t", " contacts.")], "sections": [{"id": "contacts", "title": "Contacts", "blocks": blocks}]}
-    ev = _hsh_eval(raw)
-    n = len(keep)
-    cnt = Counter(k for cid in keep for k in ev[cid]["fails"])
-    labels = {k: l for k, l, _ in hs_health.CHECKS}
-    whys = {k: w for k, _, w in hs_health.CHECKS}
-    if not info.get("csm_available"):
-        blocks.append({"type": "message", "text": "The CSM records couldn’t be read, so the CSM checks are left out. The private app needs read access to the CSM object."})
-    tile = lambda k, tone="bad": {"label": labels[k], "value": cnt.get(k, 0), "note": f"{_pct2(cnt.get(k, 0), n) or 0}% of contacts", "tone": tone if cnt.get(k) else "ok", "drill": D(chk=k)}
-    healthy = sum(1 for cid in keep if not ev[cid]["fails"])
-    blocks.append({"type": "tiles", "title": "Contacts managed by the sync (with a KYC ID)", "tiles": [
-        {"label": "Contacts", "value": n, "note": f"{healthy:,} pass every check", "tone": "hero", "drill": D(chk="")},
-        tile("no_owner"), tile("no_company"), tile("no_deal"), tile("no_csm"), tile("owner_mismatch", "warn"), tile("name_mismatch", "warn")]})
-    check_rows = [{"label": l, "n": cnt.get(k, 0), "why": w, "drill": D(chk=k)} for k, l, w in hs_health.CHECKS
-                  if not (k in ("no_csm", "csm_pending", "many_csm") and not info.get("csm_available"))]
-    blocks.append({"type": "table", "title": "Contact checks", "compact": True, "no_total": True,
-                   "help_cols": {"Check": "A rule every synced contact should meet.", "Contacts": "Contacts that break the rule. Click to list them.",
-                                 "What it means": "Why it matters and what to do."},
-                   "columns": [["label", "Check"], ["n", "Contacts", "n", {}], ["why", "What it means"]], "rows": check_rows})
-    # by owner
-    by_owner = defaultdict(Counter)
-    for cid, c in keep.items():
-        o = c.get("hubspot_owner_id") or None
-        by_owner[o]["n"] += 1
-        for k in ev[cid]["fails"]:
-            by_owner[o][k] += 1
-    owner_cols = ["no_company", "no_deal", "no_csm", "owner_mismatch", "name_mismatch", "many_deals"]
-    blocks.append({"type": "table", "title": "Checks by contact owner", "compact": True,
-                   "help_cols": {"Owner": "The contact owner.", "Contacts": "Synced contacts this person owns.", **{labels[k]: whys[k] for k in owner_cols}},
-                   "columns": [["label", "Owner"], ["n", "Contacts", "n", {}]] + [[k, labels[k], "n", {"chk": k}] for k in owner_cols if not (k == "no_csm" and not info.get("csm_available"))],
-                   "rows": [{"label": _owner_name(meta, o), "n": v["n"], **{k: v.get(k, 0) for k in owner_cols}, "drill": D(owner=o or "__none__")}
-                            for o, v in sorted(by_owner.items(), key=lambda kv: -kv[1]["n"])]})
-    st = Counter((c.get("client_status") or "Blank") for cid, c in keep.items() if "no_owner" in ev[cid]["fails"])
-    blocks.append({"type": "bars", "title": "Contacts without an owner, by client status",
-                   "rows": [{"label": k, "value": v, "drill": D(chk="no_owner", st=k)} for k, v in st.most_common()]})
-    read_at = info.get("read_at")
-    return {"filters": filters,
-            "summary": [("n", n), ("t", " synced contacts; "), ("n", n - healthy), ("t", " fail at least one check.")],
-            "sections": [{"id": "contacts", "title": "Contacts", "blocks": blocks + _contact_profile(raw, info, meta, keep)},
-                         {"id": "companies", "title": "Companies", "blocks": _hsh_object_section(raw, info, meta, keep, "companies", "Companies with a client ID or CRN, or linked to a synced contact", "companies", "company")
-                          + _hsh_profile_section(raw, info, meta, keep)},
-                         {"id": "deals", "title": "Deals", "blocks": _hsh_object_section(raw, info, meta, keep, "deals", "Deals in the BD pipeline", "deals", "deal")},
-                         {"id": "csm", "title": "CSM", "blocks": _hsh_object_section(raw, info, meta, keep, "csms", "CSM records", "CSM records", "CSM record")
-                          + _csm_profile(raw, info, meta, keep)}] + _hsh_activity_sections(raw, args, today, cfg) + [
-                         {"id": "audit", "title": "Admin audit", "blocks": _hsh_audit_blocks(raw, args, today, cfg)}],
-            "notes": ["Companies, Deals and CSM follow the page filters through their linked contact; records with no synced contact are always included.",
-                      "Contacts managed by the BigQuery → HubSpot sync: every contact with a KYC ID. They’re read in full, with their company, deal and CSM links, at every pull.",
-                      "A deal is expected once the contact has an account (an account created date or a client ID). A CSM record is expected once KYB is approved or the client is ACTIVE, and never while the client is PENDING.",
-                      "Everything here comes from HubSpot. The comparison with the client data sheet is on Signups & activation → Sheet vs HubSpot.",
-                      "Admin audit is shown to admins only."]}
+    """Builds only the HubSpot health report being viewed; each report has its own filters."""
+    tab = args.get("_tab") if args.get("_tab") in dict(HSH_TABS) else "contacts"
+    sections = {t: {"id": t, "title": title, "blocks": [], "lazy": True} for t, title in HSH_TABS}
+    info = raw.get("hsh") or {}
+    filters, summary = [], []
+    if tab == "audit":
+        sections["audit"] = {"id": "audit", "title": "Admin audit", "blocks": _hsh_audit_blocks(raw, args, today, cfg)}
+        summary = [("t", "HubSpot users, permissions, security and properties.")]
+    elif not info.get("all_contacts") and not info.get("all_companies"):
+        msg = [{"type": "message", "tone": "error", "text": f"HubSpot couldn’t be read: {info['error']}"}] if info.get("error") else []
+        sections[tab] = {"id": tab, "title": dict(HSH_TABS)[tab], "blocks": msg + [{"type": "message", "text": "No data yet. HubSpot is read at the next pull."}]}
+        summary = [("n", 0), ("t", " records.")]
+    else:
+        info, meta, recs, ids, filters, when = _hsh_filters(raw, args, tab, today, cfg)
+        build = {"contacts": _hsh_contacts_tab, "companies": _hsh_companies_tab, "deals": _hsh_deals_tab, "csm": _hsh_csm_tab}[tab]
+        blocks, summary = build(raw, info, meta, recs, ids)
+        if info.get("error"):
+            blocks.insert(0, {"type": "message", "tone": "error", "text": f"The last read from HubSpot failed, so this may be out of date: {info['error']}"})
+        sections[tab] = {"id": tab, "title": dict(HSH_TABS)[tab], "blocks": blocks}
+    return {"filters": filters, "summary": summary, "sections": [sections[t] for t, _ in HSH_TABS], "active": tab,
+            "notes": ["Everything here comes from HubSpot: every contact created since the dashboards’ start, every company, every deal in every pipeline, and every CSM record. Each report has its own filters.",
+                      "Companies, deals and CSM records are checked against the contact linked to them. A deal is expected once the contact has an account; a CSM record once KYB is approved or the client is ACTIVE, and never while PENDING.",
+                      "The comparison with the client data sheet is on Signups & activation → Sheet vs HubSpot. Admin audit is shown to admins only."]}
 
 
 def hsh_drill(raw, args, spec, page, cfg):
-    import hs_health, signup_data as sd
+    import hs_health
     if spec.get("adm"):
         return {**adm_drill(raw, args, {k: v for k, v in spec.items() if k != "adm"}, page, cfg), "_adm": True}
     today = datetime.now(ZoneInfo(cfg["timezone"])).date()
-    info, meta, keep, _, _ = filter_hsh(raw, args, today, cfg)
-    obj = spec.get("obj")
-    if obj == "cprofile":
-        companies = info.get("companies") or {}
-        comp = lambda i: companies.get((keep[i].get("companies") or [None])[0] or "", {})
-        cap = lambda i: _num(keep[i].get("cr_capital")) if _num(keep[i].get("cr_capital")) is not None else comp(i).get("capital")
-        acts = lambda i: int(_num(keep[i].get("num_contacted_notes")) or 0)
-        spend = lambda i: _spend_label(keep[i].get("expected_monthly_spend"))
-        ids = list(keep)
+    tab = spec.get("t") if spec.get("t") in ("contacts", "companies", "deals", "csm") else args.get("_tab") or "contacts"
+    info, meta, recs, ids, _, _ = _hsh_filters(raw, args, tab, today, cfg)
+    ev = _hsh_all(raw)
+    obj = {"contacts": "contacts", "companies": "companies", "deals": "deals", "csm": "csms"}[tab]
+    fails = (lambda r: ev["contacts"].get(r, set())) if tab == "contacts" else (lambda r: ev[obj][r]["fails"])
+    owner = (lambda r: recs[r].get("o")) if tab == "contacts" else (lambda r: recs[r].get("owner"))
+    if spec.get("owner"):
+        ids = [r for r in ids if (owner(r) or "__none__") == spec["owner"]]
+    if spec.get("chk"):
+        ids = [r for r in ids if spec["chk"] in fails(r)]
+    if spec.get("exp"):
+        ids = [r for r in ids if ev[obj][r]["expected"] and ev[obj][r]["expected"]["key"] == spec["exp"] and ({"stage_mismatch", "too_early"} & ev[obj][r]["fails"])]
+    if spec.get("lcs"):
+        ids = [r for r in ids if (recs[r].get("lc") or "Blank") == spec["lcs"]]
+    companies = info.get("all_companies") or {}
+    deals = info.get("all_deals") or {}
+    csms = info.get("csms") or {}
+    stages = meta.get("stages") or {}
+    if tab == "contacts":
+        comp = lambda r: companies.get(recs[r].get("co") or "", {})
+        cap = lambda r: _num(recs[r].get("cap")) if _num(recs[r].get("cap")) is not None else comp(r).get("capital")
         grp, v = spec.get("grp"), spec.get("v")
         if grp == "Client tier":
-            ids = [i for i in ids if (comp(i).get("tier") or "No tier") == v]
+            ids = [r for r in ids if (comp(r).get("tier") or "No tier") == v]
         elif grp == "CR capital band":
-            ids = [i for i in ids if _capital_band(cap(i)) == v]
+            ids = [r for r in ids if _capital_band(cap(r)) == v]
         elif grp == "Monthly spend":
-            ids = [i for i in ids if spend(i) == v]
+            ids = [r for r in ids if _spend_label(recs[r].get("sp")) == v]
         if spec.get("act") == "0":
-            ids = [i for i in ids if acts(i) == 0]
-        ids.sort(key=lambda i: cap(i) or 0, reverse=True)
-        items_all = [{"id": i, "owner": _owner_name(meta, keep[i].get("hubspot_owner_id")), "tier": comp(i).get("tier") or "—", "capital": cap(i),
-                      "deals": len(keep[i].get("deals") or []), "comps": len(keep[i].get("companies") or []), "csm": len(keep[i].get("csm") or []),
-                      "acts": acts(i), "spend": spend(i), "status": keep[i].get("client_status") or "—"} for i in ids]
+            ids = [r for r in ids if not recs[r].get("na")]
+        ids.sort(key=lambda r: recs[r].get("c") or "", reverse=True)
+
+        def deal_stage(r):
+            st = [(stages.get(deals[d].get("stage")) or {}).get("label", "—") for d in ev["c2d"].get(r, []) if d in deals]
+            return " · ".join(st) or ("No deal" if not recs[r].get("nd") else "—")
+
+        def csm_stage(r):
+            st = [hs_health.CSM_STAGES.get(csms[m].get("stage"), csms[m].get("stage") or "No stage") for m in ev["c2m"].get(r, []) if m in csms]
+            return " · ".join(st) or "No CSM record"
+        items_all = [{"id": r, "created": recs[r].get("c"), "owner": _owner_name(meta, recs[r].get("o")), "lc": recs[r].get("lc") or "—",
+                      "kind": recs[r].get("st") or "—", "src": recs[r].get("src") or "—", "deal": deal_stage(r), "csm": csm_stage(r),
+                      "tier": comp(r).get("tier") or "—", "capital": cap(r), "acts": recs[r].get("na") or 0, "spend": _spend_label(recs[r].get("sp"))} for r in ids]
         start = max(0, page) * PAGE
         return {"total": len(items_all), "page": page, "pages": (len(items_all) + PAGE - 1) // PAGE, "items": items_all[start:start + PAGE],
-                "note": "Sorted by CR capital, largest first.", "sorted": True,
-                "columns": [["owner", "Owner"], ["tier", "Client tier"], ["capital", "CR capital", "sar"], ["deals", "Deals", "n"], ["comps", "Companies", "n"],
-                            ["csm", "CSM records", "n"], ["acts", "Activities", "n"], ["spend", "Monthly spend"], ["status", "Client status"]]}
-    if obj == "mprofile":
-        recs = info.get("csms") or {}
-        ev = _hsh_obj(raw)["csms"]
-        ids = [r for r in recs if not ev[r]["contact"] or ev[r]["contact"] in keep]
-        grp, v = spec.get("grp"), spec.get("v")
-        if grp == "CSM stage":
-            ids = [r for r in ids if hs_health.CSM_STAGES.get(recs[r].get("stage"), recs[r].get("stage") or "No stage") == v]
-        elif grp == "Client tier":
-            ids = [r for r in ids if (recs[r].get("tier") or "No tier") == v]
-        elif grp == "KYB status":
-            ids = [r for r in ids if (recs[r].get("kyb") or "Blank") == v]
-        if spec.get("act") == "0":
-            ids = [r for r in ids if not recs[r].get("n_activities")]
-        portal = meta.get("portal") or str(cfg.get("portal_id") or "")
-        type_id = meta.get("csm_type") or cfg.get("csm_type_id")
+                "columns": [["created", "Created"], ["owner", "Owner"], ["lc", "Lifecycle stage"], ["kind", "Client status"], ["src", "Lead source"], ["deal", "Deal stage"],
+                            ["csm", "CSM stage"], ["tier", "Client tier"], ["capital", "CR capital", "sar"], ["acts", "Activities", "n"], ["spend", "Monthly spend"]]}
+    # companies, deals, CSM records
+    grp, v = spec.get("grp"), spec.get("v")
+    if grp == "Client tier":
+        ids = [r for r in ids if (recs[r].get("tier") or "No tier") == v]
+    elif grp == "CR capital band":
+        ids = [r for r in ids if _capital_band(recs[r].get("capital")) == v]
+    elif grp == "CSM stage":
+        ids = [r for r in ids if hs_health.CSM_STAGES.get(recs[r].get("stage"), recs[r].get("stage") or "No stage") == v]
+    elif grp == "KYB status":
+        ids = [r for r in ids if (recs[r].get("kyb") or "Blank") == v]
+    if spec.get("act") == "0":
+        ids = [r for r in ids if not recs[r].get("n_activities")]
+    if spec.get("nc"):
+        ids = [r for r in ids if ("3 or more" if (recs[r].get("n_contacts") or 0) >= 3 else str(recs[r].get("n_contacts") or 0)) == spec["nc"]]
+    if "stg" in spec:
+        ids = [r for r in ids if (recs[r].get("pipeline") or "") == spec.get("pipe", "") and (recs[r].get("stage") or "") == spec["stg"]]
+    portal = meta.get("portal") or str(cfg.get("portal_id") or "")
+    type_id = {"companies": "0-2", "deals": "0-3", "csms": meta.get("csm_type") or cfg.get("csm_type_id")}[obj]
+    url = lambda r: f"https://app.hubspot.com/contacts/{portal}/record/{type_id}/{r}" if portal and type_id else None
+    exp_text = lambda r: hs_health.expected_text(obj, ev[obj][r]["expected"]) if ev[obj][r]["expected"] else "—"
+    if tab == "companies":
+        ids.sort(key=lambda r: recs[r].get("capital") or 0, reverse=True)
+        items_all = [{"id": r, "name": recs[r].get("name") or f"Company {r}", "url": url(r), "created": recs[r].get("created"), "owner": _owner_name(meta, recs[r].get("owner")),
+                      "fs": recs[r].get("funnel_stage") or "—", "tier": recs[r].get("tier") or "—", "capital": recs[r].get("capital"), "deals": recs[r].get("n_deals") or 0,
+                      "contacts": recs[r].get("n_contacts") or 0, "acts": recs[r].get("n_activities") or 0, "last": recs[r].get("last_activity") or "—",
+                      "cid": recs[r].get("client_id") or "—", "crn": recs[r].get("crn") or "—"} for r in ids]
+        cols = [["created", "Created"], ["owner", "Owner"], ["fs", "Funnel stage"], ["tier", "Client tier"], ["capital", "CR capital", "sar"], ["deals", "Deals", "n"],
+                ["contacts", "Contacts", "n"], ["acts", "Activities", "n"], ["last", "Last activity"], ["cid", "Client ID"], ["crn", "CRN"]]
+        note = "Sorted by CR capital, largest first."
+    elif tab == "deals":
+        ids.sort(key=lambda r: recs[r].get("created") or "", reverse=True)
+        items_all = [{"id": r, "name": recs[r].get("name") or f"Deal {r}", "url": url(r), "created": recs[r].get("created"), "owner": _owner_name(meta, recs[r].get("owner")),
+                      "pipe": (meta.get("pipelines") or {}).get(recs[r].get("pipeline"), recs[r].get("pipeline") or "—"),
+                      "stage": (stages.get(recs[r].get("stage")) or {}).get("label", recs[r].get("stage") or "—"), "should": exp_text(r),
+                      "cid": recs[r].get("client_id") or "—", "crn": recs[r].get("crn") or "—", "co": len(recs[r].get("companies") or []), "ct": len(recs[r].get("contacts") or [])} for r in ids]
+        cols = [["created", "Created"], ["owner", "Owner"], ["pipe", "Pipeline"], ["stage", "Stage"], ["should", "Should be in"], ["cid", "Client ID"], ["crn", "CRN"],
+                ["co", "Companies", "n"], ["ct", "Contacts", "n"]]
+        note = ""
+    else:
         ids.sort(key=lambda r: recs[r].get("tpv") or 0, reverse=True)
-        items_all = [{"id": r, "name": recs[r].get("name") or f"CSM record {r}", "url": f"https://app.hubspot.com/contacts/{portal}/record/{type_id}/{r}" if portal and type_id else None,
-                      "owner": _owner_name(meta, recs[r].get("owner")), "cid": recs[r].get("client_id") or "—",
-                      "stage": hs_health.CSM_STAGES.get(recs[r].get("stage"), recs[r].get("stage") or "—"), "kyb": recs[r].get("kyb") or "—",
-                      "tier": recs[r].get("tier") or "—", "capital": recs[r].get("capital"), "tpv": recs[r].get("tpv"),
-                      "spend": _spend_label(recs[r].get("spend_band")), "deals": recs[r].get("n_deals", "—"),
-                      "comps": recs[r].get("n_companies", "—"), "cons": recs[r].get("n_contacts", "—"), "acts": recs[r].get("n_activities", "—")} for r in ids]
-        start = max(0, page) * PAGE
-        return {"total": len(items_all), "page": page, "pages": (len(items_all) + PAGE - 1) // PAGE, "items": items_all[start:start + PAGE], "named": True,
-                "note": "Sorted by Monthly TPV, largest first.", "sorted": True,
-                "columns": [["owner", "Owner"], ["cid", "Client ID"], ["stage", "Stage"], ["kyb", "KYB status"], ["tier", "Client tier"], ["capital", "CR capital", "sar"],
-                            ["tpv", "Monthly TPV", "sar"], ["spend", "Expected spend"], ["deals", "Deals", "n"], ["comps", "Companies", "n"],
-                            ["cons", "Contacts", "n"], ["acts", "Activities", "n"]]}
-    if obj == "profile":
-        recs = info.get("companies") or {}
-        ev = _hsh_obj(raw)["companies"]
-        ids = [rid for rid in recs if not ev[rid]["contact"] or ev[rid]["contact"] in keep]
-        if spec.get("grp") == "Client tier":
-            ids = [r for r in ids if (recs[r].get("tier") or "No tier") == spec.get("v")]
-        elif spec.get("grp") == "CR capital band":
-            ids = [r for r in ids if _capital_band(recs[r].get("capital")) == spec.get("v")]
-        if spec.get("act") == "0":
-            ids = [r for r in ids if not recs[r].get("n_activities")]
-        if spec.get("ab"):
-            band = lambda a: "0" if a == 0 else "1–5" if a <= 5 else "6–20" if a <= 20 else "21–50" if a <= 50 else "51+"
-            ids = [r for r in ids if band(recs[r].get("n_activities") or 0) == spec["ab"]]
-        if spec.get("cb"):
-            cband = lambda k: "0" if k == 0 else "1" if k == 1 else "2–3" if k <= 3 else "4+"
-            ids = [r for r in ids if cband(recs[r].get("n_contacts") or 0) == spec["cb"]]
-        portal = meta.get("portal") or str(cfg.get("portal_id") or "")
-        ids.sort(key=lambda r: (recs[r].get("capital") or 0), reverse=True)
-        items_all = [{"id": r, "name": recs[r].get("name") or f"Company {r}", "url": f"https://app.hubspot.com/contacts/{portal}/record/0-2/{r}" if portal else None,
-                      "owner": _owner_name(meta, recs[r].get("owner")), "tier": recs[r].get("tier") or "—", "capital": recs[r].get("capital"),
-                      "deals": recs[r].get("n_deals") or 0, "contacts": recs[r].get("n_contacts") or 0, "acts": recs[r].get("n_activities") or 0,
-                      "last": recs[r].get("last_activity") or "—", "cid": recs[r].get("client_id") or "—"} for r in ids]
-        start = max(0, page) * PAGE
-        return {"total": len(items_all), "page": page, "pages": (len(items_all) + PAGE - 1) // PAGE, "items": items_all[start:start + PAGE], "named": True,
-                "note": "Sorted by CR capital, largest first.", "sorted": True,
-                "columns": [["owner", "Owner"], ["tier", "Client tier"], ["capital", "CR capital", "sar"], ["deals", "Deals", "n"], ["contacts", "Contacts", "n"],
-                            ["acts", "Activities", "n"], ["last", "Last activity"], ["cid", "Client ID"]]}
-    if obj in ("companies", "deals", "csms"):
-        recs = info.get(obj) or {}
-        ev = _hsh_obj(raw)[obj]
-        contacts = info.get("contacts") or {}
-        ids = [rid for rid in recs if not ev[rid]["contact"] or ev[rid]["contact"] in keep]
-        if spec.get("owner"):
-            ids = [r for r in ids if (recs[r].get("owner") or "__none__") == spec["owner"]]
-        if spec.get("chk"):
-            ids = [r for r in ids if spec["chk"] in ev[r]["fails"]]
-        if spec.get("nc"):
-            want = spec["nc"]
-            ids = [r for r in ids if ("3 or more" if (ev[r]["n_contacts"] or 0) >= 3 else str(ev[r]["n_contacts"] or 0)) == want]
-        if spec.get("exp"):
-            ids = [r for r in ids if ev[r]["expected"] and ev[r]["expected"]["key"] == spec["exp"] and ({"stage_mismatch", "too_early"} & ev[r]["fails"])]
-        portal = meta.get("portal") or str(cfg.get("portal_id") or "")
-        type_id = {"companies": "0-2", "deals": "0-3", "csms": meta.get("csm_type") or cfg.get("csm_type_id")}[obj]
-        stage_name = (lambda v: hs_health.DEAL_STAGES.get(v, v or "—")) if obj == "deals" else (lambda v: hs_health.CSM_STAGES.get(v, v or "—"))
-        def detail(r):
-            rec, e, k = recs[r], ev[r], spec.get("chk")
-            c = contacts.get(e["contact"]) or {}
-            if k in ("stage_mismatch", "too_early") or spec.get("exp"):
-                if obj == "companies":
-                    return f"Company: {rec.get('funnel_stage') or '—'} · Contact: {c.get('funnel_stage') or '—'}"
-                return f"Should be: {hs_health.expected_text(obj, e['expected'])}"
-            if k == "owner_mismatch":
-                return f"Company: {_owner_name(meta, rec.get('owner'))} · Contact: {_owner_name(meta, c.get('hubspot_owner_id'))}"
-            if k == "name_mismatch":
-                return f"Company: {rec.get('name') or '—'} · Verified: {c.get('verified_company_name')}"
-            if k == "many_contacts" or spec.get("nc"):
-                return f"{e['n_contacts'] or 0} synced contacts · Client ID {rec.get('client_id') or '—'}"
-            if k == "dup_client":
-                return f"Client ID {rec.get('client_id')}"
-            if k == "dup_crn":
-                return f"CRN {rec.get('crn')}"
-            return f"Client ID {rec.get('client_id') or '—'} · CRN {rec.get('crn') or '—'}"
-        ids.sort(key=lambda r: ((recs[r].get("client_id") or "") if spec.get("chk") == "dup_client" else (recs[r].get("crn") or "") if spec.get("chk") == "dup_crn" else "", recs[r].get("created") or ""), reverse=spec.get("chk") not in ("dup_client", "dup_crn"))
-        items_all = [{"id": r, "name": recs[r].get("name") or f"Record {r}", "url": f"https://app.hubspot.com/contacts/{portal}/record/{type_id}/{r}" if portal and type_id else None,
-                      "created": recs[r].get("created"), "owner": _owner_name(meta, recs[r].get("owner")),
-                      "kind": stage_name(recs[r].get("stage")) if obj != "companies" else (recs[r].get("funnel_stage") or "—"),
-                      "source": (contacts.get(ev[r]["contact"]) or {}).get("client_status") or "—", "status": detail(r)} for r in ids]
-        start = max(0, page) * PAGE
-        return {"total": len(items_all), "page": page, "pages": (len(items_all) + PAGE - 1) // PAGE, "items": items_all[start:start + PAGE], "named": True,
-                "columns": [["created", "Created"], ["owner", "Owner"], ["kind", "Stage"], ["source", "Client status"], ["status", "Detail"]]}
-    ev = _hsh_eval(raw)
-    companies = info.get("companies") or {}
-    ids = list(keep)
-    if spec.get("owner"):
-        o = spec["owner"]
-        ids = [i for i in ids if (keep[i].get("hubspot_owner_id") or "__none__") == o]
-    if spec.get("chk"):
-        ids = [i for i in ids if spec["chk"] in ev[i]["fails"]]
-    if spec.get("st"):
-        ids = [i for i in ids if (keep[i].get("client_status") or "Blank") == spec["st"]]
-    fld = spec.get("fld")
-    if fld:
-        ids = [i for i in ids if fld in ev[i]["diffs"]]
-    labels = {f: l for f, l, _ in hs_health.COMPARE}
-
-    def detail(i):
-        c, e = keep[i], ev[i]
-        if fld:
-            a, b = e["diffs"][fld]
-            a = ";".join(a) if isinstance(a, list) else a
-            return f"Sheet: {a or '—'} · HubSpot: {b or '—'}"
-        k = spec.get("chk")
-        comp = companies.get((c.get("companies") or [None])[0] or "", {})
-        if k == "name_mismatch":
-            return f"Verified: {c.get('verified_company_name')} · Company: {comp.get('name') or '—'}"
-        if k == "owner_mismatch":
-            return f"Contact: {_owner_name(meta, c.get('hubspot_owner_id'))} · Company: {_owner_name(meta, comp.get('owner'))}"
-        if k == "sheet_diff":
-            return ", ".join(labels[f] for f in e["diffs"])
-        if k in ("dup_kyc", "bad_kyc"):
-            return f"KYC ID {c.get('kyc_id')}"
-        if k == "dup_client":
-            return f"Client ID {str(c.get('client_id')).split('.')[0]}"
-        if k in ("many_companies", "many_deals", "many_csm"):
-            return f"{len(c.get('companies') or [])} companies · {len(c.get('deals') or [])} deals · {len(c.get('csm') or [])} CSM"
-        return f"KYC ID {c.get('kyc_id')}"
-
-    def sheet_cell(i):
-        r = ev[i]["row"]
-        if not r:
-            return "—"
-        u = sd.sheet_row_url(r)
-        return {"text": f"{r:,}", "url": u} if u else {"text": f"{r:,}"}
-    deals, csms = info.get("deals") or {}, info.get("csms") or {}
-    sheet_by_hs = {}
-    for r in (raw.get("signups") or {}).get("rows") or []:
-        if r.get("hs_id"):
-            sheet_by_hs.setdefault(r["hs_id"], r)
-
-    def deal_stage(i):
-        st = [hs_health.DEAL_STAGES.get(deals[d]["stage"], "Other pipeline") for d in keep[i].get("deals") or [] if d in deals]
-        return " · ".join(st) if st else ("Other pipeline" if keep[i].get("deals") else "No deal")
-
-    def csm_stage(i):
-        lst = keep[i].get("csm")
-        if lst is None:
-            return "—"
-        st = [hs_health.CSM_STAGES.get(csms[m]["stage"], csms[m]["stage"] or "No stage") for m in lst if m in csms]
-        return " · ".join(st) if st else ("No CSM record" if not lst else "—")
-    ids.sort(key=lambda i: keep[i].get("createdate") or "", reverse=True)
-    items_all = [{"id": i, "created": keep[i].get("createdate"), "owner": _owner_name(meta, keep[i].get("hubspot_owner_id")),
-                  "kind": keep[i].get("client_status") or "—", "source": keep[i].get("funnel_stage") or "—",
-                  "deal": deal_stage(i), "csm": csm_stage(i), "lt_hs": keep[i].get("last_transaction_date") or "—",
-                  "lt_sheet": (sheet_by_hs.get(i) or {}).get("last_transaction_date") or "—", "row": sheet_cell(i)} for i in ids]
+        items_all = [{"id": r, "name": recs[r].get("name") or f"CSM record {r}", "url": url(r), "created": recs[r].get("created"), "owner": _owner_name(meta, recs[r].get("owner")),
+                      "cid": recs[r].get("client_id") or "—", "stage": hs_health.CSM_STAGES.get(recs[r].get("stage"), recs[r].get("stage") or "—"), "should": exp_text(r),
+                      "kyb": recs[r].get("kyb") or "—", "tier": recs[r].get("tier") or "—", "capital": recs[r].get("capital"), "tpv": recs[r].get("tpv"),
+                      "spend": _spend_label(recs[r].get("spend_band")), "deals": recs[r].get("n_deals", "—"), "comps": recs[r].get("n_companies", "—"),
+                      "cons": recs[r].get("n_contacts", "—"), "acts": recs[r].get("n_activities", "—")} for r in ids]
+        cols = [["owner", "Owner"], ["cid", "Client ID"], ["stage", "Stage"], ["should", "Should be in"], ["kyb", "KYB status"], ["tier", "Client tier"], ["capital", "CR capital", "sar"],
+                ["tpv", "Monthly TPV", "sar"], ["spend", "Expected spend"], ["deals", "Deals", "n"], ["comps", "Companies", "n"], ["cons", "Contacts", "n"], ["acts", "Activities", "n"]]
+        note = "Sorted by Monthly TPV, largest first."
     start = max(0, page) * PAGE
-    return {"total": len(items_all), "page": page, "pages": (len(items_all) + PAGE - 1) // PAGE, "items": items_all[start:start + PAGE],
-            "columns": [["created", "Created"], ["owner", "Owner"], ["kind", "Client status"], ["source", "Funnel stage"], ["deal", "Deal stage"],
-                        ["csm", "CSM stage"], ["lt_hs", "Last transaction (HubSpot)"], ["lt_sheet", "Last transaction (sheet)"], ["row", "Sheet row"]]}
+    out = {"total": len(items_all), "page": page, "pages": (len(items_all) + PAGE - 1) // PAGE, "items": items_all[start:start + PAGE], "named": True, "columns": cols}
+    if note:
+        out.update(note=note, sorted=True)
+    return out
+
 
 # ---------------------------------------------------------------- shared
 def _label(preset, verb):
