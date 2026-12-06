@@ -421,10 +421,10 @@ def create_app(start_sync=True):
     @app.post("/api/hs-list/<dash>")
     @login_required
     def hs_list(dash):
-        """Creates or refreshes the HubSpot list behind a HubSpot health number, and returns its link."""
+        """Creates or refreshes the HubSpot list behind a HubSpot health or CSM number, and returns its link."""
         import dashboards as dmod
         import hs_lists
-        if dash != "hsh":
+        if dash not in ("hsh", "csm"):
             abort(404)
         if not auth.can_export(g.user):
             return jsonify(error="You don’t have permission to create HubSpot lists. Ask an admin for list access."), 403
@@ -436,11 +436,23 @@ def create_app(start_sync=True):
         with EXPORT_LOCK:
             saved, dmod.PAGE = dmod.PAGE, 10 ** 7
             try:
-                out = dmod.hsh_drill(raw, args, {str(k): str(v) for k, v in spec.items()}, 0, g.cfg)
+                if dash == "hsh":
+                    out = dmod.hsh_drill(raw, args, {str(k): str(v) for k, v in spec.items()}, 0, g.cfg)
+                else:  # CSM: exactly the CSM records behind the number, as a static list (no names needed)
+                    sp = {str(k): str(v) for k, v in spec.items()}
+                    out = (csm_tpv_drill(raw, args, sp, 0, g.cfg) if spec.get("tpv") else
+                           csm_atx_drill(raw, args, sp, 0, g.cfg) if spec.get("atx") else drill(dash, raw, args, sp, 0, g.cfg))
             finally:
                 dmod.PAGE = saved
         ids = [i["id"] for i in out["items"]]
-        type_id, title, filters = dmod.hsh_list_plan(raw, args, {str(k): str(v) for k, v in spec.items()}, g.cfg, ids)
+        if dash == "hsh":
+            type_id, title, filters = dmod.hsh_list_plan(raw, args, {str(k): str(v) for k, v in spec.items()}, g.cfg, ids)
+        else:
+            import re as _re
+            label = _re.sub(r"\s+", " ", request.args.get("title", "") or "")[:150].strip() or "records"
+            type_id, title, filters = raw["meta"].get("csm_type") or g.cfg.get("csm_type_id"), f"CSM {({'tpv': 'TPV', 'atx': 'Auth & Transactions'}.get(args.get('_tab')) or (args.get('_tab') or '').capitalize())} – {label}".replace("  ", " "), None
+            if not ids:
+                return jsonify(error="There are no records in this list."), 400
         if filters is None and len(ids) > 100_000:
             return jsonify(error="That’s more than 100,000 records, too many for a static list. Narrow it with the filters first."), 400
         try:

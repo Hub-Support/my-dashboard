@@ -527,13 +527,13 @@
     };
     panel.exp.hidden = root.dataset.export !== '1';  // only people allowed to export see the button
     panel.hslNote.textContent = '';
-    panel.hsl.hidden = !(dash === 'hsh' && root.dataset.export === '1' && !spec.adm);
+    panel.hsl.hidden = !(['hsh', 'csm'].includes(dash) && root.dataset.export === '1' && !spec.adm);
     panel.hsl.disabled = false;
     panel.hsl.onclick = async () => {
       const win = window.open('', '_blank');  // opened now, so the browser doesn’t block it after the wait
       panel.hsl.disabled = true; panel.hslNote.textContent = 'Creating the list in HubSpot…';
       try {
-        const q = new URLSearchParams(params); q.set('d', JSON.stringify(spec)); q.set('_tab', section);
+        const q = new URLSearchParams(params); q.set('d', JSON.stringify(spec)); q.set('_tab', section); q.set('title', title);
         const r = await fetch(`/api/hs-list/${encodeURIComponent(dash)}?${q}`, { method: 'POST', headers: { 'X-CSRF-Token': document.querySelector('meta[name="csrf"]').content } });
         const j = await r.json();
         if (!r.ok || !j.url) throw new Error(j.error || 'HubSpot didn’t create the list.');
