@@ -83,7 +83,8 @@ class HubSpot:
                 j = self.call("GET", "/crm/v3/owners/", params=params)
                 for o in j.get("results", []):
                     name = " ".join(x for x in (o.get("firstName"), o.get("lastName")) if x) or o.get("email", "").split("@")[0] or str(o["id"])
-                    out[str(o["id"])] = {"name": name, "teams": [str(t["id"]) for t in o.get("teams", [])], "user": str(o.get("userId") or "")}
+                    out[str(o["id"])] = {"name": name, "teams": [str(t["id"]) for t in o.get("teams", [])], "user": str(o.get("userId") or ""),
+                                         "email": (o.get("email") or "").strip().lower()}
                 after = j.get("paging", {}).get("next", {}).get("after")
                 if not after:
                     break

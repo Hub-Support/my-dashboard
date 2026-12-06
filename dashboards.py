@@ -334,7 +334,7 @@ def compute_sdr(raw, args, today, cfg):
                     {"label": "Untouched", "value": groups["untouched"], "note": "No call, email, note or WhatsApp by the SDR team", "tone": "warn", "drill": D(group="untouched"),
                      "help": "Leads with no call, email, note or WhatsApp by anyone in the SDR team, no meeting, and not in Follow up or Disqualified."},
                     {"label": "In progress", "value": groups["progress"], "note": "Called, emailed, noted or WhatsApped by the SDR team", "drill": D(group="progress"),
-                     "help": "Leads with at least one call, email, note or WhatsApp by the SDR team, but no meeting yet and not in Follow up or Disqualified."},
+                     "help": "Leads with at least one call, one-to-one email (no sequence or automation), note or WhatsApp by the SDR team, but no meeting yet and not in Follow up or Disqualified."},
                     {"label": "Demo booked", "value": groups["demo"], "note": "Meeting logged before the deal was created", "tone": "ok", "drill": D(group="demo"),
                      "help": "Leads with a meeting logged before their first deal was created (or with no deal yet), and not in Follow up or Disqualified."},
                     {"label": "Follow up", "value": groups["followup"], "note": "Status Follow Up, or deal in Demo Scheduled / No Show", "drill": D(group="followup"),

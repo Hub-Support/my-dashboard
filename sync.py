@@ -209,6 +209,7 @@ class Store:
                 since = {"sdr": cutoff, "bdm": cutoff, "csm": cutoff}
                 dates = {"sdr": "lastmodifieddate", "bdm": "hs_lastmodifieddate", "csm": "hs_lastmodifieddate"}
                 data = {k: dict(self.raw.get(k, {})) for k in ("sdr", "bdm", "csm", "mkt", "company_tier", "unknown_daily", "seq_emails", "meetings", "deal_contacts", "tpl_subject", "wa_threads", "wa_groups", "adm", "signups", "hsh", "tpv", "sdr_acts")}
+                data["sdr_acts_v"] = self.raw.get("sdr_acts_v")
 
             team = cfg["teams"]
             want = set(cfg["dashboards"])
@@ -293,8 +294,11 @@ class Store:
 
             if "sdr" in want and todo("sdr_acts"):  # calls, emails, notes and WhatsApp logged by the SDR team, per contact
                 try:
+                    if data.get("sdr_acts_v") != 2:  # never read, or read before emails were limited to one-to-one: read again from the start date
+                        data["sdr_acts"] = {}
                     first = not data.get("sdr_acts")  # never read yet: read every activity since the start date, even in a changes-only pull
                     self._sdr_acts(hs, data, meta, tz, cfg, full or first, day_ms(cfg["history_start"], tz) if first else since["sdr"])
+                    data["sdr_acts_v"] = 2
                     meta["sdr_act_error"] = None
                 except HubSpotError as e:  # a missing scope must not stop the rest of the pull
                     log.error("SDR activities: %s", e)
@@ -480,6 +484,7 @@ class Store:
             "owners": {k: v["name"] for k, v in owners.items()},
             "owner_teams": {k: v.get("teams") or [] for k, v in owners.items()},
             "owner_users": {v["user"]: k for k, v in owners.items() if v.get("user")},
+            "owner_domains": {k: v["email"].rsplit("@", 1)[-1] for k, v in owners.items() if "@" in (v.get("email") or "")},
             "csm_teams": sorted({str(cfg["teams"].get("csm") or ""), *[str(t) for t in cfg.get("csm_admin_teams", ["94826426"])]} - {""}),
             "stages": stages,
             "pipelines": pipes,
@@ -595,7 +600,8 @@ class Store:
         acts = data.setdefault("sdr_acts", {})
         for obj, key in self.ACT_OBJECTS:
             self.set(message=f"Pulling SDR {obj}")
-            props = ["hs_createdate", "hs_timestamp", "hubspot_owner_id"] + (["hs_communication_channel_type"] if obj == "communications" else [])
+            props = ["hs_createdate", "hs_timestamp", "hubspot_owner_id"] + (["hs_communication_channel_type"] if obj == "communications" else []) + \
+                    (["hs_email_from_email", "hs_sequence_id"] if obj == "emails" else [])
 
             def handle(page, obj=obj, key=key):
                 fresh = {}
@@ -603,6 +609,11 @@ class Store:
                     p = a.get("properties") or {}
                     if obj == "communications" and (p.get("hs_communication_channel_type") or "").upper() != "WHATS_APP":
                         continue
+                    if obj == "emails":  # one-to-one only: no sequence, and sent from the SDR’s own email domain (not an automation)
+                        frm = (p.get("hs_email_from_email") or "").strip().lower()
+                        dom = (meta.get("owner_domains") or {}).get(p.get("hubspot_owner_id") or "")
+                        if p.get("hs_sequence_id") or "@" not in frm or (dom and frm.rsplit("@", 1)[-1] != dom):
+                            continue
                     day = local_day(p.get("hs_timestamp") or p.get("hs_createdate"), tz)
                     if not day or day < cfg["history_start"]:
                         continue
@@ -614,7 +625,8 @@ class Store:
                     acts.update({key + aid: v for aid, v in fresh.items() if v[3]})
 
             for i in range(0, len(owners), 100):  # HubSpot takes up to 100 values in one IN filter
-                extra = [{"propertyName": "hs_email_direction", "operator": "EQ", "value": "EMAIL"}] if obj == "emails" else []  # sent, not received
+                extra = [{"propertyName": "hs_email_direction", "operator": "EQ", "value": "EMAIL"},  # sent, not received
+                         {"propertyName": "hs_sequence_id", "operator": "NOT_HAS_PROPERTY"}] if obj == "emails" else []  # not a sequence step
                 hs.search_each(obj, [{"propertyName": "hubspot_owner_id", "operator": "IN", "values": owners[i:i + 100]}] + extra, props,
                                "hs_createdate" if full else "hs_lastmodifieddate", since_ms, handle)
 
