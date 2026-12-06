@@ -293,7 +293,8 @@ class Store:
 
             if "sdr" in want and todo("sdr_acts"):  # calls, emails, notes and WhatsApp logged by the SDR team, per contact
                 try:
-                    self._sdr_acts(hs, data, meta, tz, cfg, full, since["sdr"])
+                    first = not data.get("sdr_acts")  # never read yet: read every activity since the start date, even in a changes-only pull
+                    self._sdr_acts(hs, data, meta, tz, cfg, full or first, day_ms(cfg["history_start"], tz) if first else since["sdr"])
                     meta["sdr_act_error"] = None
                 except HubSpotError as e:  # a missing scope must not stop the rest of the pull
                     log.error("SDR activities: %s", e)
