@@ -159,12 +159,81 @@ def sdr_group(status):
     return "lost"
 
 
+# The SDR overview’s stages (each lead is in exactly one, checked top to bottom in SDR_STAGE_ORDER)
+SDR_STAGES = [("untouched", "Untouched", "warn"), ("progress", "In progress", "slate"), ("demo", "Demo booked", "ok"),
+              ("followup", "Follow up", "slate"), ("lost", "Disqualified", "silver")]
+SDR_DQ = {"nql", "not interested", "demo lost", "lost", "incomplete contact details", "third call done", "no answer", "unresponsive",
+          "exhausted", "close lost", "wrong number", "anb rejected"}
+SDR_FOLLOW_STAGES = ("demo scheduled", "no show")
+_SDR_CTX = {}
+
+
+def sdr_context(raw):
+    """Per lead: SDR-team activity types, first meeting day, and its deals (created day, stage label). Built once per pull."""
+    key = (id(raw), raw.get("synced_at"))
+    if _SDR_CTX.get("key") == key:
+        return _SDR_CTX["ctx"]
+    meta = raw.get("meta") or {}
+    leads = raw.get("sdr") or {}
+    acts = defaultdict(set)
+    for v in (raw.get("sdr_acts") or {}).values():
+        for cid in v[3]:
+            if cid in leads:
+                acts[cid].add(v[0])
+    users = meta.get("owner_users") or {}
+    sdr_owners = {o for r in leads.values() for o in [r.get("owner")] if o}  # owners of SDR leads: the SDR team
+    for t in (raw.get("wa_threads") or {}).values():  # WhatsApp sent by a person in the inbox
+        cid = t.get("contact")
+        if cid in leads and any(users.get(str(a[1])) in sdr_owners for a in t.get("agent") or []):
+            acts[cid].add("w")
+    meet = {}
+    for m in (raw.get("meetings") or {}).values():
+        for cid in m[3] or []:
+            if cid in leads and m[0] and (cid not in meet or m[0] < meet[cid]):
+                meet[cid] = m[0]
+    stages = meta.get("stages") or {}
+    deals = defaultdict(list)
+    for did, cids in (raw.get("deal_contacts") or {}).items():
+        d = (raw.get("bdm") or {}).get(did)
+        if not d:
+            continue
+        lbl = (stages.get(d.get("stage_id") or "", {}).get("label") or "").strip()
+        for cid in cids:
+            if cid in leads:
+                deals[cid].append((d.get("created"), lbl))
+    ctx = {"acts": acts, "meet": meet, "deals": deals}
+    _SDR_CTX.update(key=key, ctx=ctx)
+    return ctx
+
+
+def sdr_stage(cid, status, ctx):
+    """Disqualified (Lead Status) → Follow up (status Follow Up, or a deal in Demo Scheduled / No Show) → Demo booked
+    (a meeting logged before the lead’s first deal was created, or with no deal yet) → In progress (a call, email, note or
+    WhatsApp by the SDR team) → Untouched."""
+    t = (status or "").strip().lower()
+    if t in SDR_DQ:
+        return "lost"
+    deals = ctx["deals"].get(cid) or []
+    if t == "follow up" or any(lbl.lower().startswith(SDR_FOLLOW_STAGES) for _, lbl in deals):
+        return "followup"
+    m = ctx["meet"].get(cid)
+    if m:
+        first_deal = min((d for d, _ in deals if d), default=None)
+        if first_deal is None or m <= first_deal:
+            return "demo"
+    if ctx["acts"].get(cid):
+        return "progress"
+    return "untouched"
+
+
 def filter_sdr(raw, args, today, cfg):
     meta = raw["meta"]
     cpre, apre, filters = _date_filters(args, "", "this_month")
     crng = period(args, "cpre", cpre, today, cfg)
     arng = period(args, "apre", apre, today, cfg)
-    base = [{**r, "id": k, "group": sdr_group(r["status"])} for k, r in raw["sdr"].items() if in_range(r["created"], crng) and in_range(r["assigned"], arng)]
+    ctx = sdr_context(raw)
+    base = [{**r, "id": k, "group": sdr_stage(k, r["status"], ctx), "acts": sorted(ctx["acts"].get(k, ()))}
+            for k, r in raw["sdr"].items() if in_range(r["created"], crng) and in_range(r["assigned"], arng)]
 
     owners = Counter(r["owner"] for r in base)
     owner_opts = [_opt("", "All SDRs")] + sorted((_opt(o or "__none__", _owner_name(meta, o)) for o in owners), key=lambda x: x[1])
@@ -249,37 +318,45 @@ def compute_sdr(raw, args, today, cfg):
     team = []
     for oid, rs in per.items():
         g = Counter(r["group"] for r in rs)
-        team.append({"label": _owner_name(meta, oid), "total": len(rs), **{k: g[k] for k, *_ in SDR_GROUPS}, "resp_h": _hours(r["resp_ms"] for r in rs), "drill": D(owner=oid)})
+        team.append({"label": _owner_name(meta, oid), "total": len(rs), **{k: g[k] for k, *_ in SDR_STAGES}, "resp_h": _hours(r["resp_ms"] for r in rs), "drill": D(owner=oid)})
     team.sort(key=lambda x: -x["total"])
 
     return {
         "filters": filters,
         "summary": [("n", len(rows)), ("t", " leads were created "), ("b", _label(cpre, "created")), ("t", " and assigned "), ("b", _label(apre, "assigned")),
-                    ("t", " to the SDR team. "), ("n", groups["untouched"]), ("t", " are still untouched and "), ("n", groups["demo"]), ("t", " reached the demo stage.")],
+                    ("t", " to the SDR team. "), ("n", groups["untouched"]), ("t", " are still untouched and "), ("n", groups["demo"]), ("t", " have a demo booked.")],
         "sections": [
-            {"id": "overview", "title": "Overview", "blocks": [
+            {"id": "overview", "title": "Overview", "blocks": ([
+                {"type": "message", "tone": "error", "text": f"SDR calls, emails, notes or WhatsApp couldn’t be read from HubSpot, so In progress and Untouched may be wrong: {meta['sdr_act_error']}"}]
+                if meta.get("sdr_act_error") else []) + [
                 {"type": "tiles", "title": "Leads", "tiles": [
                     {"label": "Leads", "value": len(rows), "note": "Contacts owned by SDRs", "tone": "hero", "drill": D()},
-                    {"label": "Untouched", "value": groups["untouched"], "note": "Status New or empty", "tone": "warn", "drill": D(group="untouched")},
-                    {"label": "In progress", "value": groups["progress"], "note": "Calling, follow-up, emailed", "drill": D(group="progress")},
-                    {"label": "Demo stage", "value": groups["demo"], "note": "Booked, in demo or onboarding", "tone": "ok", "drill": D(group="demo")},
-                    {"label": "Disqualified", "value": groups["lost"], "note": "NQL, not interested, lost", "drill": D(group="lost")},
+                    {"label": "Untouched", "value": groups["untouched"], "note": "No call, email, note or WhatsApp by the SDR team", "tone": "warn", "drill": D(group="untouched"),
+                     "help": "Leads with no call, email, note or WhatsApp by anyone in the SDR team, no meeting, and not in Follow up or Disqualified."},
+                    {"label": "In progress", "value": groups["progress"], "note": "Called, emailed, noted or WhatsApped by the SDR team", "drill": D(group="progress"),
+                     "help": "Leads with at least one call, email, note or WhatsApp by the SDR team, but no meeting yet and not in Follow up or Disqualified."},
+                    {"label": "Demo booked", "value": groups["demo"], "note": "Meeting logged before the deal was created", "tone": "ok", "drill": D(group="demo"),
+                     "help": "Leads with a meeting logged before their first deal was created (or with no deal yet), and not in Follow up or Disqualified."},
+                    {"label": "Follow up", "value": groups["followup"], "note": "Status Follow Up, or deal in Demo Scheduled / No Show", "drill": D(group="followup"),
+                     "help": "Lead Status Follow Up, or an associated deal in Demo Scheduled or No Show. Not Disqualified."},
+                    {"label": "Disqualified", "value": groups["lost"], "note": "NQL, not interested, no answer, wrong number…", "drill": D(group="lost"),
+                     "help": "Lead Status NQL, Not Interested, Demo Lost, Close Lost, Incomplete Contact Details, Third Call Done, No Answer, Unresponsive, Exhausted, Wrong Number or ANB Rejected."},
                     {"label": "Avg response time", "value": resp, "fmt": "hours", "note": "HubSpot lead response time"}]},
                 {"type": "tiles", "title": "Companies", "tiles": [
                     {"label": "KA leads", "value": tiers["KA"], "note": "Company tier KA", "drill": D(tier="KA")},
                     {"label": "SMB leads", "value": tiers["SMB"], "note": "Company tier SMB", "drill": D(tier="SMB")},
                     {"label": "No tier", "value": tiers[None], "note": "No company, or tier empty", "tone": "warn", "drill": D(tier=None)}]},
-                {"type": "stack", "title": "Leads per SDR", "legend": SDR_GROUPS, "part_key": "group",
-                 "rows": [{"label": t["label"], "parts": [t[k] for k, *_ in SDR_GROUPS], "total": t["total"], "drill": t["drill"]} for t in team]},
+                {"type": "stack", "title": "Leads per SDR", "legend": SDR_STAGES, "part_key": "group",
+                 "rows": [{"label": t["label"], "parts": [t[k] for k, *_ in SDR_STAGES], "total": t["total"], "drill": t["drill"]} for t in team]},
                 {"type": "bars", "title": "Leads by lead source", "rows": _bars_drill(Counter(r["source"] for r in rows), "source", "No source")},
             ]},
             {"id": "team", "title": "By SDR", "blocks": [
-                {"type": "table", "title": "Each SDR’s leads", "columns": [["label", "SDR"], ["total", "Leads", "n", {}]] + [[k, l, "n", {"group": k}] for k, l, _ in SDR_GROUPS] + [["resp_h", "Avg response", "hours"]], "rows": team}]},
+                {"type": "table", "title": "Each SDR’s leads", "columns": [["label", "SDR"], ["total", "Leads", "n", {}]] + [[k, l, "n", {"group": k}] for k, l, _ in SDR_STAGES] + [["resp_h", "Avg response", "hours"]], "rows": team}]},
             {"id": "status", "title": "Lead status", "blocks": [
                 {"type": "bars", "title": "Every lead status", "rows": _bars_drill(Counter(r["status"] for r in rows), "status", "No status")}]},
         ],
         "notes": ["Leads are contacts whose owner’s main HubSpot team is SDRs, created in the picked create-date range and, if picked, assigned in the assign-date range.",
-                  "Untouched: New or no status. In progress: No Answer, Follow Up, First or Second Call Done, Email sent, Unresponsive, Incomplete Contact Details, Exhausted. Demo stage: Ready For Demo, Demo Booked, One or More contact in demo, Stuck in Demo, Demo Won, Onboarding in Progress, Active Customer. Disqualified: every other status.",
+                  "Each lead is in one stage, checked in this order: Disqualified (Lead Status NQL, Not Interested, Demo Lost, Close Lost, Incomplete Contact Details, Third Call Done, No Answer, Unresponsive, Exhausted, Wrong Number, ANB Rejected); Follow up (Lead Status Follow Up, or a deal in Demo Scheduled or No Show); Demo booked (a meeting logged before the first deal was created, or with no deal yet); In progress (a call, email, note or WhatsApp by the SDR team); Untouched (none of these).",
                   "Client tier comes from each contact’s first associated company."],
     }
 
@@ -3176,7 +3253,9 @@ def drill(dash, raw, args, spec, page, cfg):
     for r in rows[start:start + PAGE]:
         item = {"id": r["id"], "created": r.get("created"), "owner": _owner_name(meta, r.get("owner"))}
         if dash == "sdr":
-            item.update(status=r["status"] or "No status", source=r["source"] or "No source", tier=r["tier"] or "No tier")
+            item.update(status=r["status"] or "No status", source=r["source"] or "No source", tier=r["tier"] or "No tier",
+                        stage=dict((k, l) for k, l, _ in SDR_STAGES).get(r.get("group"), "—"),
+                        acts=", ".join({"c": "Call", "e": "Email", "n": "Note", "w": "WhatsApp"}[x] for x in r.get("acts") or []) or "None")
         elif dash == "mkt":
             item.update(status=r["status"] or "No status", source=r["source"] or "No lead source", kind=r["kind"].title(),
                         sms=r.get("sms") or "—", sms_click=r.get("sms_click") or "—", sms_sent=r.get("sms_sent") or "—",

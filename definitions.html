@@ -35,10 +35,12 @@
     <h2>SDR</h2>
     <dl>
       <dt>Leads</dt><dd>Contacts owned by the SDR team, in the picked dates.</dd>
-      <dt>Untouched</dt><dd>Lead Status is New, or empty.</dd>
-      <dt>In progress</dt><dd>No Answer, Follow Up, First Call Done, Second Call Done, Email sent, Unresponsive, Incomplete Contact Details, Exhausted.</dd>
-      <dt>Demo stage</dt><dd>Ready For Demo, Demo Booked, One or More contact in demo, Stuck in Demo, Demo Won, Onboarding in Progress, Active Customer.</dd>
-      <dt>Disqualified</dt><dd>Every other Lead Status, such as NQL, Not Interested, Wrong Number, Wrong POC, Close Lost, Demo Lost, ANB Rejected, Suspended.</dd>
+      <dt>Stages</dt><dd>Each lead is in exactly one stage, checked in this order: Disqualified, Follow up, Demo booked, In progress, Untouched.</dd>
+      <dt>Disqualified</dt><dd>Lead Status NQL, Not Interested, Demo Lost, Close Lost, Incomplete Contact Details, Third Call Done, No Answer, Unresponsive, Exhausted, Wrong Number or ANB Rejected.</dd>
+      <dt>Follow up</dt><dd>Lead Status Follow Up, or an associated deal in Demo Scheduled or No Show.</dd>
+      <dt>Demo booked</dt><dd>A meeting logged on the lead before its first deal was created, or with no deal yet.</dd>
+      <dt>In progress</dt><dd>At least one call, email sent, note or WhatsApp by someone in the SDR team (WhatsApp: logged messages, and messages sent by a person from the HubSpot inbox).</dd>
+      <dt>Untouched</dt><dd>None of the above: no SDR-team call, email, note or WhatsApp, and no meeting.</dd>
       <dt>Avg response time</dt><dd>HubSpot’s Lead response time (time to first engagement), averaged over the leads in view that have one.</dd>
       <dt>KA, SMB, No tier leads</dt><dd>The client tier of the lead’s first associated company.</dd>
     </dl>

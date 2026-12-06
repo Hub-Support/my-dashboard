@@ -238,7 +238,7 @@ def pull_whatsapp(hs, data, tz, local_day, since_iso, history_start, progress=No
                 if str(t.get("originalChannelId")) != WHATSAPP:
                     continue
                 tid = str(t["id"])
-                sent, replies = [], []
+                sent, replies, agent = [], [], []
                 mafter, mseen = None, set()
                 while True:
                     mp = {"limit": 500}
@@ -255,14 +255,16 @@ def pull_whatsapp(hs, data, tz, local_day, since_iso, history_start, progress=No
                             if day and day >= history_start:
                                 st = str((msg.get("status") or {}).get("statusType") or "").upper() or None
                                 sent.append([day, ms, grouper.assign(msg.get("text") or ""), st])
+                        elif msg.get("direction") == "OUTGOING" and by.startswith("A-") and ms:  # sent by a person in the inbox
+                            agent.append([ms, by[2:], local_day(msg.get("createdAt"), tz)])
                         elif msg.get("direction") == "INCOMING" and ms and not is_away_message(msg.get("text")):
                             replies.append(ms)
                     mafter = m.get("paging", {}).get("next", {}).get("after")
                     if not mafter or mafter in mseen:  # end, or HubSpot repeating a page
                         break
                     mseen.add(mafter)
-                if sent or tid in threads:
-                    threads[tid] = {"contact": str(t.get("associatedContactId") or "") or None, "sent": sent, "replies": sorted(replies)}
+                if sent or agent or tid in threads:
+                    threads[tid] = {"contact": str(t.get("associatedContactId") or "") or None, "sent": sent, "replies": sorted(replies), "agent": agent}
                 found += 1
                 if progress and found % 100 == 0:
                     progress(f"{found:,} WhatsApp found, {checked:,} threads checked")

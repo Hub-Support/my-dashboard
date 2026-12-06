@@ -444,7 +444,7 @@
   // ---------- list panel
   const COLS = {
     mkt: [['created', 'Created'], ['owner', 'Owner'], ['kind', 'Type'], ['source', 'Lead source'], ['status', 'Lead status'], ['sms', 'Last SMS campaign'], ['sms_sent', 'Last SMS sent'], ['sms_dlv', 'Delivery status']],
-    sdr: [['created', 'Created'], ['owner', 'SDR'], ['status', 'Lead status'], ['source', 'Lead source'], ['tier', 'Tier']],
+    sdr: [['created', 'Created'], ['owner', 'SDR'], ['stage', 'Stage'], ['status', 'Lead status'], ['acts', 'SDR activity'], ['source', 'Lead source'], ['tier', 'Tier']],
     bdm: [['created', 'Created'], ['owner', 'BDM'], ['stage', 'Stage'], ['pipeline', 'Pipeline'], ['source', 'Lead source'], ['tier', 'Tier'], ['amount', 'Amount', 'sar']],
     csm: [['owner', 'CSM'], ['stage', 'Stage'], ['tier', 'Tier'], ['client_status', 'Client status'], ['first_tx', 'First transaction'], ['last_tx', 'Last transaction'], ['capital', 'CR capital', 'sar'], ['tpv', 'Monthly TPV', 'sar']],
   };

@@ -199,7 +199,7 @@ class Store:
                 since["bdm"] = since["csm"] = since["sdr"]
                 dates = {"sdr": "createdate", "bdm": "createdate", "csm": "hs_createdate"}
                 data = {"sdr": {}, "bdm": {}, "csm": {}, "mkt": {}, "company_tier": {}, "unknown_daily": {}, "seq_emails": {}, "meetings": {}, "deal_contacts": {}, "tpl_subject": {},
-                        "wa_threads": {}, "wa_groups": {}}
+                        "wa_threads": {}, "wa_groups": {}, "sdr_acts": {}}
                 resumed = self._load_partial(scope)
                 if resumed:
                     data, prog, started = resumed["data"], resumed["prog"], resumed["started"]
@@ -208,7 +208,7 @@ class Store:
                 cutoff = self.synced_at() - 10 * 60_000
                 since = {"sdr": cutoff, "bdm": cutoff, "csm": cutoff}
                 dates = {"sdr": "lastmodifieddate", "bdm": "hs_lastmodifieddate", "csm": "hs_lastmodifieddate"}
-                data = {k: dict(self.raw.get(k, {})) for k in ("sdr", "bdm", "csm", "mkt", "company_tier", "unknown_daily", "seq_emails", "meetings", "deal_contacts", "tpl_subject", "wa_threads", "wa_groups", "adm", "signups", "hsh", "tpv")}
+                data = {k: dict(self.raw.get(k, {})) for k in ("sdr", "bdm", "csm", "mkt", "company_tier", "unknown_daily", "seq_emails", "meetings", "deal_contacts", "tpl_subject", "wa_threads", "wa_groups", "adm", "signups", "hsh", "tpv", "sdr_acts")}
 
             team = cfg["teams"]
             want = set(cfg["dashboards"])
@@ -290,6 +290,22 @@ class Store:
                     log.error("WhatsApp: %s", e)
                     meta["wa_error"] = str(e)
                 finished("whatsapp")
+
+            if "sdr" in want and todo("sdr_acts"):  # calls, emails, notes and WhatsApp logged by the SDR team, per contact
+                try:
+                    self._sdr_acts(hs, data, meta, tz, cfg, full, since["sdr"])
+                    meta["sdr_act_error"] = None
+                except HubSpotError as e:  # a missing scope must not stop the rest of the pull
+                    log.error("SDR activities: %s", e)
+                    meta["sdr_act_error"] = str(e)
+                finished("sdr_acts")
+            if "sdr" in want and "mkt" not in want and data["bdm"]:  # the SDR overview needs each lead's deals
+                need = [d for d in data["bdm"] if full or d not in data["deal_contacts"]]
+                try:
+                    for did, cids in hs.associations("deals", "contacts", need).items():
+                        data["deal_contacts"][did] = cids[:5]
+                except HubSpotError as e:
+                    log.error("Deal contacts: %s", e)
 
             if "sgn" in want:  # the signup sheet: a published tab, read in full at every pull
                 self.set(message="Reading the signup sheet")
@@ -462,6 +478,7 @@ class Store:
             "csm_name_prop": csm_name or "company_name",
             "owners": {k: v["name"] for k, v in owners.items()},
             "owner_teams": {k: v.get("teams") or [] for k, v in owners.items()},
+            "owner_users": {v["user"]: k for k, v in owners.items() if v.get("user")},
             "csm_teams": sorted({str(cfg["teams"].get("csm") or ""), *[str(t) for t in cfg.get("csm_admin_teams", ["94826426"])]} - {""}),
             "stages": stages,
             "pipelines": pipes,
@@ -564,6 +581,41 @@ class Store:
                 data["meetings"].update(mfresh)
 
         hs.search_each("meetings", [], MEETING_PROPS, "hs_createdate" if full else "hs_lastmodifieddate", since_ms, mhandle)
+
+    ACT_OBJECTS = (("calls", "c"), ("emails", "e"), ("notes", "n"), ("communications", "w"))
+
+    def _sdr_acts(self, hs, data, meta, tz, cfg, full, since_ms):
+        """Every call, email, note and logged WhatsApp message whose owner is in the SDR team, with its contacts:
+        data["sdr_acts"][type + id] = [type, owner, day, [contact ids]]. Type: c call, e email, n note, w WhatsApp."""
+        sdr_team = str(cfg["teams"].get("sdr") or "")
+        owners = sorted(o for o, teams in meta["owner_teams"].items() if sdr_team in [str(t) for t in teams])
+        if not owners:
+            return
+        acts = data.setdefault("sdr_acts", {})
+        for obj, key in self.ACT_OBJECTS:
+            self.set(message=f"Pulling SDR {obj}")
+            props = ["hs_createdate", "hs_timestamp", "hubspot_owner_id"] + (["hs_communication_channel_type"] if obj == "communications" else [])
+
+            def handle(page, obj=obj, key=key):
+                fresh = {}
+                for a in page:
+                    p = a.get("properties") or {}
+                    if obj == "communications" and (p.get("hs_communication_channel_type") or "").upper() != "WHATS_APP":
+                        continue
+                    day = local_day(p.get("hs_timestamp") or p.get("hs_createdate"), tz)
+                    if not day or day < cfg["history_start"]:
+                        continue
+                    fresh[str(a["id"])] = [key, p.get("hubspot_owner_id") or None, day, []]
+                if fresh:
+                    for aid, cids in hs.associations(obj, "contacts", list(fresh)).items():
+                        if aid in fresh:
+                            fresh[aid][3] = cids[:3]
+                    acts.update({key + aid: v for aid, v in fresh.items() if v[3]})
+
+            for i in range(0, len(owners), 100):  # HubSpot takes up to 100 values in one IN filter
+                extra = [{"propertyName": "hs_email_direction", "operator": "EQ", "value": "EMAIL"}] if obj == "emails" else []  # sent, not received
+                hs.search_each(obj, [{"propertyName": "hubspot_owner_id", "operator": "IN", "values": owners[i:i + 100]}] + extra, props,
+                               "hs_createdate" if full else "hs_lastmodifieddate", since_ms, handle)
 
     def _unknown(self, hs, data, tz, cfg, full):
         """Contacts with an empty Lead source, counted per created day (counts only, no records downloaded).
