@@ -616,6 +616,14 @@ def _tpv_series(raw, accounts, per, today, cfg, n=12):
     return out
 
 
+def _chart_from(ser, i):
+    """Index of the first period that has data, so charts start there instead of a flat run of empty periods."""
+    for n, row in enumerate(ser):
+        if row[i] is not None:
+            return min(n, len(ser) - 2)
+    return len(ser) - 2
+
+
 def _chg(a, b):
     return None if a is None or not b else round((a - b) / b * 100, 1)
 
@@ -701,8 +709,9 @@ def _tpv_period_blocks(raw, meta, accounts, per, f):
          "help": f"CSM accounts with Last {W} TPV above 0. Click to list them."},
         {"label": "Avg TPV per transacting account", "value": round(f["last"] / f["act_last"]) if f["act_last"] else None, "fmt": "sar", "note": f"Last {word}",
          "help": f"Last {word}’s TPV ÷ accounts with TPV above 0 last {word}."}]},
-        {"type": "lines", "title": f"{adj} TPV, {word} over {word} (SAR)", "labels": [T.label(k, per).replace("Week of ", "") for k, _, _ in ser],
-         "series": [{"name": "TPV (SAR)", "tone": "ok", "values": [v or 0 for _, v, _ in ser]}]}]
+        {"type": "lines", "title": f"{adj} TPV, {word} over {word} (SAR)", "labels": [T.label(k, per).replace("Week of ", "") for k, _, _ in ser[_chart_from(ser, 1):]],
+         "series": [{"name": "TPV (SAR)", "tone": "ok", "values": [v or 0 for _, v, _ in ser[_chart_from(ser, 1):]]}],
+         "help": "Starts at the first period with TPV on record; earlier periods have no history yet, so they aren’t drawn as 0."}]
     by = defaultdict(list)
     for a in accounts:
         by[a["owner"]].append(a)
@@ -899,8 +908,9 @@ def _atx_period_blocks(raw, meta, accounts, per, f, part):
              "help": f"(Last {word} − {word} before) ÷ {word} before."},
             {"label": f"Accounts transacting last {word}", "value": sum(1 for a in accounts if (a[per]["last_tx"] or 0) > 0), "drill": D(atx="last", tp=per),
              "note": f"{sum(1 for a in accounts if (a[per]['this_tx'] or 0) > 0):,} this {word} so far", "help": f"Accounts with at least one transaction last {word}. Click to list them."}]},
-            {"type": "lines", "title": f"Transactions, {word} over {word}", "labels": labels,
-             "series": [{"name": "Transactions", "tone": "slate", "values": [v or 0 for _, v, _ in ser]}]}]
+            {"type": "lines", "title": f"Transactions, {word} over {word}", "labels": labels[_chart_from(ser, 1):],
+             "series": [{"name": "Transactions", "tone": "slate", "values": [v or 0 for _, v, _ in ser[_chart_from(ser, 1):]]}],
+             "help": "Starts at the first period with transactions on record; earlier periods have no history yet."}]
         rows_ = []
         for o, as_ in by.items():
             tb = [stx.get(a["csm"], {}).get(bkey) for a in as_]
@@ -929,8 +939,9 @@ def _atx_period_blocks(raw, meta, accounts, per, f, part):
          "help": f"Last {word}’s average auth rate minus the {word} before’s, in percentage points."},
         {"label": f"Under 50% last {word}", "value": f["bands"].get("low", 0), "tone": "bad" if f["bands"].get("low") else "ok", "drill": D(atx="band", band="low", tp=per),
          "note": "Accounts", "help": f"Accounts whose auth rate last {word} was under 50%. Click to list them, lowest first."}]},
-        {"type": "lines", "max": 100, "title": f"Average auth rate, {word} over {word} (%)", "labels": labels,
-         "series": [{"name": "Auth rate (%)", "tone": "ok", "values": [v or 0 for _, _, v in ser]}]}]
+        {"type": "lines", "max": 100, "title": f"Average auth rate, {word} over {word} (%)", "labels": labels[_chart_from(ser, 2):],
+         "series": [{"name": "Auth rate (%)", "tone": "ok", "values": [v or 0 for _, _, v in ser[_chart_from(ser, 2):]]}],
+         "help": "Starts at the first period with an auth rate on record; earlier periods have no history yet."}]
     rows_ = []
     for o, as_ in by.items():
         al = _avg(a[per]["last_auth"] for a in as_)

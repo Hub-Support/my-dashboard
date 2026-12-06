@@ -403,7 +403,8 @@
       tot[b.columns[0][0]] = 'Total';
       for (const [key, , kind] of b.columns) {
         if (!sumKinds.includes(kind)) continue;
-        tot[key] = rows.reduce((a, r) => a + (Number(r[key]) || 0), 0);
+        // a column with no values at all (e.g. no history yet) totals to blank, not 0
+        tot[key] = rows.some((r) => r[key] !== null && r[key] !== undefined && r[key] !== '') ? rows.reduce((a, r) => a + (Number(r[key]) || 0), 0) : null;
         if (kind === 'sbar') {
           const parts = rows.filter((r) => Array.isArray(r[key + '_parts']));
           if (parts.length) tot[key + '_parts'] = parts[0][key + '_parts'].map((_, i) => parts.reduce((a, r) => a + (r[key + '_parts'][i] || 0), 0));
