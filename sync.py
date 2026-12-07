@@ -93,6 +93,20 @@ def num(v):
         return 0.0
 
 
+DEMO_STAGES = (("demo scheduled", "booked"), ("no show", "noshow"), ("demo delivered", "delivered"))
+
+
+def demo_stage_props(stages):
+    """HubSpot’s “date entered stage” property for every Demo Scheduled, No Show and Demo Delivered stage: {property: key}."""
+    out = {}
+    for sid, st in stages.items():
+        lbl = (st.get("label") or "").strip().lower()
+        for start, key in DEMO_STAGES:
+            if lbl.startswith(start):
+                out[f"hs_v2_date_entered_{sid}"] = key
+    return out
+
+
 class Store:
     def __init__(self):
         self.lock = threading.Lock()
@@ -212,6 +226,7 @@ class Store:
                 data = {k: dict(self.raw.get(k, {})) for k in ("sdr", "bdm", "csm", "mkt", "company_tier", "unknown_daily", "seq_emails", "meetings", "deal_contacts", "tpl_subject", "wa_threads", "wa_groups", "adm", "signups", "hsh", "tpv", "sdr_acts")}
                 data["sdr_acts_v"] = self.raw.get("sdr_acts_v")
                 data["meetings_v"] = self.raw.get("meetings_v")
+                data["bdm_v"] = self.raw.get("bdm_v")
 
             team = cfg["teams"]
             want = set(cfg["dashboards"])
@@ -354,8 +369,12 @@ class Store:
 
             if "bdm" in want and todo("bdm"):
                 self.set(message="Pulling BDM deals")
-                hs.search_each("deals", [{"propertyName": "hubspot_team_id", "operator": "EQ", "value": team["bdm"]}], BDM_PROPS, dates["bdm"], since["bdm"],
-                               lambda page: self._bdm(page, data, meta, tz, cfg))
+                entered = demo_stage_props(meta["stages"])
+                again = data.get("bdm_v") != 2  # stage-entered dates are new: read every deal once more from the start date
+                hs.search_each("deals", [{"propertyName": "hubspot_team_id", "operator": "EQ", "value": team["bdm"]}], BDM_PROPS + sorted(entered),
+                               "createdate" if again else dates["bdm"], day_ms(cfg["history_start"], tz) if again else since["bdm"],
+                               lambda page: self._bdm(page, data, meta, tz, cfg, entered))
+                data["bdm_v"] = 2
                 finished("bdm")
 
             if "csm" in want and todo("csm"):
@@ -701,7 +720,7 @@ class Store:
                 "optout11": str(p.get(ONE_TO_ONE_OPTOUT) or "").lower() == "true",
             }
 
-    def _bdm(self, got, data, meta, tz, cfg):
+    def _bdm(self, got, data, meta, tz, cfg, entered=None):
         for d in got:
             p = d.get("properties") or {}
             created = local_day(p.get("createdate"), tz)
@@ -722,7 +741,19 @@ class Store:
                 "amount": num(p.get("amount")) if cfg["include_amounts"] else 0,
                 "won": bool(stage.get("won")),
                 "lost": bool(stage.get("closed")) and not stage.get("won"),
+                "co_id": co,
+                "entered": self._entered(p, entered or {}, tz),
             }
+
+    @staticmethod
+    def _entered(p, entered, tz):
+        """{"booked" | "noshow" | "delivered": first day the deal entered Demo Scheduled / No Show / Demo Delivered}."""
+        out = {}
+        for prop, key in entered.items():
+            day = local_day(p.get(prop), tz)
+            if day and (key not in out or day < out[key]):
+                out[key] = day
+        return out
 
     def _csm(self, got, data, meta, tz, cfg):
         for r in got:

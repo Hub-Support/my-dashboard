@@ -568,13 +568,199 @@ def sdr_meet_drill(raw, args, spec, page, cfg):
                         ["link", "Meeting link"], ["sdrc", "SDR demo"], ["before", "Before a deal"], ["deal", "First deal created"], ["dstage", "Deal stage now"]]}
 
 
+# ---------------------------------------------------------------- SDR overview: what the SDR team did in a period
+SDR_OV = [("leads", "Leads assigned", "slate"), ("calls", "Calls", "slate"), ("emails", "Emails", "slate"), ("wa", "WhatsApp", "slate"),
+          ("notes", "Notes", "slate"), ("meet", "Demo meetings booked", "ok"), ("booked", "Demos scheduled", "slate"),
+          ("noshow", "No show", "bad"), ("delivered", "Demos delivered", "ok")]
+SDR_OV_HELP = {
+    "leads": "Contacts owned by the SDR, counted on the day they were assigned to them (created day if there’s no assign date).",
+    "calls": "Calls logged by the SDR, on the call’s date.",
+    "emails": "One-to-one emails the SDR sent from their own email domain, on the send date. Sequence and automated emails aren’t counted.",
+    "wa": "WhatsApp: messages logged on contacts, and messages the SDR sent from the HubSpot inbox. Counted once per contact per day.",
+    "notes": "Notes the SDR wrote, on the note’s date.",
+    "meet": "SDR demo meetings (Partnership Kickoff & Product Demo: Darbpay; Demo: Partnership Kickoff - SMB / KA; Meeting - Exploring Darb; Darb Expense Management Meeting; Darb Smart Solutions…) on the day they were booked, credited to the SDR who owns or logged them.",
+    "booked": "Deals that entered Demo Scheduled in the period, credited to the deal’s contact owner (the SDR).",
+    "noshow": "Deals that entered No Show in the period, credited to the deal’s contact owner (the SDR).",
+    "delivered": "Deals that entered Demo Delivered in the period, credited to the deal’s contact owner (the SDR).",
+}
+_OV_CACHE = {}
+
+
+def sdr_events(raw, cfg):
+    """Every SDR event as (metric, day, owner, record id). Leads/activities/meetings point at contacts, demo stages at deals."""
+    key = (id(raw), raw.get("synced_at"))
+    if _OV_CACHE.get("key") == key:
+        return _OV_CACHE["ev"], _OV_CACHE["sdrs"]
+    meta = raw["meta"]
+    leads = raw.get("sdr") or {}
+    sdrs = _sdr_owner_ids(meta, cfg) | {r.get("owner") for r in leads.values() if r.get("owner")}
+    ev = []
+    for cid, r in leads.items():
+        ev.append(("leads", r.get("assigned") or r.get("created"), r.get("owner"), cid))
+    wa_seen = set()
+    for v in (raw.get("sdr_acts") or {}).values():
+        t, owner, day, cids = v[0], v[1], v[2], v[3]
+        if t == "w":
+            k = (owner, cids[0] if cids else None, day)
+            if k in wa_seen:
+                continue
+            wa_seen.add(k)
+        ev.append(({"c": "calls", "e": "emails", "n": "notes", "w": "wa"}[t], day, owner, cids[0] if cids else None))
+    users = meta.get("owner_users") or {}
+    for t in (raw.get("wa_threads") or {}).values():
+        for a in t.get("agent") or []:
+            owner = users.get(str(a[1]))
+            day = a[2] if len(a) > 2 else None
+            k = (owner, t.get("contact"), day)
+            if owner in sdrs and day and k not in wa_seen:
+                wa_seen.add(k)
+                ev.append(("wa", day, owner, t.get("contact")))
+    for m in (raw.get("meetings") or {}).values():
+        if m[3] and _meeting_link(meta, m)[0] == "sdr":
+            owner, creator = (m[5] if len(m) > 5 else None), (m[6] if len(m) > 6 else None)
+            booker = creator if creator in sdrs else owner if owner in sdrs else "__rr__"
+            ev.append(("meet", m[0], booker, m[3][0]))
+    dc = raw.get("deal_contacts") or {}
+    for did, d in (raw.get("bdm") or {}).items():
+        ent = d.get("entered") or {}
+        if not ent:
+            continue
+        owner = d.get("co_id") if d.get("co_id") in sdrs else next((leads[c]["owner"] for c in dc.get(did, []) if c in leads), None)
+        for k, day in ent.items():
+            ev.append((k, day, owner, did))
+    _OV_CACHE.update(key=key, ev=ev, sdrs=sdrs)
+    return ev, sdrs
+
+
+def _prev_range(preset, rng, today):
+    """The period to compare with: the same stretch of the previous week/month/year (so far, for a period in progress)."""
+    a, b = rng
+    if preset in ("today", "yesterday"):
+        return a - timedelta(days=1), a
+    if preset in ("this_week", "last_week"):
+        pa = a - timedelta(days=7)
+    elif preset in ("this_month", "last_month"):
+        pa = (a - timedelta(days=1)).replace(day=1)
+    elif preset in ("this_year", "last_year"):
+        pa = a.replace(year=a.year - 1)
+    else:
+        return a - (b - a), a
+    if preset.startswith("this_"):  # only as far into the previous period as we are into this one
+        return pa, pa + (min(b, today + timedelta(days=1)) - a)
+    return pa, a
+
+
+def _sdr_overview(raw, args, today, cfg):
+    meta = raw["meta"]
+    ev, sdrs = sdr_events(raw, cfg)
+    opts = [o for o in date_options("") if o[0] != "any"]
+    opts = [[k, l.strip().capitalize()] for k, l in opts]
+    pre = args.get("ppre") if args.get("ppre") in {o[0] for o in opts} else "this_week"
+    rng = period(args, "ppre", pre, today, cfg) or date_range("this_week", today, cfg["week_starts_on"])
+    prng = _prev_range(pre, rng, today)
+    pick = picked(args, "sdrs")
+    owners = sorted(sdrs, key=lambda o: _owner_name(meta, o))
+    filters = [{"key": "sdrs", "label": "SDR", "options": [_opt("", "All SDRs")] + [_opt(o, _owner_name(meta, o)) for o in owners],
+                "value": pick, "multi": True, "tabs": ["overview"]},
+               date_filter("ppre", "Period", opts, pre, args, tabs=["overview"])]
+    want = set(pick) if pick else sdrs
+    cur, prev = defaultdict(Counter), Counter()
+    for m, day, owner, _ in ev:
+        if owner not in want or not day:
+            continue
+        if in_range(day, rng):
+            cur[owner][m] += 1
+        elif in_range(day, prng):
+            prev[m] += 1
+    tot = Counter()
+    for c in cur.values():
+        tot.update(c)
+    O = lambda **kw: D(ov="1", **kw)
+    plabel = {"today": "yesterday", "yesterday": "the day before", "this_week": "same point last week", "last_week": "the week before",
+              "this_month": "same point last month", "last_month": "the month before", "this_year": "same point last year",
+              "last_year": "the year before"}.get(pre, "the previous period")
+
+    def note(k):
+        p, c = prev[k], tot[k]
+        if not p:
+            return f"{p:,} {plabel}"
+        ch = round(100 * (c - p) / p)
+        return f"{'+' if ch >= 0 else ''}{ch}% vs {p:,} {plabel}"
+
+    shown = tot["noshow"] + tot["delivered"]
+    tiles = [{"label": l, "value": tot[k], "drill": O(m=k), "note": note(k), "help": SDR_OV_HELP[k],
+              "tone": "hero" if k == "meet" else ("ok" if k == "delivered" else "bad" if k == "noshow" else None)} for k, l, _ in SDR_OV]
+    tiles.append({"label": "Demo show-up rate", "value": round(100 * tot["delivered"] / shown, 1) if shown else None, "fmt": "pct",
+                  "note": "Delivered ÷ (delivered + no show)", "help": "Of the deals that reached Demo Delivered or No Show in the period, the share delivered."})
+    table = [{"label": _owner_name(meta, o), **{k: cur[o][k] for k, *_ in SDR_OV}, "drill": O(own=o)} for o in want if sum(cur[o].values())]
+    table.sort(key=lambda r: (-r["meet"], -r["calls"], r["label"]))
+    if table:
+        table.append({"label": "Total", "_total": True, **{k: tot[k] for k, *_ in SDR_OV}})
+    # trend: by day for up to 31 days, by week up to 26 weeks, else by month
+    days = (rng[1] - rng[0]).days
+    unit = "day" if days <= 31 else "week" if days <= 26 * 7 else "month"
+
+    def bucket(day):
+        d = date.fromisoformat(day)
+        return d if unit == "day" else _week_start(d, cfg) if unit == "week" else d.replace(day=1)
+    last = min(rng[1], today + timedelta(days=1))  # don’t draw days that haven’t happened yet
+    buckets = sorted({bucket((rng[0] + timedelta(days=i)).isoformat()) for i in range(max(1, (last - rng[0]).days))})
+    tr = defaultdict(Counter)
+    for m, day, owner, _ in ev:
+        if owner in want and day and in_range(day, rng):
+            tr[m][bucket(day)] += 1
+    fmtb = (lambda d: d.strftime("%a %d")) if unit == "day" else (lambda d: d.strftime("%d %b")) if unit == "week" else (lambda d: d.strftime("%b %Y"))
+    blocks = [
+        {"type": "tiles", "title": "What the SDR team did", "tiles": tiles},
+        {"type": "table", "title": "By SDR", "columns": [["label", "SDR"]] + [[k, l, "n", {"m": k}] for k, l, _ in SDR_OV], "rows": table,
+         "help_cols": {l: SDR_OV_HELP[k] for k, l, _ in SDR_OV}},
+        {"type": "lines", "title": f"Activity by {unit}", "labels": [fmtb(b) for b in buckets],
+         "series": [{"name": l, "tone": t, "values": [tr[k][b] for b in buckets]} for k, l, t in
+                    (("calls", "Calls", "slate"), ("emails", "Emails", "warn"), ("wa", "WhatsApp", "ok"), ("notes", "Notes", "silver"))]},
+        {"type": "lines", "title": f"Demos by {unit}", "labels": [fmtb(b) for b in buckets],
+         "series": [{"name": l, "tone": t, "values": [tr[k][b] for b in buckets]} for k, l, t in
+                    (("meet", "Demo meetings booked", "slate"), ("booked", "Demos scheduled", "warn"), ("noshow", "No show", "bad"), ("delivered", "Demos delivered", "ok"))]},
+    ]
+    if meta.get("sdr_act_error"):
+        blocks.insert(0, {"type": "message", "tone": "error", "text": f"SDR calls, emails, notes or WhatsApp couldn’t be read from HubSpot: {meta['sdr_act_error']}"})
+    if raw.get("bdm") and not any(d.get("entered") is not None for d in raw["bdm"].values()):
+        blocks.insert(0, {"type": "message", "tone": "warn", "text": "Demo stage dates are read on the next pull. Until then Demos scheduled, No show and Demos delivered show 0."})
+    who = "the SDR team" if not pick else ", ".join(_owner_name(meta, o) for o in pick[:3]) + ("…" if len(pick) > 3 else "")
+    summary = [("t", f"{'The SDR team' if not pick else who}: "), ("n", tot["calls"]), ("t", " calls, "), ("n", tot["emails"]), ("t", " emails, "),
+               ("n", tot["meet"]), ("t", " demo meetings booked and "), ("n", tot["delivered"]), ("t", " demos delivered "), ("b", _label(pre, "")), ("t", ".")]
+    return {"id": "overview", "title": "Overview", "blocks": blocks}, filters, summary, rng
+
+
+def sdr_ov_drill(raw, args, spec, page, cfg):
+    """The records behind a number on the SDR Overview: contacts for leads, activities and meetings; deals for demo stages."""
+    today = datetime.now(ZoneInfo(cfg["timezone"])).date()
+    meta = raw["meta"]
+    _, _, _, rng = _sdr_overview(raw, args, today, cfg)
+    ev, sdrs = sdr_events(raw, cfg)
+    pick = picked(args, "sdrs")
+    want = {spec["own"]} if spec.get("own") else (set(pick) if pick else sdrs)
+    metric = spec.get("m")
+    rows = [e for e in ev if e[2] in want and e[1] and in_range(e[1], rng) and (not metric or e[0] == metric) and e[3]]
+    rows.sort(key=lambda e: e[1], reverse=True)
+    labels = {k: l for k, l, _ in SDR_OV}
+    items = [{"id": e[3], "day": e[1], "what": labels[e[0]], "sdr": _owner_name(meta, e[2]), "kind": "deal" if e[0] in ("booked", "noshow", "delivered") else "contact"}
+             for e in rows]
+    start = max(0, page) * PAGE
+    return {"total": len(items), "page": page, "pages": (len(items) + PAGE - 1) // PAGE, "items": items[start:start + PAGE], "sorted": True,
+            "note": "Newest first. Demo stages list deals; everything else lists contacts.",
+            "columns": [["day", "Date"], ["what", "What"], ["sdr", "SDR"]]}
+
+
 def compute_sdr(raw, args, today, cfg):
     meta = raw["meta"]
     rows, filters, cpre, apre = filter_sdr(raw, args, today, cfg)
     for f in filters:
         f["hide_tabs"] = ["meetings"]
     meet_sec, meet_filters, meet_summary = _sdr_meetings_section(raw, args, today, cfg)
-    filters = filters + meet_filters
+    ov_sec, ov_filters, ov_summary, _ = _sdr_overview(raw, args, today, cfg)
+    for f in filters:
+        f["hide_tabs"] = ["meetings", "overview"]
+    filters = ov_filters + filters + meet_filters
     groups = Counter(r["group"] for r in rows)
     tiers = Counter(r["tier"] for r in rows)
     resp = _hours(r["resp_ms"] for r in rows)
@@ -592,38 +778,16 @@ def compute_sdr(raw, args, today, cfg):
         "summary": [("n", len(rows)), ("t", " leads were created "), ("b", _label(cpre, "created")), ("t", " and assigned "), ("b", _label(apre, "assigned")),
                     ("t", " to the SDR team. "), ("n", groups["untouched"]), ("t", " are still untouched and "), ("n", groups["demo"]), ("t", " have a demo booked.")],
         "sections": [
-            {"id": "overview", "title": "Overview", "blocks": ([
-                {"type": "message", "tone": "error", "text": f"SDR calls, emails, notes or WhatsApp couldn’t be read from HubSpot, so In progress and Untouched may be wrong: {meta['sdr_act_error']}"}]
-                if meta.get("sdr_act_error") else []) + [
-                {"type": "tiles", "title": "Leads", "tiles": [
-                    {"label": "Leads", "value": len(rows), "note": "Contacts owned by SDRs", "tone": "hero", "drill": D()},
-                    {"label": "Untouched", "value": groups["untouched"], "note": "No call, email, note or WhatsApp by the SDR team", "tone": "warn", "drill": D(group="untouched"),
-                     "help": "Leads with no call, email, note or WhatsApp by anyone in the SDR team, no meeting, and not in Follow up or Disqualified."},
-                    {"label": "In progress", "value": groups["progress"], "note": "Called, emailed, noted or WhatsApped by the SDR team", "drill": D(group="progress"),
-                     "help": "Leads with at least one call, one-to-one email (no sequence or automation), note or WhatsApp by the SDR team, but no meeting yet and not in Follow up or Disqualified."},
-                    {"label": "Demo booked", "value": groups["demo"], "note": "Meeting logged before the deal was created", "tone": "ok", "drill": D(group="demo"),
-                     "help": "Leads with a meeting logged before their first deal was created (or with no deal yet), and not in Follow up or Disqualified."},
-                    {"label": "Follow up", "value": groups["followup"], "note": "Status Follow Up, or deal in Demo Scheduled / No Show", "drill": D(group="followup"),
-                     "help": "Lead Status Follow Up, or an associated deal in Demo Scheduled or No Show. Not Disqualified."},
-                    {"label": "Disqualified", "value": groups["lost"], "note": "NQL, not interested, no answer, wrong number…", "drill": D(group="lost"),
-                     "help": "Lead Status NQL, Not Interested, Demo Lost, Close Lost, Incomplete Contact Details, Third Call Done, No Answer, Unresponsive, Exhausted, Wrong Number or ANB Rejected."},
-                    {"label": "Avg response time", "value": resp, "fmt": "hours", "note": "HubSpot lead response time"}]},
-                {"type": "tiles", "title": "Companies", "tiles": [
-                    {"label": "KA leads", "value": tiers["KA"], "note": "Company tier KA", "drill": D(tier="KA")},
-                    {"label": "SMB leads", "value": tiers["SMB"], "note": "Company tier SMB", "drill": D(tier="SMB")},
-                    {"label": "No tier", "value": tiers[None], "note": "No company, or tier empty", "tone": "warn", "drill": D(tier=None)}]},
-                {"type": "stack", "title": "Leads per SDR", "legend": SDR_STAGES, "part_key": "group",
-                 "rows": [{"label": t["label"], "parts": [t[k] for k, *_ in SDR_STAGES], "total": t["total"], "drill": t["drill"]} for t in team]},
-                {"type": "bars", "title": "Leads by lead source", "rows": _bars_drill(Counter(r["source"] for r in rows), "source", "No source")},
-            ]},
+            ov_sec,
             {"id": "team", "title": "By SDR", "blocks": [
                 {"type": "table", "title": "Each SDR’s leads", "columns": [["label", "SDR"], ["total", "Leads", "n", {}]] + [[k, l, "n", {"group": k}] for k, l, _ in SDR_STAGES] + [["resp_h", "Avg response", "hours"]], "rows": team}]},
             {"id": "status", "title": "Lead status", "blocks": [
                 {"type": "bars", "title": "Every lead status", "rows": _bars_drill(Counter(r["status"] for r in rows), "status", "No status")}]},
             meet_sec,
         ],
-        "summary_by_tab": {"meetings": meet_summary},
-        "notes": ["Leads are contacts whose owner’s main HubSpot team is SDRs, created in the picked create-date range and, if picked, assigned in the assign-date range.",
+        "summary_by_tab": {"meetings": meet_summary, "overview": ov_summary},
+        "notes": ["Overview: every number is counted on its own date (assigned, call, email, meeting booked, deal entered the stage) inside the picked period, for the picked SDRs. Other tabs use the lead create and assign dates.",
+                  "Leads are contacts whose owner’s main HubSpot team is SDRs, created in the picked create-date range and, if picked, assigned in the assign-date range.",
                   "Each lead is in one stage, checked in this order: Disqualified (Lead Status NQL, Not Interested, Demo Lost, Close Lost, Incomplete Contact Details, Third Call Done, No Answer, Unresponsive, Exhausted, Wrong Number, ANB Rejected); Follow up (Lead Status Follow Up, or a deal in Demo Scheduled or No Show); Demo booked (a meeting logged before the first deal was created, or with no deal yet); In progress (a call, email, note or WhatsApp by the SDR team); Untouched (none of these).",
                   "Client tier comes from each contact’s first associated company."],
     }

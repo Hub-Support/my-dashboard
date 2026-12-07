@@ -21,7 +21,7 @@ import auth
 import cf_access
 from hubspot_client import HubSpot, HubSpotError
 import cadence
-from dashboards import DASHBOARDS, PAGE, adm_drill, cad_drill, sgn_drill, hsh_drill, csm_tpv_drill, csm_atx_drill, sdr_meet_drill, csm_meet_drill, compute, date_range, drill, email_drill
+from dashboards import DASHBOARDS, PAGE, adm_drill, cad_drill, sgn_drill, hsh_drill, csm_tpv_drill, csm_atx_drill, sdr_meet_drill, csm_meet_drill, sdr_ov_drill, compute, date_range, drill, email_drill
 from settings import BASE, REFRESH_CHOICES, hubspot_token, load_config, save_schedule, secret_key
 from sync import Scheduler, Store
 
@@ -357,6 +357,15 @@ def create_app(start_sync=True):
             return (None, out) if isinstance(out, tuple) else (out, None)
         if dash == "adm":
             return adm_drill(raw, args, {str(k): str(v) for k, v in spec.items()}, page, g.cfg), None
+        if dash == "sdr" and str(spec.get("ov")) == "1":
+            out = sdr_ov_drill(raw, args, {str(k): str(v) for k, v in spec.items()}, page, g.cfg)
+            for kind, d2 in (("contact", "sdr"), ("deal", "bdm")):
+                its = [i for i in out["items"] if i["kind"] == kind]
+                names = record_names(d2, list({i["id"] for i in its}), raw["meta"], g.cfg) if its else {}
+                for i in its:
+                    i["name"] = names.get(i["id"]) or (f"Deal {i['id']}" if kind == "deal" else f"Contact {i['id']}")
+                    i["url"] = record_url(d2, i["id"], raw["meta"], g.cfg)
+            return out, None
         if dash == "sdr" and str(spec.get("mtg")) == "1":
             out = sdr_meet_drill(raw, args, {str(k): str(v) for k, v in spec.items()}, page, g.cfg)
             names = record_names(dash, list({i["id"] for i in out["items"]}), raw["meta"], g.cfg)
