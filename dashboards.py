@@ -879,6 +879,169 @@ def sdr_ov_drill(raw, args, spec, page, cfg):
             "columns": [["day", "Date"], ["what", "What"], ["sdr", "SDR"]]}
 
 
+# ---------------------------------------------------------------- SDR: By SDR tab (assignment, reach and activity in a period)
+ACT_TYPES = [("c", "Calls"), ("e", "Emails"), ("n", "Notes"), ("w", "WhatsApp"), ("s", "SMS"), ("m", "Demo meetings")]
+
+
+def _sdr_team_data(raw, args, today, cfg):
+    meta = raw["meta"]
+    leads = raw.get("sdr") or {}
+    ev, sdrs = sdr_events(raw, cfg)
+    opts = [[k, l.strip().capitalize()] for k, l in date_options("") if k != "any"]
+    pre = args.get("bpre") if args.get("bpre") in {o[0] for o in opts} else "today"
+    rng = period(args, "bpre", pre, today, cfg) or date_range("today", today, cfg["week_starts_on"])
+    who, src, typ = picked(args, "bsdr"), picked(args, "bsrc"), picked(args, "bact")
+    want = set(who) if who else sdrs
+    srcs = Counter(r.get("source") or "No source" for r in leads.values() if r.get("owner") in sdrs)
+    filters = [date_filter("bpre", "Period", opts, pre, args, tabs=["team"]),
+               {"key": "bsdr", "label": "SDR", "options": [_opt("", "All SDRs")] + sorted((_opt(o, _owner_name(meta, o)) for o in sdrs), key=lambda x: x[1]),
+                "value": who, "multi": True, "tabs": ["team"]},
+               {"key": "bsrc", "label": "Lead source", "options": [_opt("", "Every lead source")] + [_opt(k, k) for k, _ in srcs.most_common()],
+                "value": src, "multi": True, "tabs": ["team"]},
+               {"key": "bact", "label": "Activity", "options": [_opt("", "Any activity")] + [_opt(k, l) for k, l in ACT_TYPES],
+                "value": typ, "multi": True, "tabs": ["team"]}]
+    src_ok = lambda c: not src or ((leads.get(c) or {}).get("source") or "No source") in src
+    ctx = sdr_context(raw)
+    L = []
+    for c, r in leads.items():
+        if r.get("owner") in want and in_range(r.get("assigned") or r.get("created"), rng) and src_ok(c):
+            L.append({"id": c, "owner": r.get("owner"), "source": r.get("source") or "No source", "day": r.get("assigned") or r.get("created"),
+                      "group": sdr_stage(c, r.get("status"), ctx), "resp_ms": _first_response(r, ctx["times"].get(c))})
+    A = []  # (type, day, owner, contact)
+    for v in (raw.get("sdr_acts") or {}).values():
+        if v[1] in want and in_range(v[2], rng) and v[3] and src_ok(v[3][0]):
+            A.append((v[0], v[2], v[1], v[3][0]))
+    users = meta.get("owner_users") or {}
+    seen = {(t, o, c, d) for t, d, o, c in A if t == "w"}
+    for t in (raw.get("wa_threads") or {}).values():
+        for a in t.get("agent") or []:
+            o, d, c = users.get(str(a[1])), (a[2] if len(a) > 2 else None), t.get("contact")
+            if o in want and d and in_range(d, rng) and c and src_ok(c) and ("w", o, c, d) not in seen:
+                seen.add(("w", o, c, d))
+                A.append(("w", d, o, c))
+    for m, d, o, c in ev:
+        if m == "meet" and o in want and d and in_range(d, rng) and c and src_ok(c):
+            A.append(("m", d, o, c))
+    return {"filters": filters, "pre": pre, "rng": rng, "want": want, "typ": typ, "L": L, "A": A}
+
+
+def _sdr_team_section(raw, args, today, cfg):
+    meta = raw["meta"]
+    d = _sdr_team_data(raw, args, today, cfg)
+    L, A, typ = d["L"], d["A"], d["typ"]
+    B = lambda **kw: D(bt="1", **kw)
+    owners = sorted({x["owner"] for x in L} | {a[2] for a in A}, key=lambda o: _owner_name(meta, o))
+    # 1. assigned vs called vs emailed
+    r1 = []
+    for o in owners:
+        la = [x for x in L if x["owner"] == o]
+        ca = [a for a in A if a[2] == o and a[0] == "c"]
+        ea = [a for a in A if a[2] == o and a[0] == "e"]
+        r1.append({"label": _owner_name(meta, o), "assigned": len(la), "calls": len(ca), "called": len({a[3] for a in ca}),
+                   "emails": len(ea), "emailed": len({a[3] for a in ea}), "drill": B(k="lead", own=o)})
+    r1.sort(key=lambda x: (-x["assigned"], -x["calls"]))
+    if r1:
+        ca, ea = [a for a in A if a[0] == "c"], [a for a in A if a[0] == "e"]
+        r1.append({"label": "Total", "_total": True, "assigned": len(L), "calls": len(ca), "called": len({a[3] for a in ca}),
+                   "emails": len(ea), "emailed": len({a[3] for a in ea})})
+    # 2. each SDR's leads (assigned in the period)
+    r2 = []
+    for o in owners:
+        la = [x for x in L if x["owner"] == o]
+        if la:
+            g = Counter(x["group"] for x in la)
+            r2.append({"label": _owner_name(meta, o), "total": len(la), **{k: g[k] for k, *_ in SDR_STAGES}, "resp_h": _hours(x["resp_ms"] for x in la), "drill": B(k="lead", own=o)})
+    r2.sort(key=lambda x: -x["total"])
+    if r2:
+        g = Counter(x["group"] for x in L)
+        r2.append({"label": "Total", "_total": True, "total": len(L), **{k: g[k] for k, *_ in SDR_STAGES}, "resp_h": _hours(x["resp_ms"] for x in L)})
+    # 3. by lead source
+    by_src = defaultdict(list)
+    for x in L:
+        by_src[x["source"]].append(x)
+    r3 = []
+    for sname, xs in sorted(by_src.items(), key=lambda kv: -len(kv[1])):
+        g = Counter(x["group"] for x in xs)
+        r3.append({"label": sname, "total": len(xs), **{k: g[k] for k, *_ in SDR_STAGES}, "resp_h": _hours(x["resp_ms"] for x in xs), "drill": B(k="lead", src=sname)})
+    if r3:
+        g = Counter(x["group"] for x in L)
+        r3.append({"label": "Total", "_total": True, "total": len(L), **{k: g[k] for k, *_ in SDR_STAGES}, "resp_h": _hours(x["resp_ms"] for x in L)})
+    sdr_cols = [o for o in owners if any(x["owner"] == o for x in L)]
+    r4 = [{"label": sname, **{f"o{i}": sum(1 for x in xs if x["owner"] == o) for i, o in enumerate(sdr_cols)}, "total": len(xs), "drill": B(k="lead", src=sname)}
+          for sname, xs in sorted(by_src.items(), key=lambda kv: -len(kv[1]))]
+    if r4:
+        r4.append({"label": "Total", "_total": True, **{f"o{i}": sum(1 for x in L if x["owner"] == o) for i, o in enumerate(sdr_cols)}, "total": len(L)})
+    # 4. SDR activity, by the picked activity types (any activity = In progress)
+    types = [t for t, _ in ACT_TYPES if not typ or t in typ]
+    AT = [a for a in A if a[0] in types]
+    r5 = []
+    for o in owners:
+        xs = [a for a in AT if a[2] == o]
+        if xs or not typ:
+            c = Counter(a[0] for a in xs)
+            r5.append({"label": _owner_name(meta, o), **{t: c[t] for t in types}, "all": len(xs), "leads": len({a[3] for a in xs}), "drill": B(k="act", own=o)})
+    r5.sort(key=lambda x: -x["all"])
+    if r5:
+        c = Counter(a[0] for a in AT)
+        r5.append({"label": "Total", "_total": True, **{t: c[t] for t in types}, "all": len(AT), "leads": len({a[3] for a in AT})})
+    tl = dict(ACT_TYPES)
+    plabel = _label(d["pre"], "")
+    blocks = [
+        {"type": "table", "title": f"Assigned vs called vs emailed ({plabel})", "rows": r1,
+         "columns": [["label", "SDR"], ["assigned", "Assigned", "n", {"k": "lead"}], ["calls", "Calls", "n", {"k": "act", "typ": "c"}], ["called", "Leads called", "n", {"k": "act", "typ": "c", "u": "1"}],
+                     ["emails", "Emails", "n", {"k": "act", "typ": "e"}], ["emailed", "Leads emailed", "n", {"k": "act", "typ": "e", "u": "1"}]],
+         "help_cols": {"Assigned": "Leads assigned to the SDR in the period (lead source filter applies).", "Calls": "Calls the SDR made in the period.",
+                       "Leads called": "Different contacts the SDR called in the period.", "Emails": "One-to-one emails the SDR sent in the period.",
+                       "Leads emailed": "Different contacts the SDR emailed in the period."},
+         "help": "Everything is counted inside the period. Calls and emails can be to leads assigned earlier. The Lead source filter keeps only leads (and calls and emails to leads) from those sources."},
+        {"type": "table", "title": "SDR activity", "rows": r5,
+         "columns": [["label", "SDR"]] + [[t, tl[t], "n", {"k": "act", "typ": t}] for t in types] + [["all", "All activity", "n", {"k": "act"}], ["leads", "Leads worked (in progress)", "n", {"k": "act", "u": "1"}]],
+         "help": "Calls, one-to-one emails, notes, WhatsApp, SMS and demo meetings by each SDR in the period. Use the Activity filter to pick which count; any of them puts a lead In progress.",
+         "help_cols": {"Leads worked (in progress)": "Different contacts with at least one of the picked activities in the period."}},
+        {"type": "table", "title": "Leads by lead source", "rows": r3,
+         "columns": [["label", "Lead source"], ["total", "Assigned", "n", {}]] + [[k, l, "n", {"grp": k}] for k, l, _ in SDR_STAGES] + [["resp_h", "Avg response", "hours"]],
+         "help": "Leads assigned in the period, by lead source, and the stage each is in now."},
+        {"type": "table", "title": "Lead source assignment by SDR", "rows": r4,
+         "columns": [["label", "Lead source"]] + [[f"o{i}", _owner_name(meta, o), "n", {"own": o}] for i, o in enumerate(sdr_cols)] + [["total", "Total", "n", {}]],
+         "help": "How many leads from each source were assigned to each SDR in the period."},
+        {"type": "table", "title": "Each SDR’s leads", "rows": r2,
+         "columns": [["label", "SDR"], ["total", "Leads", "n", {}]] + [[k, l, "n", {"grp": k}] for k, l, _ in SDR_STAGES] + [["resp_h", "Avg response", "hours"]],
+         "help": "Leads assigned in the period and the stage each is in now."},
+    ]
+    summary = [("n", len(L)), ("t", " leads assigned "), ("b", plabel), ("t", "; "), ("n", sum(1 for a in A if a[0] == "c")), ("t", " calls and "),
+               ("n", sum(1 for a in A if a[0] == "e")), ("t", " emails by the SDR team.")]
+    return {"id": "team", "title": "By SDR", "blocks": blocks}, d["filters"], summary
+
+
+def sdr_team_drill(raw, args, spec, page, cfg):
+    today = datetime.now(ZoneInfo(cfg["timezone"])).date()
+    meta = raw["meta"]
+    d = _sdr_team_data(raw, args, today, cfg)
+    stages = {k: l for k, l, _ in SDR_STAGES}
+    tl = dict(ACT_TYPES)
+    if spec.get("k") == "act":
+        types = [spec["typ"]] if spec.get("typ") else [t for t, _ in ACT_TYPES if not d["typ"] or t in d["typ"]]
+        xs = [a for a in d["A"] if a[0] in types and (not spec.get("own") or a[2] == spec["own"])]
+        if spec.get("u") == "1":  # one row per contact
+            firsts = {}
+            for a in sorted(xs, key=lambda a: a[1], reverse=True):
+                firsts.setdefault(a[3], a)
+            xs = list(firsts.values())
+        xs.sort(key=lambda a: a[1], reverse=True)
+        items = [{"id": a[3], "day": a[1], "what": tl.get(a[0], a[0]), "sdr": _owner_name(meta, a[2])} for a in xs]
+        cols = [["day", "Date"], ["what", "Activity"], ["sdr", "SDR"]]
+    else:
+        xs = [x for x in d["L"] if (not spec.get("own") or x["owner"] == spec["own"]) and (not spec.get("src") or x["source"] == spec["src"])
+              and (not spec.get("grp") or x["group"] == spec["grp"])]
+        xs.sort(key=lambda x: x["day"], reverse=True)
+        items = [{"id": x["id"], "day": x["day"], "sdr": _owner_name(meta, x["owner"]), "source": x["source"], "stage": stages.get(x["group"], "—"),
+                  "resp": f"{round(x['resp_ms'] / 3_600_000, 1)} h" if x["resp_ms"] else "—"} for x in xs]
+        cols = [["day", "Assigned"], ["sdr", "SDR"], ["source", "Lead source"], ["stage", "Stage"], ["resp", "First response"]]
+    start = max(0, page) * PAGE
+    return {"total": len(items), "page": page, "pages": (len(items) + PAGE - 1) // PAGE, "items": items[start:start + PAGE], "sorted": True,
+            "note": "Newest first.", "columns": cols}
+
+
 def compute_sdr(raw, args, today, cfg):
     meta = raw["meta"]
     rows, filters, cpre, apre = filter_sdr(raw, args, today, cfg)
@@ -886,9 +1049,10 @@ def compute_sdr(raw, args, today, cfg):
         f["hide_tabs"] = ["meetings"]
     meet_sec, meet_filters, meet_summary = _sdr_meetings_section(raw, args, today, cfg)
     ov_sec, ov_filters, ov_summary, _ = _sdr_overview(raw, args, today, cfg)
+    team_sec, team_filters, team_summary = _sdr_team_section(raw, args, today, cfg)
     for f in filters:
-        f["hide_tabs"] = ["meetings", "overview"]
-    filters = ov_filters + filters + meet_filters
+        f["hide_tabs"] = ["meetings", "overview", "team"]
+    filters = ov_filters + team_filters + filters + meet_filters
     groups = Counter(r["group"] for r in rows)
     tiers = Counter(r["tier"] for r in rows)
     resp = _hours(r["resp_ms"] for r in rows)
@@ -909,13 +1073,12 @@ def compute_sdr(raw, args, today, cfg):
                     ("t", " to the SDR team. "), ("n", groups["untouched"]), ("t", " are still untouched and "), ("n", groups["demo"]), ("t", " have a demo booked.")],
         "sections": [
             ov_sec,
-            {"id": "team", "title": "By SDR", "blocks": [
-                {"type": "table", "title": "Each SDR’s leads", "columns": [["label", "SDR"], ["total", "Leads", "n", {}]] + [[k, l, "n", {"group": k}] for k, l, _ in SDR_STAGES] + [["resp_h", "Avg response", "hours"]], "rows": team}]},
+            team_sec,
             {"id": "status", "title": "Lead status", "blocks": [
                 {"type": "bars", "title": "Every lead status", "rows": _bars_drill(Counter(r["status"] for r in rows), "status", "No status")}]},
             meet_sec,
         ],
-        "summary_by_tab": {"meetings": meet_summary, "overview": ov_summary},
+        "summary_by_tab": {"meetings": meet_summary, "overview": ov_summary, "team": team_summary},
         "notes": ["Overview: every number is counted on its own date (assigned, call, email, meeting booked, deal entered the stage) inside the picked period, for the picked SDRs. Other tabs use the lead create and assign dates.",
                   "Leads are contacts whose owner’s main HubSpot team is SDRs, created in the picked create-date range and, if picked, assigned in the assign-date range.",
                   "Each lead is in one stage, checked in this order: Disqualified (Lead Status NQL, Not Interested, Demo Lost, Close Lost, Incomplete Contact Details, Third Call Done, No Answer, Unresponsive, Exhausted, Wrong Number, ANB Rejected); Follow up (Lead Status Follow Up, or a deal in Demo Scheduled or No Show); Demo booked (an SDR demo meeting booked on or before the day the first deal was created, or with no deal yet, as in the Meetings report); In progress (a call, one-to-one email, note, WhatsApp, SMS or demo meeting by the SDR team); Untouched (none of these).",
