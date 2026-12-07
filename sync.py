@@ -328,11 +328,11 @@ class Store:
 
             if "sdr" in want and todo("sdr_acts"):  # calls, emails, notes and WhatsApp logged by the SDR team, per contact
                 try:
-                    if data.get("sdr_acts_v") != 2:  # never read, or read before emails were limited to one-to-one: read again from the start date
+                    if data.get("sdr_acts_v") != 3:  # v3 adds logged SMS  # never read, or read before emails were limited to one-to-one: read again from the start date
                         data["sdr_acts"] = {}
                     first = not data.get("sdr_acts")  # never read yet: read every activity since the start date, even in a changes-only pull
                     self._sdr_acts(hs, data, meta, tz, cfg, full or first, day_ms(cfg["history_start"], tz) if first else since["sdr"])
-                    data["sdr_acts_v"] = 2
+                    data["sdr_acts_v"] = 3
                     meta["sdr_act_error"] = None
                 except HubSpotError as e:  # a missing scope must not stop the rest of the pull
                     log.error("SDR activities: %s", e)
@@ -655,8 +655,8 @@ class Store:
     ACT_OBJECTS = (("calls", "c"), ("emails", "e"), ("notes", "n"), ("communications", "w"))
 
     def _sdr_acts(self, hs, data, meta, tz, cfg, full, since_ms):
-        """Every call, email, note and logged WhatsApp message whose owner is in the SDR team, with its contacts:
-        data["sdr_acts"][type + id] = [type, owner, day, [contact ids]]. Type: c call, e email, n note, w WhatsApp."""
+        """Every call, email, note and logged WhatsApp or SMS message whose owner is in the SDR team, with its contacts:
+        data["sdr_acts"][type + id] = [type, owner, day, [contact ids]]. Type: c call, e email, n note, w WhatsApp, s SMS."""
         sdr_team = str(cfg["teams"].get("sdr") or "")
         owners = sorted(o for o, teams in meta["owner_teams"].items() if sdr_team in [str(t) for t in teams])
         if not owners:
@@ -671,7 +671,8 @@ class Store:
                 fresh = {}
                 for a in page:
                     p = a.get("properties") or {}
-                    if obj == "communications" and (p.get("hs_communication_channel_type") or "").upper() != "WHATS_APP":
+                    chan = (p.get("hs_communication_channel_type") or "").upper()
+                    if obj == "communications" and chan not in ("WHATS_APP", "SMS"):
                         continue
                     if obj == "emails":  # one-to-one only: no sequence, and sent from the SDR’s own email domain (not an automation)
                         frm = (p.get("hs_email_from_email") or "").strip().lower()
@@ -681,7 +682,7 @@ class Store:
                     day = local_day(p.get("hs_timestamp") or p.get("hs_createdate"), tz)
                     if not day or day < cfg["history_start"]:
                         continue
-                    fresh[str(a["id"])] = [key, p.get("hubspot_owner_id") or None, day, []]
+                    fresh[str(a["id"])] = ["s" if obj == "communications" and chan == "SMS" else key, p.get("hubspot_owner_id") or None, day, []]
                 if fresh:
                     for aid, cids in hs.associations(obj, "contacts", list(fresh)).items():
                         if aid in fresh:

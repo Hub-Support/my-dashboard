@@ -186,11 +186,15 @@ def sdr_context(raw):
         cid = t.get("contact")
         if cid in leads and any(users.get(str(a[1])) in sdr_owners for a in t.get("agent") or []):
             acts[cid].add("w")
-    meet = {}
+    meet = {}  # first SDR demo meeting (same names as the Meetings report) per lead
     for m in (raw.get("meetings") or {}).values():
+        if _meeting_link(meta, m)[0] != "sdr":
+            continue
         for cid in m[3] or []:
-            if cid in leads and m[0] and (cid not in meet or m[0] < meet[cid]):
-                meet[cid] = m[0]
+            if cid in leads and m[0]:
+                acts[cid].add("m")  # a demo meeting is SDR activity too
+                if cid not in meet or m[0] < meet[cid]:
+                    meet[cid] = m[0]
     stages = meta.get("stages") or {}
     deals = defaultdict(list)
     for did, cids in (raw.get("deal_contacts") or {}).items():
@@ -208,8 +212,8 @@ def sdr_context(raw):
 
 def sdr_stage(cid, status, ctx):
     """Disqualified (Lead Status) → Follow up (status Follow Up, or a deal in Demo Scheduled / No Show) → Demo booked
-    (a meeting logged before the lead’s first deal was created, or with no deal yet) → In progress (a call, email, note or
-    WhatsApp by the SDR team) → Untouched."""
+    (an SDR demo meeting booked on or before the day the lead’s first deal was created, or with no deal yet — the Meetings
+    report’s rule) → In progress (a call, one-to-one email, note, WhatsApp, SMS or meeting by the SDR team) → Untouched (none)."""
     t = (status or "").strip().lower()
     if t in SDR_DQ:
         return "lost"
@@ -635,6 +639,8 @@ def sdr_events(raw, cfg):
             if k in wa_seen:
                 continue
             wa_seen.add(k)
+        if t not in ("c", "e", "n", "w"):  # SMS isn’t an Overview number
+            continue
         ev.append(({"c": "calls", "e": "emails", "n": "notes", "w": "wa"}[t], day, owner, cids[0] if cids else None))
     users = meta.get("owner_users") or {}
     for t in (raw.get("wa_threads") or {}).values():
@@ -893,7 +899,7 @@ def compute_sdr(raw, args, today, cfg):
         "summary_by_tab": {"meetings": meet_summary, "overview": ov_summary},
         "notes": ["Overview: every number is counted on its own date (assigned, call, email, meeting booked, deal entered the stage) inside the picked period, for the picked SDRs. Other tabs use the lead create and assign dates.",
                   "Leads are contacts whose owner’s main HubSpot team is SDRs, created in the picked create-date range and, if picked, assigned in the assign-date range.",
-                  "Each lead is in one stage, checked in this order: Disqualified (Lead Status NQL, Not Interested, Demo Lost, Close Lost, Incomplete Contact Details, Third Call Done, No Answer, Unresponsive, Exhausted, Wrong Number, ANB Rejected); Follow up (Lead Status Follow Up, or a deal in Demo Scheduled or No Show); Demo booked (a meeting logged before the first deal was created, or with no deal yet); In progress (a call, email, note or WhatsApp by the SDR team); Untouched (none of these).",
+                  "Each lead is in one stage, checked in this order: Disqualified (Lead Status NQL, Not Interested, Demo Lost, Close Lost, Incomplete Contact Details, Third Call Done, No Answer, Unresponsive, Exhausted, Wrong Number, ANB Rejected); Follow up (Lead Status Follow Up, or a deal in Demo Scheduled or No Show); Demo booked (an SDR demo meeting booked on or before the day the first deal was created, or with no deal yet, as in the Meetings report); In progress (a call, one-to-one email, note, WhatsApp, SMS or demo meeting by the SDR team); Untouched (none of these).",
                   "Client tier comes from each contact’s first associated company."],
     }
 
@@ -3870,7 +3876,7 @@ def drill(dash, raw, args, spec, page, cfg):
         if dash == "sdr":
             item.update(status=r["status"] or "No status", source=r["source"] or "No source", tier=r["tier"] or "No tier",
                         stage=dict((k, l) for k, l, _ in SDR_STAGES).get(r.get("group"), "—"),
-                        acts=", ".join({"c": "Call", "e": "Email", "n": "Note", "w": "WhatsApp"}[x] for x in r.get("acts") or []) or "None")
+                        acts=", ".join({"c": "Call", "e": "Email", "n": "Note", "w": "WhatsApp", "s": "SMS", "m": "Meeting"}.get(x, x) for x in r.get("acts") or []) or "None")
         elif dash == "mkt":
             item.update(status=r["status"] or "No status", source=r["source"] or "No lead source", kind=r["kind"].title(),
                         sms=r.get("sms") or "—", sms_click=r.get("sms_click") or "—", sms_sent=r.get("sms_sent") or "—",
@@ -3906,10 +3912,11 @@ STAGE_HELP = {
 HELP = {
     "sdr": {
         "Leads": "Contacts owned by the SDR team, created (and, if picked, assigned) in the dates above.",
-        "Untouched": "Leads whose Lead Status is New, or empty.",
-        "In progress": "No Answer, Follow Up, First or Second Call Done, Email sent, Unresponsive, Incomplete Contact Details, Exhausted.",
-        "Demo stage": "Ready For Demo, Demo Booked, One or More contact in demo, Stuck in Demo, Demo Won, Onboarding in Progress, Active Customer.",
-        "Disqualified": "Every other Lead Status, such as NQL, Not Interested, Wrong Number, Close Lost, Demo Lost.",
+        "Untouched": "No call, one-to-one email, note, WhatsApp, SMS or meeting by the SDR team yet, and not in any stage below.",
+        "In progress": "At least one call, one-to-one email, note, WhatsApp, SMS or meeting by the SDR team, but not Demo booked, Follow up or Disqualified.",
+        "Demo booked": "An SDR demo meeting (same names as the Meetings report) booked on or before the day the lead’s first deal was created, or with no deal yet.",
+        "Follow up": "Lead Status Follow Up, or a deal in Demo Scheduled or No Show.",
+        "Disqualified": "Lead Status NQL, Not Interested, Demo Lost, Close Lost, Incomplete Contact Details, Third Call Done, No Answer, Unresponsive, Exhausted, Wrong Number or ANB Rejected.",
         "Avg response time": "HubSpot’s Lead response time (time to first engagement), averaged over leads that have one.",
         "Avg response": "HubSpot’s Lead response time (time to first engagement), averaged over leads that have one.",
         "KA leads": "Leads whose first associated company is Client Tier KA.",
