@@ -311,6 +311,33 @@ MEET_OUT = [("COMPLETED", "Completed", "ok"), ("NO_SHOW", "No show", "bad"), ("C
             ("RESCHEDULED", "Rescheduled", "slate"), ("SCHEDULED", "Scheduled", "muted")]
 
 
+BD_STEPS = [("booked", "Demo booked", "slate"), ("noshow", "No show", "bad"), ("delivered", "Demo delivered", "ok"),
+            ("further", "Further along", "teal"), ("lost", "Lost", "silver"), ("won", "Demo won", "deep"), ("dlost", "Demo lost", "rose"),
+            ("none", "No deal", "warn")]
+
+
+BD_SHOW = [x for x in BD_STEPS if x[0] not in ("further", "lost")]  # the stages the reports show
+
+
+def _bd_step(stages, sid):
+    """Where the meeting’s deal is now: one of the first three BD stages, further along, or lost."""
+    st = stages.get(sid or "", {})
+    lbl = (st.get("label") or "").strip().lower()
+    if lbl.startswith("demo scheduled"):
+        return "booked"
+    if lbl.startswith("no show"):
+        return "noshow"
+    if lbl.startswith("demo delivered"):
+        return "delivered"
+    if lbl.startswith("demo won"):
+        return "won"
+    if lbl.startswith("demo lost"):
+        return "dlost"
+    if "lost" in lbl or "rejected" in lbl or "suspended" in lbl:
+        return "lost"
+    return "further"
+
+
 def _sdr_owner_ids(meta, cfg):
     team = str((cfg.get("teams") or {}).get("sdr") or "")
     return {o for o, ts in (meta.get("owner_teams") or {}).items() if team and team in [str(t) for t in ts]}
@@ -330,7 +357,7 @@ def sdr_meetings(raw, args, today, cfg):
         d = (raw.get("bdm") or {}).get(did)
         if d and d.get("created"):
             for c in cids:
-                deals[c].append(d["created"])
+                deals[c].append((d["created"], did, d.get("stage_id")))
     base = []
     for mid, m in (raw.get("meetings") or {}).items():
         if not m[3] or not in_range(m[0], rng):
@@ -339,11 +366,14 @@ def sdr_meetings(raw, args, today, cfg):
         creator = m[6] if len(m) > 6 else None
         booker = creator if creator in sdrs else owner if owner in sdrs else (owner or creator)
         dd = sorted(x for c in m[3] for x in deals.get(c, []))
-        first = dd[0] if dd else None
+        first = dd[0][0] if dd else None
+        mine = next((x for x in dd if x[0] >= m[0]), None)  # the deal created with (or after) the meeting
+        dstage = _bd_step(stages, mine[2]) if mine else "none"
         how = MEET_HOW.get(m[4] or "", (m[4] or "Unknown").replace("_", " ").capitalize())
         base.append({"id": m[3][0], "mid": mid, "day": m[0], "start": m[1], "outcome": m[2] or "SCHEDULED", "how": how, "owner": owner,
                      "booker": booker, "sdr": booker in sdrs, "before": first is None or m[0] <= first, "has_deal": first is not None,
-                     "led": any(x >= m[0] for x in dd), "first_deal": first})
+                     "led": mine is not None, "first_deal": first, "dstage": dstage,
+                     "dstage_label": (stages.get(mine[2] or "", {}).get("label") or "No stage") if mine else "No deal"})
     by_opts = [_opt("", "Everyone"), _opt("sdr", "SDR team"), _opt("other", "Not SDR team")] + \
               sorted((_opt(o or "__none__", _owner_name(meta, o)) for o in {r["booker"] for r in base}), key=lambda x: x[1])
     how_opts = _choices(Counter(r["how"] for r in base), "Every way of booking")
@@ -367,7 +397,8 @@ def _meet_stats(rs):
     return {"n": len(rs), "before": sum(r["before"] for r in rs), "after": sum(not r["before"] for r in rs),
             "manual": sum(r["how"] != "Meeting link" for r in rs), "link": sum(r["how"] == "Meeting link" for r in rs),
             "done": out["COMPLETED"], "noshow": out["NO_SHOW"], "cancel": out["CANCELED"], "sched": out["SCHEDULED"] + out["RESCHEDULED"],
-            "show": round(100 * out["COMPLETED"] / shown, 1) if shown else None, "led": led, "conv": round(100 * led / len(rs), 1) if rs else None}
+            "show": round(100 * out["COMPLETED"] / shown, 1) if shown else None, "led": led, "conv": round(100 * led / len(rs), 1) if rs else None,
+            **{"s_" + k: sum(r["dstage"] == k for r in rs) for k, _, _ in BD_STEPS}}
 
 
 def _sdr_meetings_section(raw, args, today, cfg):
@@ -392,16 +423,20 @@ def _sdr_meetings_section(raw, args, today, cfg):
             out.append({"label": "Total", "_total": True, **t})
         return out
 
-    cols_sdr = [["label", "SDR"], ["n", "Booked", "n", {}], ["before", "Before a deal", "n", {"bd": "1"}], ["manual", "Logged / calendar", "n", {"lnk": "0"}],
-                ["link", "Via meeting link", "n", {"lnk": "1"}], ["done", "Completed", "n", {"out": "COMPLETED"}], ["noshow", "No show", "n", {"out": "NO_SHOW"}],
-                ["cancel", "Canceled", "n", {"out": "CANCELED"}], ["show", "Show rate", "pct"], ["led", "Led to a deal", "n", {"led": "1"}], ["conv", "Deal rate", "pct"]]
-    cols_link = [["label", "Link owner"], ["n", "Bookings", "n", {}], ["before", "Before a deal", "n", {"bd": "1"}], ["done", "Completed", "n", {"out": "COMPLETED"}],
-                 ["noshow", "No show", "n", {"out": "NO_SHOW"}], ["cancel", "Canceled", "n", {"out": "CANCELED"}], ["sched", "Still scheduled", "n", {"out": "SCHEDULED"}],
-                 ["show", "Show rate", "pct"], ["led", "Led to a deal", "n", {"led": "1"}], ["conv", "Deal rate", "pct"]]
+    steps = [["s_" + k, l, "n", {"ds": k}] for k, l, _ in BD_SHOW]
+    cols_sdr = [["label", "SDR"], ["n", "Booked", "n", {}], ["before", "Before a deal", "n", {"bd": "1"}], ["link", "Via meeting link", "n", {"lnk": "1"}],
+                ["led", "Deal created", "n", {"led": "1"}], ["conv", "Deal rate", "pct"]] + steps + [["show", "Show rate", "pct"]]
+    cols_link = [["label", "Link owner"], ["n", "Bookings", "n", {}], ["before", "Before a deal", "n", {"bd": "1"}],
+                 ["led", "Deal created", "n", {"led": "1"}], ["conv", "Deal rate", "pct"]] + steps + [["show", "Show rate", "pct"]]
     helps = {"Booked": "Meetings booked in the picked range.", "Before a deal": "Booked on or before the day the contact’s first deal was created, or the contact has no deal yet.",
              "Logged / calendar": "Logged in HubSpot or synced from a calendar.", "Via meeting link": "Booked by the contact through a HubSpot meeting link.",
-             "Show rate": "Completed ÷ (Completed + No show), for meetings with that outcome set.",
-             "Led to a deal": "A deal was created for the contact on or after the day the meeting was booked.", "Deal rate": "Led to a deal ÷ booked.",
+             "Show rate": "From the meeting outcome: Completed ÷ (Completed + No show), for meetings with that outcome set.",
+             "Deal created": "A deal was created for the contact on or after the day the meeting was booked. HubSpot creates one when a meeting is logged, so this should be close to every meeting.",
+             "Deal rate": "Deal created ÷ booked. Below 100% means some meetings have no deal yet: worth checking.",
+             "Demo booked": "The meeting’s deal is now in Demo Scheduled.", "Demo delivered": "The meeting’s deal is now in Demo Delivered.",
+             "Further along": "The meeting’s deal has moved past Demo Delivered (Negotiation, Long-Term Nurture, Account Created, KYB, Card Order, Active…), other than Demo Won.",
+             "Lost": "The meeting’s deal is in Close lost, a rejected or a suspended stage (Demo Lost is its own column).",
+             "Demo won": "The meeting’s deal is now in Demo Won.", "Demo lost": "The meeting’s deal is now in Demo Lost.", "No deal": "No deal was created for the contact on or after the booking day.",
              "Bookings": "Meetings booked through this person’s meeting link.", "Still scheduled": "No outcome yet, or rescheduled."}
 
     # week by week, Sunday–Saturday, over the picked range (last 26 weeks at most)
@@ -421,10 +456,17 @@ def _sdr_meetings_section(raw, args, today, cfg):
              "help": "Meetings whose owner, or the person who logged them, is in the SDR team. For a meeting link, the owner is the link’s owner."},
             {"label": "SDR show rate", "value": sst["show"], "fmt": "pct", "note": f"{sst['done']:,} completed, {sst['noshow']:,} no show",
              "help": "Completed ÷ (Completed + No show) for SDR-booked meetings."},
-            {"label": "SDR meetings that led to a deal", "value": sst["led"], "tone": "ok", "drill": M(by="sdr", led="1"),
-             "note": f"{sst['conv']}% of SDR meetings" if sst["conv"] is not None else "No meetings", "help": "A deal was created for the contact on or after the day the meeting was booked."},
+            {"label": "SDR deal rate", "value": sst["conv"], "fmt": "pct", "tone": "ok" if sst["conv"] == 100 else "warn" if sst["conv"] is not None else None,
+             "drill": M(by="sdr", ds="none"), "note": f"{sst['s_none']:,} SDR meetings with no deal" if sst["n"] else "No meetings",
+             "help": "SDR meetings with a deal created on or after the booking day ÷ SDR meetings. HubSpot creates a deal when a meeting is logged, so it should be 100%; click to see the meetings without a deal."},
             {"label": "Via meeting link", "value": len(link_rows), "drill": M(lnk="1"), "note": "Everyone’s links", "help": "Meetings the contact booked through a HubSpot meeting link."},
             {"label": "All meetings", "value": st["n"], "drill": M(), "note": f"{st['n'] - sst['n']:,} booked by others"}]},
+        {"type": "tiles", "title": "Where SDR meetings’ deals are now (BD pipeline)", "tiles": [
+            {"label": l, "value": sst["s_" + k], "tone": {"won": "ok", "dlost": "bad"}.get(k, t) if k in ("booked", "noshow", "delivered", "won", "dlost") else None, "drill": M(by="sdr", ds=k),
+             "note": f"{round(100 * sst['s_' + k] / sst['n'], 1)}% of SDR meetings" if sst["n"] else ""} for k, l, t in BD_SHOW]},
+        {"type": "stack", "title": "SDR meetings by the deal’s stage now, per SDR", "legend": BD_SHOW, "part_key": "ds",
+         "rows": [{"label": r["label"], "parts": [r["s_" + k] for k, _, _ in BD_SHOW], "total": sum(r["s_" + k] for k, _, _ in BD_SHOW), "drill": r["drill"]}
+                  for r in per(sdr_rows, "booker", "booker") if not r.get("_total")]},
         {"type": "lines", "title": "SDR meetings, week by week", "labels": [w.strftime("%d %b") for w in weeks],
          "series": [{"name": "Booked by SDRs", "tone": "slate", "values": [wk[w][0] for w in weeks]},
                     {"name": "…before a deal", "tone": "ok", "values": [wk[w][1] for w in weeks]},
@@ -470,16 +512,18 @@ def sdr_meet_drill(raw, args, spec, page, cfg):
         rows = [r for r in rows if r["led"]]
     if spec.get("how"):
         rows = [r for r in rows if r["how"] == spec["how"]]
+    if spec.get("ds"):
+        rows = [r for r in rows if r["dstage"] == spec["ds"]]
     rows.sort(key=lambda r: r["day"], reverse=True)
     outs = {k: l for k, l, _ in MEET_OUT}
     items = [{"id": r["id"], "day": r["day"], "start": r["start"] or "—", "booker": _owner_name(meta, r["booker"]), "how": r["how"],
               "outcome": outs.get(r["outcome"], r["outcome"].capitalize()), "before": "Yes" if r["before"] else "No",
-              "deal": r["first_deal"] or "No deal"} for r in rows]
+              "deal": r["first_deal"] or "No deal", "dstage": r["dstage_label"]} for r in rows]
     start = max(0, page) * PAGE
     return {"total": len(items), "page": page, "pages": (len(items) + PAGE - 1) // PAGE, "items": items[start:start + PAGE],
             "note": "One row per meeting, newest booking first. The name is the meeting’s first contact.", "sorted": True,
             "columns": [["day", "Booked"], ["start", "Meeting date"], ["booker", "Booked by"], ["how", "How booked"], ["outcome", "Outcome"],
-                        ["before", "Before a deal"], ["deal", "First deal created"]]}
+                        ["before", "Before a deal"], ["deal", "First deal created"], ["dstage", "Deal stage now"]]}
 
 
 def compute_sdr(raw, args, today, cfg):

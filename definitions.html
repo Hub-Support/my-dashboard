@@ -44,7 +44,8 @@
       <dt>Meetings: booked by SDRs</dt><dd>The meeting’s owner (for a meeting link, the link’s owner) or the person who logged it is in the SDR team. Dated by when it was booked (created).</dd>
       <dt>Meetings: before a deal</dt><dd>Booked on or before the day the contact’s first deal was created, or the contact has no deal yet.</dd>
       <dt>Meeting link</dt><dd>HubSpot meeting source “Meetings public”: the contact booked it through someone’s meeting link. Logged in HubSpot and Calendar sync are the other ways.</dd>
-      <dt>Show rate, deal rate</dt><dd>Show rate: Completed ÷ (Completed + No show). Deal rate: meetings followed by a new deal for the contact (on or after the booking day) ÷ meetings booked.</dd>
+      <dt>Show rate, deal rate</dt><dd>Show rate: from the meeting outcome, Completed ÷ (Completed + No show). Deal rate: meetings with a deal created for the contact on or after the booking day ÷ meetings booked. HubSpot creates a deal when a meeting is logged, so it should be 100%; anything less is a meeting without a deal.</dd>
+      <dt>Deal stage now (meetings)</dt><dd>The current BD stage of the deal created with the meeting: Demo booked (Demo Scheduled), No show, Demo delivered, Demo won, Demo lost, or No deal. Deals in any other stage aren’t shown in these columns.</dd>
       <dt>Avg response time</dt><dd>HubSpot’s Lead response time (time to first engagement), averaged over the leads in view that have one.</dd>
       <dt>KA, SMB, No tier leads</dt><dd>The client tier of the lead’s first associated company.</dd>
     </dl>

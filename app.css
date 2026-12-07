@@ -122,6 +122,7 @@ input[type=email], input[type=password], input[type=text], select.plain { font: 
 .sw { width: 10px; height: 10px; border-radius: 2px; display: inline-block; }
 .c-ok { background: var(--ok); } .c-warn { background: var(--warn); } .c-bad { background: var(--bad); }
 .c-slate { background: var(--slate); } .c-silver { background: var(--silver-2); } .c-muted { background: #dedee2; }
+.c-teal { background: #8cc3ad; } .c-deep { background: #134e36; } .c-rose { background: #e2a3a3; }
 .hbars { display: flex; flex-direction: column; gap: 7px; }
 .hrow { display: grid; grid-template-columns: minmax(96px, 34%) 1fr auto; gap: 10px; align-items: center; font-size: 13px; }
 .hrow > span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
