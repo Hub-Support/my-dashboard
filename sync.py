@@ -71,6 +71,21 @@ def day_ms(iso_day, tz):
     return int(datetime.fromisoformat(iso_day).replace(tzinfo=tz).timestamp() * 1000)
 
 
+def epoch_ms(value):
+    """HubSpot date/datetime (ISO string or epoch ms) -> epoch ms, or None."""
+    if not value:
+        return None
+    try:
+        if str(value).isdigit():
+            return int(value)
+        dt = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return int(dt.timestamp() * 1000)
+    except ValueError:
+        return None
+
+
 def local_day(value, tz):
     """HubSpot date/datetime (ISO string or epoch ms) -> 'YYYY-MM-DD' in the dashboard's time zone, or None."""
     if not value:
@@ -272,11 +287,11 @@ class Store:
 
             if "sdr" in want and todo("sdr"):
                 self.set(message="Pulling SDR leads")
-                again = data.get("sdr_v") != 2  # phone and email are new: read every lead once more from the start date
+                again = data.get("sdr_v") != 3  # phone, email and assign time are new: read every lead once more from the start date
                 hs.search_each("contacts", [{"propertyName": "hubspot_team_id", "operator": "EQ", "value": team["sdr"]}], SDR_PROPS,
                                "createdate" if again else dates["sdr"], day_ms(cfg["history_start"], tz) if again else since["sdr"],
                                lambda page: changed.extend(self._sdr(page, data, meta, tz, cfg)))
-                data["sdr_v"] = 2
+                data["sdr_v"] = 3
             if changed:
                 self.set(message=f"Linking {len(changed):,} leads to their companies")
                 links = hs.associations("contacts", "companies", changed)
@@ -328,17 +343,17 @@ class Store:
 
             if "sdr" in want and todo("sdr_acts"):  # calls, emails, notes and WhatsApp logged by the SDR team, per contact
                 try:
-                    if data.get("sdr_acts_v") != 3:  # v3 adds logged SMS  # never read, or read before emails were limited to one-to-one: read again from the start date
+                    if data.get("sdr_acts_v") != 4:  # v3 adds logged SMS, v4 the exact time  # never read, or read before emails were limited to one-to-one: read again from the start date
                         data["sdr_acts"] = {}
                     first = not data.get("sdr_acts")  # never read yet: read every activity since the start date, even in a changes-only pull
                     self._sdr_acts(hs, data, meta, tz, cfg, full or first, day_ms(cfg["history_start"], tz) if first else since["sdr"])
-                    data["sdr_acts_v"] = 3
+                    data["sdr_acts_v"] = 4
                     meta["sdr_act_error"] = None
                 except HubSpotError as e:  # a missing scope must not stop the rest of the pull
                     log.error("SDR activities: %s", e)
                     meta["sdr_act_error"] = str(e)
                 finished("sdr_acts")
-            if "sdr" in want and ("mkt" not in want or data.get("meetings_v") != 3):  # the SDR meetings report (Marketing usually pulls them)
+            if "sdr" in want and ("mkt" not in want or data.get("meetings_v") != 4):  # the SDR meetings report (Marketing usually pulls them)
                 try:
                     self._meetings(hs, data, meta, tz, cfg, full, since["sdr"])
                 except HubSpotError as e:
@@ -575,6 +590,7 @@ class Store:
                 "source": self._label(meta["contact_source"], p.get("lead_source")),
                 "resp_ms": int(num(p.get("hs_time_to_first_engagement"))) or None,
                 "tier": data["sdr"].get(cid, {}).get("tier"),
+                "assigned_ms": epoch_ms(p.get("hubspot_owner_assigneddate")) or epoch_ms(p.get("createdate")),
                 "ph": phone_kind(p.get("mobilephone") or p.get("phone")),
                 "em": bool((p.get("email") or "").strip()),
             }
@@ -618,9 +634,9 @@ class Store:
         self._meetings(hs, data, meta, tz, cfg, full, since_ms)
 
     def _meetings(self, hs, data, meta, tz, cfg, full, since_ms):
-        """Meetings, compact: [booked day, start day, outcome, contacts, source, owner, created by (owner id), meeting link id, title].
+        """Meetings, compact: [booked day, start day, outcome, contacts, source, owner, created by (owner id), meeting link id, title, booked ms].
         The first pull after the owner fields were added reads every meeting again from the start date."""
-        first = data.get("meetings_v") != 3
+        first = data.get("meetings_v") != 4
         if first:
             full, since_ms = True, day_ms(cfg["history_start"], tz)
         users = meta.get("owner_users") or {}
@@ -636,7 +652,8 @@ class Store:
                 mfresh[str(m["id"])] = [created, local_day(p.get("hs_meeting_start_time"), tz), (p.get("hs_meeting_outcome") or "").upper() or None, [],
                                         (p.get("hs_meeting_source") or "").upper() or None, p.get("hubspot_owner_id") or None,
                                         users.get(str(p.get("hs_created_by_user_id") or "")) or None,
-                                        str(p.get("hs_created_by_scheduling_page") or "") or None, (p.get("hs_meeting_title") or "")[:80] or None]
+                                        str(p.get("hs_created_by_scheduling_page") or "") or None, (p.get("hs_meeting_title") or "")[:80] or None,
+                                        epoch_ms(p.get("hs_createdate"))]
             if mfresh:
                 for mid, cids in hs.associations("meetings", "contacts", list(mfresh)).items():
                     if mid in mfresh:
@@ -644,7 +661,7 @@ class Store:
                 data["meetings"].update(mfresh)
 
         hs.search_each("meetings", [], MEETING_PROPS, "hs_createdate" if full else "hs_lastmodifieddate", since_ms, mhandle)
-        data["meetings_v"] = 3
+        data["meetings_v"] = 4
         try:  # which link is round robin; a deleted link is missing here
             meta["meeting_links"] = hs.meeting_links()
             meta["meeting_links_error"] = None
@@ -656,7 +673,7 @@ class Store:
 
     def _sdr_acts(self, hs, data, meta, tz, cfg, full, since_ms):
         """Every call, email, note and logged WhatsApp or SMS message whose owner is in the SDR team, with its contacts:
-        data["sdr_acts"][type + id] = [type, owner, day, [contact ids]]. Type: c call, e email, n note, w WhatsApp, s SMS."""
+        data["sdr_acts"][type + id] = [type, owner, day, [contact ids], epoch ms]. Type: c call, e email, n note, w WhatsApp, s SMS."""
         sdr_team = str(cfg["teams"].get("sdr") or "")
         owners = sorted(o for o, teams in meta["owner_teams"].items() if sdr_team in [str(t) for t in teams])
         if not owners:
@@ -682,7 +699,8 @@ class Store:
                     day = local_day(p.get("hs_timestamp") or p.get("hs_createdate"), tz)
                     if not day or day < cfg["history_start"]:
                         continue
-                    fresh[str(a["id"])] = ["s" if obj == "communications" and chan == "SMS" else key, p.get("hubspot_owner_id") or None, day, []]
+                    fresh[str(a["id"])] = ["s" if obj == "communications" and chan == "SMS" else key, p.get("hubspot_owner_id") or None, day, [],
+                                           epoch_ms(p.get("hs_timestamp") or p.get("hs_createdate"))]
                 if fresh:
                     for aid, cids in hs.associations(obj, "contacts", list(fresh)).items():
                         if aid in fresh:

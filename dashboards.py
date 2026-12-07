@@ -176,7 +176,12 @@ def sdr_context(raw):
     meta = raw.get("meta") or {}
     leads = raw.get("sdr") or {}
     acts = defaultdict(set)
+    times = defaultdict(list)  # exact times of SDR activity per lead, for the response time
     for v in (raw.get("sdr_acts") or {}).values():
+        if len(v) > 4 and v[4]:
+            for cid in v[3]:
+                if cid in leads:
+                    times[cid].append(v[4])
         for cid in v[3]:
             if cid in leads:
                 acts[cid].add(v[0])
@@ -186,6 +191,7 @@ def sdr_context(raw):
         cid = t.get("contact")
         if cid in leads and any(users.get(str(a[1])) in sdr_owners for a in t.get("agent") or []):
             acts[cid].add("w")
+            times[cid].extend(a[0] for a in t.get("agent") or [] if users.get(str(a[1])) in sdr_owners and a[0])
     meet = {}  # first SDR demo meeting (same names as the Meetings report) per lead
     for m in (raw.get("meetings") or {}).values():
         if _meeting_link(meta, m)[0] != "sdr":
@@ -193,6 +199,8 @@ def sdr_context(raw):
         for cid in m[3] or []:
             if cid in leads and m[0]:
                 acts[cid].add("m")  # a demo meeting is SDR activity too
+                if len(m) > 9 and m[9]:
+                    times[cid].append(m[9])
                 if cid not in meet or m[0] < meet[cid]:
                     meet[cid] = m[0]
     stages = meta.get("stages") or {}
@@ -205,7 +213,7 @@ def sdr_context(raw):
         for cid in cids:
             if cid in leads:
                 deals[cid].append((d.get("created"), lbl))
-    ctx = {"acts": acts, "meet": meet, "deals": deals}
+    ctx = {"acts": acts, "meet": meet, "deals": deals, "times": times}
     _SDR_CTX.update(key=key, ctx=ctx)
     return ctx
 
@@ -230,13 +238,22 @@ def sdr_stage(cid, status, ctx):
     return "untouched"
 
 
+def _first_response(r, times):
+    """Lead assigned → the SDR team’s first call, email, note, WhatsApp, SMS or demo meeting, in ms (None if there’s none yet)."""
+    start = r.get("assigned_ms")
+    if not start or not times:
+        return None
+    after = [t for t in times if t >= start]
+    return (min(after) - start) if after else None
+
+
 def filter_sdr(raw, args, today, cfg):
     meta = raw["meta"]
     cpre, apre, filters = _date_filters(args, "", "this_month")
     crng = period(args, "cpre", cpre, today, cfg)
     arng = period(args, "apre", apre, today, cfg)
     ctx = sdr_context(raw)
-    base = [{**r, "id": k, "group": sdr_stage(k, r["status"], ctx), "acts": sorted(ctx["acts"].get(k, ()))}
+    base = [{**r, "id": k, "group": sdr_stage(k, r["status"], ctx), "acts": sorted(ctx["acts"].get(k, ())), "resp_ms": _first_response(r, ctx["times"].get(k))}
             for k, r in raw["sdr"].items() if in_range(r["created"], crng) and in_range(r["assigned"], arng)]
 
     owners = Counter(r["owner"] for r in base)
@@ -883,6 +900,8 @@ def compute_sdr(raw, args, today, cfg):
         g = Counter(r["group"] for r in rs)
         team.append({"label": _owner_name(meta, oid), "total": len(rs), **{k: g[k] for k, *_ in SDR_STAGES}, "resp_h": _hours(r["resp_ms"] for r in rs), "drill": D(owner=oid)})
     team.sort(key=lambda x: -x["total"])
+    if team:  # the team’s average response, not a sum
+        team.append({"label": "Total", "_total": True, "total": len(rows), **{k: groups[k] for k, *_ in SDR_STAGES}, "resp_h": resp})
 
     return {
         "filters": filters,
@@ -3917,8 +3936,8 @@ HELP = {
         "Demo booked": "An SDR demo meeting (same names as the Meetings report) booked on or before the day the lead’s first deal was created, or with no deal yet.",
         "Follow up": "Lead Status Follow Up, or a deal in Demo Scheduled or No Show.",
         "Disqualified": "Lead Status NQL, Not Interested, Demo Lost, Close Lost, Incomplete Contact Details, Third Call Done, No Answer, Unresponsive, Exhausted, Wrong Number or ANB Rejected.",
-        "Avg response time": "HubSpot’s Lead response time (time to first engagement), averaged over leads that have one.",
-        "Avg response": "HubSpot’s Lead response time (time to first engagement), averaged over leads that have one.",
+        "Avg response time": "From the moment the lead was assigned to the SDR team’s first call, one-to-one email, note, WhatsApp, SMS or demo meeting on it, averaged over leads that have one.",
+        "Avg response": "From the moment the lead was assigned to the SDR team’s first call, one-to-one email, note, WhatsApp, SMS or demo meeting on it, averaged over leads that have one.",
         "KA leads": "Leads whose first associated company is Client Tier KA.",
         "SMB leads": "Leads whose first associated company is Client Tier SMB.",
         "No tier": "Leads with no company, or a company with no Client Tier.",
