@@ -43,7 +43,7 @@ MKT_PROPS = ["createdate", "hubspot_owner_assigneddate", "hubspot_owner_id", "hs
 EMAIL_PROPS = ["hs_timestamp", "hs_sequence_id", "hs_email_status", "hs_email_open_count", "hs_email_click_count", "hs_email_reply_count", "hubspot_owner_id",
                "hs_email_to_email", "hs_template_id", "hs_email_subject", "hs_email_from_email"]
 ONE_TO_ONE_OPTOUT = "hs_email_optout_607797412"  # "Opted out of email: One to One"
-MEETING_PROPS = ["hs_createdate", "hs_meeting_start_time", "hs_meeting_outcome", "hs_meeting_source"]
+MEETING_PROPS = ["hs_createdate", "hs_meeting_start_time", "hs_meeting_outcome", "hs_meeting_source", "hubspot_owner_id", "hs_created_by_user_id"]
 CSM_PROPS = ["hs_createdate", "hubspot_owner_assigneddate", "hubspot_owner_id", "csm_stage", "client_tier", "churn_reason", "monthly_tpv", "active_cards",
              "client_status", "first_transaction_date", "last_transaction_date", "capital_sar"]
 
@@ -210,6 +210,7 @@ class Store:
                 dates = {"sdr": "lastmodifieddate", "bdm": "hs_lastmodifieddate", "csm": "hs_lastmodifieddate"}
                 data = {k: dict(self.raw.get(k, {})) for k in ("sdr", "bdm", "csm", "mkt", "company_tier", "unknown_daily", "seq_emails", "meetings", "deal_contacts", "tpl_subject", "wa_threads", "wa_groups", "adm", "signups", "hsh", "tpv", "sdr_acts")}
                 data["sdr_acts_v"] = self.raw.get("sdr_acts_v")
+                data["meetings_v"] = self.raw.get("meetings_v")
 
             team = cfg["teams"]
             want = set(cfg["dashboards"])
@@ -304,6 +305,11 @@ class Store:
                     log.error("SDR activities: %s", e)
                     meta["sdr_act_error"] = str(e)
                 finished("sdr_acts")
+            if "sdr" in want and ("mkt" not in want or data.get("meetings_v") != 2):  # the SDR meetings report (Marketing usually pulls them)
+                try:
+                    self._meetings(hs, data, meta, tz, cfg, full, since["sdr"])
+                except HubSpotError as e:
+                    log.error("Meetings: %s", e)
             if "sdr" in want and "mkt" not in want and data["bdm"]:  # the SDR overview needs each lead's deals
                 need = [d for d in data["bdm"] if full or d not in data["deal_contacts"]]
                 try:
@@ -570,7 +576,17 @@ class Store:
         hs.search_each("emails", [{"propertyName": "hs_sequence_id", "operator": "HAS_PROPERTY"},
                                   {"propertyName": "hs_email_direction", "operator": "EQ", "value": "EMAIL"}], EMAIL_PROPS, date, since_ms,
                        wrap(handle) if wrap else handle, start_after=after)
+        self._meetings(hs, data, meta, tz, cfg, full, since_ms)
+
+    def _meetings(self, hs, data, meta, tz, cfg, full, since_ms):
+        """Meetings, compact: [booked day, start day, outcome, contacts, source, owner, created by (owner id)].
+        The first pull after the owner fields were added reads every meeting again from the start date."""
+        first = data.get("meetings_v") != 2
+        if first:
+            full, since_ms = True, day_ms(cfg["history_start"], tz)
+        users = meta.get("owner_users") or {}
         self.set(message="Pulling meetings")
+
         def mhandle(page):
             mfresh = {}
             for m in page:
@@ -579,7 +595,8 @@ class Store:
                 if not created or created < cfg["history_start"]:
                     continue
                 mfresh[str(m["id"])] = [created, local_day(p.get("hs_meeting_start_time"), tz), (p.get("hs_meeting_outcome") or "").upper() or None, [],
-                                        (p.get("hs_meeting_source") or "").upper() or None]
+                                        (p.get("hs_meeting_source") or "").upper() or None, p.get("hubspot_owner_id") or None,
+                                        users.get(str(p.get("hs_created_by_user_id") or "")) or None]
             if mfresh:
                 for mid, cids in hs.associations("meetings", "contacts", list(mfresh)).items():
                     if mid in mfresh:
@@ -587,6 +604,7 @@ class Store:
                 data["meetings"].update(mfresh)
 
         hs.search_each("meetings", [], MEETING_PROPS, "hs_createdate" if full else "hs_lastmodifieddate", since_ms, mhandle)
+        data["meetings_v"] = 2
 
     ACT_OBJECTS = (("calls", "c"), ("emails", "e"), ("notes", "n"), ("communications", "w"))
 
