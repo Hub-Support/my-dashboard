@@ -21,7 +21,7 @@ import auth
 import cf_access
 from hubspot_client import HubSpot, HubSpotError
 import cadence
-from dashboards import DASHBOARDS, PAGE, adm_drill, cad_drill, sgn_drill, hsh_drill, csm_tpv_drill, csm_atx_drill, sdr_meet_drill, compute, date_range, drill, email_drill
+from dashboards import DASHBOARDS, PAGE, adm_drill, cad_drill, sgn_drill, hsh_drill, csm_tpv_drill, csm_atx_drill, sdr_meet_drill, csm_meet_drill, compute, date_range, drill, email_drill
 from settings import BASE, REFRESH_CHOICES, hubspot_token, load_config, save_schedule, secret_key
 from sync import Scheduler, Store
 
@@ -364,6 +364,13 @@ def create_app(start_sync=True):
                 i["name"] = names.get(i["id"]) or f"Contact {i['id']}"
                 i["url"] = record_url(dash, i["id"], raw["meta"], g.cfg)
             return out, None
+        if dash == "csm" and str(spec.get("cmtg")) == "1":
+            out = csm_meet_drill(raw, args, {str(k): str(v) for k, v in spec.items()}, page, g.cfg)
+            names = record_names("sdr", list({i["id"] for i in out["items"]}), raw["meta"], g.cfg)  # contacts
+            for i in out["items"]:
+                i["name"] = names.get(i["id"]) or f"Contact {i['id']}"
+                i["url"] = record_url("sdr", i["id"], raw["meta"], g.cfg)
+            return out, None
         if dash == "csm" and spec.get("tpv"):
             return csm_tpv_drill(raw, args, {str(k): str(v) for k, v in spec.items()}, page, g.cfg), None
         if dash == "csm" and spec.get("atx"):
@@ -445,6 +452,8 @@ def create_app(start_sync=True):
             try:
                 if dash == "hsh":
                     out = dmod.hsh_drill(raw, args, {str(k): str(v) for k, v in spec.items()}, 0, g.cfg)
+                elif str(spec.get("cmtg")) == "1":
+                    return jsonify(error="Meeting lists can’t be opened as a HubSpot list."), 400
                 else:  # CSM: exactly the CSM records behind the number, as a static list (no names needed)
                     sp = {str(k): str(v) for k, v in spec.items()}
                     out = (csm_tpv_drill(raw, args, sp, 0, g.cfg) if spec.get("tpv") else

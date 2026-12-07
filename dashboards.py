@@ -339,32 +339,36 @@ def _bd_step(stages, sid):
 
 
 AI_DEMO_SLUGS = {"partnership-kickoff-ai-powered-product-demo"}  # not an SDR demo
+# The SDR team’s demo meetings, by meeting name (any way they were booked, any link, active or deleted)
+SDR_DEMO_NAMES = {"partnership kickoff & product demo: darbpay", "demo: partnership kickoff - smb", "demo: partnership kickoff - ka",
+                  "meeting - exploring darb: control your costs with darb", "darb expense management meeting",
+                  "darb smart solutions for business expense management"}
+CSM_MEETING_NAMES = {"darb: meet your client success manager"}
+
+
+def _meeting_name(m):
+    return " ".join(((m[8] if len(m) > 8 else None) or "").replace("&amp;", "&").split()).lower()
 
 
 def _meeting_link(meta, m):
-    """What booked the meeting: ("rr", label) for a round-robin demo link (an active one, or a deleted/deactivated
-    “Partnership Kickoff” demo link), ("ai", label) for the AI-powered demo link, ("link", label) for any other link,
-    ("", "") for a meeting not booked through a link."""
-    if (m[4] if len(m) > 4 else None) != "MEETINGS_PUBLIC":
-        return "", ""
+    """("sdr", label) for one of the SDR team’s demo meetings (by name), ("ai", label) for the AI-powered demo link,
+    ("link", label) for any other meeting link, ("", "") for anything else."""
+    name = _meeting_name(m)
     lid = m[7] if len(m) > 7 else None
-    title = ((m[8] if len(m) > 8 else None) or "").replace("&amp;", "&")
-    t = title.lower()
     l = (meta.get("meeting_links") or {}).get(lid or "")
-    if l:
-        label = l["name"] or l["slug"] or f"Link {lid}"
-        if l["slug"] in AI_DEMO_SLUGS:
-            return "ai", label
-        return ("rr" if "ROUND_ROBIN" in l["type"] else "link"), label
-    if "ai-powered" in t:
-        return "ai", title or f"Link {lid}"
-    if "partnership kickoff" in t:
-        return "rr", f"{title} (deleted or inactive link)"
-    return "link", (f"Link {lid} (deleted or inactive)" if lid else "Unknown link")
+    title = ((m[8] if len(m) > 8 else None) or "").replace("&amp;", "&")
+    label = (l and (l["name"] or l["slug"])) or title or (f"Link {lid}" if lid else "")
+    if (l and l["slug"] in AI_DEMO_SLUGS) or "ai-powered" in name:
+        return "ai", label
+    if name in SDR_DEMO_NAMES:
+        return "sdr", title
+    if (m[4] if len(m) > 4 else None) == "MEETINGS_PUBLIC":
+        return "link", label + ("" if l or not lid else " (deleted or inactive link)")
+    return "", ""
 
 
 def _booker_name(meta, b):
-    return "Round-robin link (non-SDR host)" if b == "__rr__" else _owner_name(meta, b)
+    return "Round robin / non-SDR host" if b == "__rr__" else _owner_name(meta, b)
 
 
 def _sdr_owner_ids(meta, cfg):
@@ -401,12 +405,10 @@ def sdr_meetings(raw, args, today, cfg):
         how = MEET_HOW.get(m[4] or "", (m[4] or "Unknown").replace("_", " ").capitalize())
         kind, link_label = _meeting_link(meta, m)
         is_sdr = booker in sdrs
-        if kind == "ai":  # the AI-powered demo link never counts for SDRs
-            is_sdr = False
-        elif kind == "rr":  # a round-robin demo link: an SDR demo when a deal was created with it
-            is_sdr = mine is not None
-            if booker not in sdrs:
-                booker = "__rr__"
+        # The SDR team’s demo meetings are picked by name; they count as SDR demos once a deal was created with them
+        is_sdr = kind == "sdr"
+        if is_sdr and booker not in sdrs:
+            booker = "__rr__"
         base.append({"id": m[3][0], "mid": mid, "day": m[0], "start": m[1], "outcome": m[2] or "SCHEDULED", "how": how, "owner": owner,
                      "booker": booker, "sdr": is_sdr, "before": first is None or m[0] <= first, "has_deal": first is not None,
                      "link": link_label, "kind": kind,
@@ -484,43 +486,44 @@ def _sdr_meetings_section(raw, args, today, cfg):
         w = _week_start(date.fromisoformat(r["day"]), cfg)
         if w in wk:
             wk[w][0] += r["sdr"]
-            wk[w][1] += r["sdr"] and r["before"]
+            wk[w][1] += r["sdr"] and r["led"]
             wk[w][2] += r["how"] == "Meeting link"
     blocks = [
         {"type": "tiles", "title": "Meetings booked", "tiles": [
-            {"label": "Booked by SDRs, before a deal", "value": sst["before"], "tone": "hero", "drill": M(by="sdr", bd="1"),
-             "note": f"of {sst['n']:,} booked by SDRs", "help": "Meetings booked by the SDR team (owner, link owner or the person who logged it is an SDR) on or before the day the contact’s first deal was created, or with no deal yet."},
-            {"label": "Booked by SDRs", "value": sst["n"], "drill": M(by="sdr"), "note": f"{sst['link']:,} through a meeting link",
-             "help": "Meetings whose owner, or the person who logged them, is in the SDR team, plus round-robin demo link bookings that created a deal. The AI-powered demo link never counts."},
+            {"label": "SDR demos", "value": sst["led"], "tone": "hero", "drill": M(by="sdr", led="1"),
+             "note": f"of {sst['n']:,} SDR demo meetings booked · {sst['before']:,} before a deal",
+             "help": "SDR demo meetings (Partnership Kickoff & Product Demo: Darbpay; Demo: Partnership Kickoff - SMB / KA; Meeting - Exploring Darb: Control your costs with Darb; Darb Expense Management Meeting; Darb Smart Solutions for Business Expense Management) that a deal was created with, on or after the booking day."},
+            {"label": "SDR demo meetings booked", "value": sst["n"], "drill": M(by="sdr"), "note": f"{sst['link']:,} through a meeting link",
+             "help": "Every meeting with one of the SDR demo names, however it was booked (meeting link, calendar or logged), whether or not a deal was created yet."},
             {"label": "SDR show rate", "value": sst["show"], "fmt": "pct", "note": f"{sst['done']:,} completed, {sst['noshow']:,} no show",
-             "help": "Completed ÷ (Completed + No show) for SDR-booked meetings."},
+             "help": "Completed ÷ (Completed + No show) for SDR demo meetings."},
             {"label": "SDR deal rate", "value": sst["conv"], "fmt": "pct", "tone": "ok" if sst["conv"] == 100 else "warn" if sst["conv"] is not None else None,
-             "drill": M(by="sdr", ds="none"), "note": f"{sst['s_none']:,} SDR meetings with no deal" if sst["n"] else "No meetings",
-             "help": "SDR meetings with a deal created on or after the booking day ÷ SDR meetings. HubSpot creates a deal when a meeting is logged, so it should be 100%; click to see the meetings without a deal."},
+             "drill": M(by="sdr", ds="none"), "note": f"{sst['s_none']:,} SDR demo meetings with no deal" if sst["n"] else "No meetings",
+             "help": "SDR demo meetings with a deal created on or after the booking day ÷ SDR demo meetings booked. HubSpot creates a deal when a meeting is logged, so it should be 100%; click to see the meetings without a deal (they don’t count as SDR demos)."},
             {"label": "Via meeting link", "value": len(link_rows), "drill": M(lnk="1"), "note": "Everyone’s links", "help": "Meetings the contact booked through a HubSpot meeting link."},
-            {"label": "All meetings", "value": st["n"], "drill": M(), "note": f"{st['n'] - sst['n']:,} booked by others"}]},
-        {"type": "tiles", "title": "Where SDR meetings’ deals are now (BD pipeline)", "tiles": [
+            {"label": "All meetings", "value": st["n"], "drill": M(), "note": f"{st['n'] - sst['n']:,} other meetings"}]},
+        {"type": "tiles", "title": "Where SDR demos’ deals are now (BD pipeline)", "tiles": [
             {"label": l, "value": sst["s_" + k], "tone": {"won": "ok", "dlost": "bad"}.get(k, t) if k in ("booked", "noshow", "delivered", "won", "dlost") else None, "drill": M(by="sdr", ds=k),
-             "note": f"{round(100 * sst['s_' + k] / sst['n'], 1)}% of SDR meetings" if sst["n"] else ""} for k, l, t in BD_SHOW]},
-        {"type": "stack", "title": "SDR meetings by the deal’s stage now, per SDR", "legend": BD_SHOW, "part_key": "ds",
+             "note": f"{round(100 * sst['s_' + k] / sst['n'], 1)}% of SDR demo meetings" if sst["n"] else ""} for k, l, t in BD_SHOW]},
+        {"type": "stack", "title": "SDR demo meetings by the deal’s stage now, per SDR", "legend": BD_SHOW, "part_key": "ds",
          "rows": [{"label": r["label"], "parts": [r["s_" + k] for k, _, _ in BD_SHOW], "total": sum(r["s_" + k] for k, _, _ in BD_SHOW), "drill": r["drill"]}
                   for r in per(sdr_rows, "booker", "booker") if not r.get("_total")]},
-        {"type": "lines", "title": "SDR meetings, week by week", "labels": [w.strftime("%d %b") for w in weeks],
-         "series": [{"name": "Booked by SDRs", "tone": "slate", "values": [wk[w][0] for w in weeks]},
-                    {"name": "…before a deal", "tone": "ok", "values": [wk[w][1] for w in weeks]},
+        {"type": "lines", "title": "SDR demos, week by week", "labels": [w.strftime("%d %b") for w in weeks],
+         "series": [{"name": "SDR demo meetings booked", "tone": "slate", "values": [wk[w][0] for w in weeks]},
+                    {"name": "SDR demos (deal created)", "tone": "ok", "values": [wk[w][1] for w in weeks]},
                     {"name": "Via any meeting link", "tone": "warn", "values": [wk[w][2] for w in weeks]}],
          "help": "Weeks run Sunday to Saturday; each point is the week’s first day."},
-        {"type": "table", "title": "SDR meeting booking performance", "columns": cols_sdr, "rows": per(sdr_rows, "booker", "booker"), "help_cols": helps},
+        {"type": "table", "title": "SDR demo booking performance", "columns": cols_sdr, "rows": per(sdr_rows, "booker", "booker"), "help_cols": helps},
         {"type": "table", "title": "Meeting link performance", "columns": cols_link, "rows": per(link_rows, "link", "lk"), "help_cols": helps,
-         "help": "Every meeting booked through a HubSpot meeting link, one row per link. Round-robin demo links (and deleted or inactive “Partnership Kickoff” demo links) count as SDR demos when a deal was created with the meeting; the AI-powered demo link never does."},
+         "help": "Every meeting booked through a HubSpot meeting link, one row per link. Meetings with an SDR demo name count as SDR demos when a deal was created with them; the AI-powered demo link never does."},
         {"type": "bars", "title": "How meetings were booked", "rows": [{"label": k, "value": v, "drill": M(how=k)} for k, v in Counter(r["how"] for r in rows).most_common()]},
         {"type": "bars", "title": "Meeting outcomes", "rows": [{"label": l, "value": n, "tone": t, "drill": M(out=k)}
                                                                for k, l, t in MEET_OUT for n in [sum(r["outcome"] == k for r in rows)] if n]},
     ]
-    if not any(len(m) > 5 for m in (raw.get("meetings") or {}).values()) and raw.get("meetings"):
-        blocks.insert(0, {"type": "message", "tone": "warn", "text": "Who booked each meeting is read on the next pull. Until then nothing counts as booked by SDRs."})
-    summary = [("n", st["n"]), ("t", " meetings were booked "), ("b", _label(mpre, "booked")), ("t", "; "), ("n", sst["n"]), ("t", " by SDRs, "),
-               ("n", sst["before"]), ("t", " of them before a deal.")]
+    if not any(len(m) > 8 for m in (raw.get("meetings") or {}).values()) and raw.get("meetings"):
+        blocks.insert(0, {"type": "message", "tone": "warn", "text": "Meeting names and who booked them are read on the next pull. Until then nothing counts as an SDR demo."})
+    summary = [("n", st["n"]), ("t", " meetings were booked "), ("b", _label(mpre, "booked")), ("t", "; "), ("n", sst["n"]), ("t", " SDR demo meetings, "),
+               ("n", sst["led"]), ("t", " of them with a deal (SDR demos).")]
     return {"id": "meetings", "title": "Meetings", "blocks": blocks}, filters, summary
 
 
@@ -784,20 +787,96 @@ def filter_csm(raw, args, today, cfg):
         "churn": (_choices(Counter(r["churn"] for r in base), "All churn reasons", "No churn reason"), "Churn reason"),
     }
     for f in filters:  # the TPV and Auth & Transactions reports are about payments, not when the record was created or assigned
-        f["hide_tabs"] = ["tpv", "atx"]
+        f["hide_tabs"] = ["tpv", "atx", "cmeet"]
     rows = base
     for key, (opts, label) in picks.items():
         val = picked(args, key)
-        filters.append({"key": key, "label": label, "options": opts, "value": val, "multi": True, "hide_tabs": ["tpv", "atx"]})
+        filters.append({"key": key, "label": label, "options": opts, "value": val, "multi": True, "hide_tabs": ["tpv", "atx", "cmeet"]})
         rows = [r for r in rows if _match(r[key], val)]
     return rows, filters, cpre, apre
+
+
+def csm_meetings(raw, args, today, cfg):
+    """“Darb: Meet your Client Success Manager” meetings booked in the picked range, by owner."""
+    meta = raw["meta"]
+    opts = date_options("Booked")
+    mpre = args.get("cmpre") if args.get("cmpre") in {o[0] for o in opts} else "this_month"
+    rng = period(args, "cmpre", mpre, today, cfg)
+    base = []
+    for mid, m in (raw.get("meetings") or {}).items():
+        if not m[3] or not in_range(m[0], rng) or _meeting_name(m) not in CSM_MEETING_NAMES:
+            continue
+        owner = m[5] if len(m) > 5 else None
+        base.append({"id": m[3][0], "mid": mid, "day": m[0], "start": m[1], "outcome": m[2] or "SCHEDULED", "owner": owner,
+                     "how": MEET_HOW.get(m[4] or "", (m[4] or "Unknown").replace("_", " ").capitalize()),
+                     "before": False, "led": False, "dstage": ""})  # deal fields aren’t used here
+    own_opts = [_opt("", "Every CSM")] + sorted((_opt(o or "__none__", _owner_name(meta, o)) for o in {r["owner"] for r in base}), key=lambda x: x[1])
+    own = picked(args, "cmown")
+    filters = [date_filter("cmpre", "Meeting booked", opts, mpre, args, tabs=["cmeet"]),
+               {"key": "cmown", "label": "Meeting owner", "options": own_opts, "value": own, "multi": True, "tabs": ["cmeet"]}]
+    return [r for r in base if _match(r["owner"], own)], filters, mpre
+
+
+def _csm_meetings_section(raw, args, today, cfg):
+    meta = raw["meta"]
+    rows, filters, mpre = csm_meetings(raw, args, today, cfg)
+    M = lambda **kw: D(cmtg="1", **kw)
+    st = _meet_stats(rows)
+    g = defaultdict(list)
+    for r in rows:
+        g[r["owner"]].append(r)
+    table = sorted(({"label": _owner_name(meta, o), **_meet_stats(xs), "drill": M(own=o or "__none__")} for o, xs in g.items()), key=lambda x: -x["n"])
+    if table:
+        table.append({"label": "Total", "_total": True, **st})
+    weeks = sorted({_week_start(date.fromisoformat(r["day"]), cfg) for r in rows})[-26:]
+    wk = Counter(_week_start(date.fromisoformat(r["day"]), cfg) for r in rows)
+    cols = [["label", "CSM"], ["n", "Booked", "n", {}], ["done", "Completed", "n", {"out": "COMPLETED"}], ["noshow", "No show", "n", {"out": "NO_SHOW"}],
+            ["cancel", "Canceled", "n", {"out": "CANCELED"}], ["sched", "Still scheduled", "n", {"out": "SCHEDULED"}], ["show", "Show rate", "pct"]]
+    blocks = [
+        {"type": "tiles", "title": "“Meet your Client Success Manager” meetings", "tiles": [
+            {"label": "Meetings booked", "value": st["n"], "tone": "hero", "drill": M(), "note": f"{st['link']:,} through the meeting link",
+             "help": "Meetings named “Darb: Meet your Client Success Manager”, booked in the picked range, however they were booked."},
+            {"label": "Completed", "value": st["done"], "tone": "ok", "drill": M(out="COMPLETED")},
+            {"label": "No show", "value": st["noshow"], "tone": "bad", "drill": M(out="NO_SHOW")},
+            {"label": "Canceled", "value": st["cancel"], "drill": M(out="CANCELED")},
+            {"label": "Still scheduled", "value": st["sched"], "drill": M(out="SCHEDULED"), "note": "No outcome yet, or rescheduled"},
+            {"label": "Show rate", "value": st["show"], "fmt": "pct", "help": "Completed ÷ (Completed + No show)."}]},
+        {"type": "lines", "title": "CSM meetings booked, week by week", "labels": [w.strftime("%d %b") for w in weeks],
+         "series": [{"name": "Meetings booked", "tone": "ok", "values": [wk[w] for w in weeks]}], "help": "Weeks run Sunday to Saturday."},
+        {"type": "table", "title": "CSM meetings by CSM", "columns": cols, "rows": table,
+         "help_cols": {"Booked": "Meetings owned by this person.", "Show rate": "Completed ÷ (Completed + No show).", "Still scheduled": "No outcome yet, or rescheduled."}},
+    ]
+    if not any(len(m) > 8 for m in (raw.get("meetings") or {}).values()) and raw.get("meetings"):
+        blocks.insert(0, {"type": "message", "tone": "warn", "text": "Meeting names are read on the next pull. Until then this report is empty."})
+    summary = [("n", st["n"]), ("t", " “Meet your Client Success Manager” meetings booked "), ("b", _label(mpre, "booked")), ("t", "; "),
+               ("n", st["done"]), ("t", " completed.")]
+    return {"id": "cmeet", "title": "Meetings", "blocks": blocks}, filters, summary
+
+
+def csm_meet_drill(raw, args, spec, page, cfg):
+    today = datetime.now(ZoneInfo(cfg["timezone"])).date()
+    meta = raw["meta"]
+    rows, _, _ = csm_meetings(raw, args, today, cfg)
+    if "own" in spec:
+        rows = [r for r in rows if (r["owner"] or "__none__") == spec["own"]]
+    if spec.get("out"):
+        rows = [r for r in rows if r["outcome"] == spec["out"] or (spec["out"] == "SCHEDULED" and r["outcome"] == "RESCHEDULED")]
+    rows.sort(key=lambda r: r["day"], reverse=True)
+    outs = {k: l for k, l, _ in MEET_OUT}
+    items = [{"id": r["id"], "day": r["day"], "start": r["start"] or "—", "owner": _owner_name(meta, r["owner"]), "how": r["how"],
+              "outcome": outs.get(r["outcome"], r["outcome"].capitalize())} for r in rows]
+    start = max(0, page) * PAGE
+    return {"total": len(items), "page": page, "pages": (len(items) + PAGE - 1) // PAGE, "items": items[start:start + PAGE],
+            "note": "One row per meeting, newest booking first. The name is the meeting’s first contact.", "sorted": True,
+            "columns": [["day", "Booked"], ["start", "Meeting date"], ["owner", "CSM"], ["how", "How booked"], ["outcome", "Outcome"]]}
 
 
 def compute_csm(raw, args, today, cfg):
     meta = raw["meta"]
     rows, filters, cpre, apre = filter_csm(raw, args, today, cfg)
     tpv_accounts, tpv_filters, _ = _tpv_accounts(raw, args, today, cfg)
-    filters = filters + tpv_filters
+    cmeet_sec, cmeet_filters, cmeet_summary = _csm_meetings_section(raw, args, today, cfg)
+    filters = filters + tpv_filters + cmeet_filters
     tpv_blocks, tpv_last = _csm_tpv_blocks(raw, args, today, cfg, tpv_accounts)
     atx_blocks, atx_last = _csm_atx_blocks(raw, args, today, cfg, tpv_accounts)
     g = Counter(r["group"] for r in rows)
@@ -884,9 +963,11 @@ def compute_csm(raw, args, today, cfg):
                 {"type": "table", "title": "Every churn reason by client tier", "columns": [["label", "Churn reason"], ["KA", "KA", "n", {"tier": "KA"}], ["SMB", "SMB", "n", {"tier": "SMB"}], ["none", "No tier", "n", {"tier": "__none__"}], ["total", "Accounts", "n", {}], ["tpv", "Monthly TPV", "sar"]], "rows": churn_rows}]},
             {"id": "tpv", "title": "TPV", "blocks": tpv_blocks},
             {"id": "atx", "title": "Auth & Transactions", "blocks": atx_blocks},
+            cmeet_sec,
         ],
         "summary_by_tab": {"tpv": [("n", len(tpv_accounts)), ("t", " CSM accounts; "), ("n", round(tpv_last)), ("t", " SAR TPV last month.")],
-                           "atx": [("n", len(tpv_accounts)), ("t", " CSM accounts; "), ("n", round(atx_last)), ("t", " transactions last month.")]},
+                           "atx": [("n", len(tpv_accounts)), ("t", " CSM accounts; "), ("n", round(atx_last)), ("t", " transactions last month.")],
+                           "cmeet": cmeet_summary},
         "notes": ["Accounts are records of the CSMs object whose owner’s main HubSpot team is CSMs, created in the picked create-date range and, if picked, assigned in the assign-date range.",
                   "Onboarding: KYB Approved, First Card Ordered, Wallet Funded. Churn risk: the 3+ and 14+ day stages. Churned or lost: Churned (30+ Days) and Customer Lost.",
                   "Monthly TPV and Active Cards are summed from each record’s own fields.",

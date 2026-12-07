@@ -527,7 +527,7 @@
     };
     panel.exp.hidden = root.dataset.export !== '1';  // only people allowed to export see the button
     panel.hslNote.textContent = '';
-    panel.hsl.hidden = !(['hsh', 'csm'].includes(dash) && root.dataset.export === '1' && !spec.adm);
+    panel.hsl.hidden = !(['hsh', 'csm'].includes(dash) && root.dataset.export === '1' && !spec.adm && !spec.cmtg);
     panel.hsl.disabled = false;
     panel.hsl.onclick = async () => {
       const win = window.open('', '_blank');  // opened now, so the browser doesn’t block it after the wait
