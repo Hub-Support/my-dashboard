@@ -43,7 +43,8 @@ MKT_PROPS = ["createdate", "hubspot_owner_assigneddate", "hubspot_owner_id", "hs
 EMAIL_PROPS = ["hs_timestamp", "hs_sequence_id", "hs_email_status", "hs_email_open_count", "hs_email_click_count", "hs_email_reply_count", "hubspot_owner_id",
                "hs_email_to_email", "hs_template_id", "hs_email_subject", "hs_email_from_email"]
 ONE_TO_ONE_OPTOUT = "hs_email_optout_607797412"  # "Opted out of email: One to One"
-MEETING_PROPS = ["hs_createdate", "hs_meeting_start_time", "hs_meeting_outcome", "hs_meeting_source", "hubspot_owner_id", "hs_created_by_user_id"]
+MEETING_PROPS = ["hs_createdate", "hs_meeting_start_time", "hs_meeting_outcome", "hs_meeting_source", "hubspot_owner_id", "hs_created_by_user_id",
+                 "hs_created_by_scheduling_page", "hs_meeting_title"]
 CSM_PROPS = ["hs_createdate", "hubspot_owner_assigneddate", "hubspot_owner_id", "csm_stage", "client_tier", "churn_reason", "monthly_tpv", "active_cards",
              "client_status", "first_transaction_date", "last_transaction_date", "capital_sar"]
 
@@ -305,7 +306,7 @@ class Store:
                     log.error("SDR activities: %s", e)
                     meta["sdr_act_error"] = str(e)
                 finished("sdr_acts")
-            if "sdr" in want and ("mkt" not in want or data.get("meetings_v") != 2):  # the SDR meetings report (Marketing usually pulls them)
+            if "sdr" in want and ("mkt" not in want or data.get("meetings_v") != 3):  # the SDR meetings report (Marketing usually pulls them)
                 try:
                     self._meetings(hs, data, meta, tz, cfg, full, since["sdr"])
                 except HubSpotError as e:
@@ -579,9 +580,9 @@ class Store:
         self._meetings(hs, data, meta, tz, cfg, full, since_ms)
 
     def _meetings(self, hs, data, meta, tz, cfg, full, since_ms):
-        """Meetings, compact: [booked day, start day, outcome, contacts, source, owner, created by (owner id)].
+        """Meetings, compact: [booked day, start day, outcome, contacts, source, owner, created by (owner id), meeting link id, title].
         The first pull after the owner fields were added reads every meeting again from the start date."""
-        first = data.get("meetings_v") != 2
+        first = data.get("meetings_v") != 3
         if first:
             full, since_ms = True, day_ms(cfg["history_start"], tz)
         users = meta.get("owner_users") or {}
@@ -596,7 +597,8 @@ class Store:
                     continue
                 mfresh[str(m["id"])] = [created, local_day(p.get("hs_meeting_start_time"), tz), (p.get("hs_meeting_outcome") or "").upper() or None, [],
                                         (p.get("hs_meeting_source") or "").upper() or None, p.get("hubspot_owner_id") or None,
-                                        users.get(str(p.get("hs_created_by_user_id") or "")) or None]
+                                        users.get(str(p.get("hs_created_by_user_id") or "")) or None,
+                                        str(p.get("hs_created_by_scheduling_page") or "") or None, (p.get("hs_meeting_title") or "")[:80] or None]
             if mfresh:
                 for mid, cids in hs.associations("meetings", "contacts", list(mfresh)).items():
                     if mid in mfresh:
@@ -604,7 +606,13 @@ class Store:
                 data["meetings"].update(mfresh)
 
         hs.search_each("meetings", [], MEETING_PROPS, "hs_createdate" if full else "hs_lastmodifieddate", since_ms, mhandle)
-        data["meetings_v"] = 2
+        data["meetings_v"] = 3
+        try:  # which link is round robin; a deleted link is missing here
+            meta["meeting_links"] = hs.meeting_links()
+            meta["meeting_links_error"] = None
+        except HubSpotError as e:
+            log.error("Meeting links: %s", e)
+            meta["meeting_links_error"] = str(e)
 
     ACT_OBJECTS = (("calls", "c"), ("emails", "e"), ("notes", "n"), ("communications", "w"))
 

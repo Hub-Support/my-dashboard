@@ -111,6 +111,17 @@ class HubSpot:
                     break
         return out
 
+    def meeting_links(self):
+        """Every active meeting link: {id: {slug, name, type}}. Needs the scheduler.meetings.meeting-link.read scope."""
+        out, after = {}, None
+        while True:
+            data = self.call("GET", "/scheduler/v3/meetings/meeting-links", params={"limit": 100, **({"after": after} if after else {})})
+            for l in data.get("results", []):
+                out[str(l.get("id"))] = {"slug": l.get("slug") or "", "name": l.get("name") or "", "type": (l.get("type") or "").upper()}
+            after = ((data.get("paging") or {}).get("next") or {}).get("after")
+            if not after:
+                return out
+
     def pipelines(self, obj):
         """{stage id: {"label", "pipeline", "order", "closed", "won"}} and {pipeline id: label}."""
         stages, pipes = {}, {}
