@@ -756,6 +756,7 @@ def _sdr_overview(raw, args, today, cfg):
         {"type": "tiles", "title": "What the SDR team did", "tiles": tiles},
         {"type": "table", "title": "By SDR", "columns": [["label", "SDR"]] + [[k, l, "n", {"m": k}] for k, l, _ in SDR_OV], "rows": table,
          "help_cols": {l: SDR_OV_HELP[k] for k, l, _ in SDR_OV}},
+        *_sdr_reach_blocks(raw, rng, want, O),
         {"type": "lines", "title": f"Activity by {unit}", "labels": [fmtb(b) for b in buckets],
          "series": [{"name": l, "tone": t, "values": [tr[k][b] for b in buckets]} for k, l, t in
                     (("calls", "Calls", "slate"), ("emails", "Emails", "warn"), ("wa", "WhatsApp", "ok"), ("notes", "Notes", "silver"))]},
@@ -773,6 +774,55 @@ def _sdr_overview(raw, args, today, cfg):
     return {"id": "overview", "title": "Overview", "blocks": blocks}, filters, summary, rng
 
 
+SDR_SEGS = [("ph", "Leads with a phone number", "Every lead with a phone number"), ("em", "Leads with email only", "Email and no phone number")]
+
+
+def _seg_ok(r, seg):
+    ph, em = r.get("ph"), r.get("em")
+    return {"ph": bool(ph), "em": em and not ph, "sa": ph == "sa", "nsa": ph == "other"}.get(seg, False)
+
+
+def _sdr_contact_acts(raw):
+    """{contact id: [(type, day)]} for calls and emails by the SDR team."""
+    out = defaultdict(list)
+    for v in (raw.get("sdr_acts") or {}).values():
+        if v[0] in ("c", "e"):
+            for c in v[3]:
+                out[c].append((v[0], v[2]))
+    return out
+
+
+def _sdr_reach_blocks(raw, rng, want, O):
+    """Leads assigned in the period by contact details: phone only (Saudi / non-Saudi) and email only, with how many were reached."""
+    leads = raw.get("sdr") or {}
+    acts = _sdr_contact_acts(raw)
+    if not any("ph" in r for r in leads.values()):
+        return [{"type": "message", "tone": "warn", "text": "Phone numbers and emails are read on the next pull. Until then the phone and email blocks are empty."}]
+    blocks = []
+    for seg, title, sub in SDR_SEGS:
+        L = [c for c, r in leads.items() if r.get("owner") in want and in_range(r.get("assigned") or r.get("created"), rng) and _seg_ok(r, seg)]
+        kind = "e" if seg == "em" else "c"
+        word = "email" if seg == "em" else "call"
+        reached = [c for c in L if any(t == kind for t, _ in acts.get(c, []))]
+        n_acts = sum(1 for c in L for t, _ in acts.get(c, []) if t == kind)
+        if seg == "ph":
+            sa = sum(1 for c in L if leads[c].get("ph") == "sa")
+            sub = f"{sa:,} Saudi · {len(L) - sa:,} other countries"
+        blocks.append({"type": "tiles", "title": title, "tiles": [
+            {"label": "Leads", "value": len(L), "drill": O(seg=seg, sm="leads"), "note": sub,
+             "help": ("Leads with a phone number (with or without an email)" if seg == "ph" else "Leads with an email and no phone number") +
+                     ", assigned to the picked SDRs in the period. Saudi: +966, 00966 or 05…"},
+            {"label": "Emailed" if seg == "em" else "Called", "value": len(reached), "tone": "ok", "drill": O(seg=seg, sm="reached"),
+             "note": f"{round(100 * len(reached) / len(L))}% of these leads" if L else "No leads",
+             "help": f"Leads with at least one {'one-to-one email' if seg == 'em' else 'call'} by the SDR team (any date)."},
+            {"label": f"Not {'emailed' if seg == 'em' else 'called'}", "value": len(L) - len(reached), "tone": "warn" if len(L) > len(reached) else None,
+             "drill": O(seg=seg, sm="not")},
+            {"label": "Emails sent" if seg == "em" else "Calls", "value": n_acts, "drill": O(seg=seg, sm="acts"),
+             "note": f"{round(n_acts / len(L), 1)} per lead" if L else "",
+             "help": f"Every {word} the SDR team made to these leads (any date)."}]})
+    return blocks
+
+
 def sdr_ov_drill(raw, args, spec, page, cfg):
     """The records behind a number on the SDR Overview: contacts for leads, activities and meetings; deals for demo stages."""
     today = datetime.now(ZoneInfo(cfg["timezone"])).date()
@@ -782,7 +832,20 @@ def sdr_ov_drill(raw, args, spec, page, cfg):
     pick = picked(args, "sdrs")
     want = {spec["own"]} if spec.get("own") else (set(pick) if pick else sdrs)
     metric = spec.get("m")
-    rows = [e for e in ev if e[2] in want and e[1] and in_range(e[1], rng) and (not metric or e[0] == metric) and e[3]]
+    if spec.get("seg"):  # the phone / email blocks
+        leads = raw.get("sdr") or {}
+        L = {c for c, r in leads.items() if r.get("owner") in want and in_range(r.get("assigned") or r.get("created"), rng) and _seg_ok(r, spec["seg"])}
+        kind = "e" if spec["seg"] == "em" else "c"
+        acts = _sdr_contact_acts(raw)
+        sm = spec.get("sm")
+        if sm == "acts":
+            rows = [("emails" if kind == "e" else "calls", day, leads[c]["owner"], c) for c in L for t, day in acts.get(c, []) if t == kind]
+        else:
+            hit = {c for c in L if any(t == kind for t, _ in acts.get(c, []))}
+            pick_ = hit if sm == "reached" else (L - hit) if sm == "not" else L
+            rows = [("leads", leads[c].get("assigned") or leads[c].get("created"), leads[c]["owner"], c) for c in pick_]
+    else:
+        rows = [e for e in ev if e[2] in want and e[1] and in_range(e[1], rng) and (not metric or e[0] == metric) and e[3]]
     rows.sort(key=lambda e: e[1], reverse=True)
     labels = {k: l for k, l, _ in SDR_OV}
     items = [{"id": e[3], "day": e[1], "what": labels[e[0]], "sdr": _owner_name(meta, e[2]), "kind": "deal" if e[0] in ("booked", "noshow", "delivered") else "contact"}

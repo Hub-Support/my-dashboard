@@ -33,7 +33,8 @@ CACHE = DATA / "cache.json"
 PARTIAL = DATA / "partial.json"  # a full pull’s progress, so a restart continues instead of starting over
 CACHE_VERSION = 1
 
-SDR_PROPS = ["createdate", "hubspot_owner_assigneddate", "hubspot_owner_id", "hs_lead_status", "lead_source", "hs_time_to_first_engagement"]
+SDR_PROPS = ["createdate", "hubspot_owner_assigneddate", "hubspot_owner_id", "hs_lead_status", "lead_source", "hs_time_to_first_engagement",
+             "phone", "mobilephone", "email"]
 BDM_PROPS = ["createdate", "hubspot_owner_assigneddate", "hubspot_owner_id", "lead_source", "contcat_owner", "dealstage", "pipeline", "client_tier", "closedate", "amount"]
 MKT_PROPS = ["createdate", "hubspot_owner_assigneddate", "hubspot_owner_id", "hs_lead_status", "lead_source",
              "last_sms_campaign", "last_marketing_sms_click_date__time", "last_marketing_sms_open_date__time",
@@ -91,6 +92,18 @@ def num(v):
         return float(v)
     except (TypeError, ValueError):
         return 0.0
+
+
+def phone_kind(v):
+    """"sa" for a Saudi number (+966, 00966, 05…), "other" for any other number, None for no number."""
+    d = "".join(ch for ch in str(v or "") if ch.isdigit())
+    if len(d) < 7:
+        return None
+    if d.startswith("00"):
+        d = d[2:]
+    if d.startswith("966") or (d.startswith("05") and len(d) == 10) or (d.startswith("5") and len(d) == 9):
+        return "sa"
+    return "other"
 
 
 DEMO_STAGES = (("demo scheduled", "booked"), ("no show", "noshow"), ("demo delivered", "delivered"))
@@ -227,6 +240,7 @@ class Store:
                 data["sdr_acts_v"] = self.raw.get("sdr_acts_v")
                 data["meetings_v"] = self.raw.get("meetings_v")
                 data["bdm_v"] = self.raw.get("bdm_v")
+                data["sdr_v"] = self.raw.get("sdr_v")
 
             team = cfg["teams"]
             want = set(cfg["dashboards"])
@@ -258,8 +272,11 @@ class Store:
 
             if "sdr" in want and todo("sdr"):
                 self.set(message="Pulling SDR leads")
-                hs.search_each("contacts", [{"propertyName": "hubspot_team_id", "operator": "EQ", "value": team["sdr"]}], SDR_PROPS, dates["sdr"], since["sdr"],
+                again = data.get("sdr_v") != 2  # phone and email are new: read every lead once more from the start date
+                hs.search_each("contacts", [{"propertyName": "hubspot_team_id", "operator": "EQ", "value": team["sdr"]}], SDR_PROPS,
+                               "createdate" if again else dates["sdr"], day_ms(cfg["history_start"], tz) if again else since["sdr"],
                                lambda page: changed.extend(self._sdr(page, data, meta, tz, cfg)))
+                data["sdr_v"] = 2
             if changed:
                 self.set(message=f"Linking {len(changed):,} leads to their companies")
                 links = hs.associations("contacts", "companies", changed)
@@ -558,6 +575,8 @@ class Store:
                 "source": self._label(meta["contact_source"], p.get("lead_source")),
                 "resp_ms": int(num(p.get("hs_time_to_first_engagement"))) or None,
                 "tier": data["sdr"].get(cid, {}).get("tier"),
+                "ph": phone_kind(p.get("mobilephone") or p.get("phone")),
+                "em": bool((p.get("email") or "").strip()),
             }
             changed.append(cid)
         return changed
