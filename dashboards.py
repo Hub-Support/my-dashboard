@@ -367,8 +367,37 @@ def _meeting_link(meta, m):
     return "", ""
 
 
+def _demo_credit(m, sdrs, leads, deal_sdr=None):
+    """Which SDR gets the meeting (BDs host every demo, so the SDR is never on the meeting itself): the SDR who logged it,
+    else the SDR who owns the contact, else the SDR in the Contact owner field of the deal created with the meeting,
+    else the SDR who owns the meeting."""
+    owner, creator = (m[5] if len(m) > 5 else None), (m[6] if len(m) > 6 else None)
+    if creator in sdrs:
+        return creator
+    for c in m[3] or []:
+        o = (leads.get(c) or {}).get("owner")
+        if o in sdrs:
+            return o
+    for c in m[3] or []:  # the contact moved to a BD: use the deal’s Contact owner (the SDR)
+        for day, co in (deal_sdr or {}).get(c, []):
+            if day >= m[0] and co in sdrs:
+                return co
+    return owner if owner in sdrs else None
+
+
+def _deal_sdr(raw):
+    """{contact id: [(deal created day, deal’s Contact owner id)]}."""
+    out = defaultdict(list)
+    for did, cids in (raw.get("deal_contacts") or {}).items():
+        d = (raw.get("bdm") or {}).get(did)
+        if d and d.get("created") and d.get("co_id"):
+            for c in cids:
+                out[c].append((d["created"], d["co_id"]))
+    return out
+
+
 def _booker_name(meta, b):
-    return "Round robin / non-SDR host" if b == "__rr__" else _owner_name(meta, b)
+    return "No SDR (contact not owned by an SDR)" if b == "__rr__" else _owner_name(meta, b)
 
 
 def _sdr_owner_ids(meta, cfg):
@@ -380,7 +409,7 @@ def sdr_meetings(raw, args, today, cfg):
     """Every meeting with a contact, booked in the picked range: who booked it, how, its outcome, and whether it came before the deal.
     Booked by an SDR: the meeting’s owner (for a meeting link, the link’s owner) or the person who logged it is in the SDR team."""
     meta = raw["meta"]
-    sdrs = _sdr_owner_ids(meta, cfg)
+    sdrs = _sdr_owner_ids(meta, cfg) | {r.get("owner") for r in (raw.get("sdr") or {}).values() if r.get("owner")}
     opts = date_options("Booked")
     mpre = args.get("mpre") if args.get("mpre") in {o[0] for o in opts} else "this_month"
     rng = period(args, "mpre", mpre, today, cfg)
@@ -392,12 +421,13 @@ def sdr_meetings(raw, args, today, cfg):
             for c in cids:
                 deals[c].append((d["created"], did, d.get("stage_id")))
     base = []
+    dsdr = _deal_sdr(raw)
     for mid, m in (raw.get("meetings") or {}).items():
         if not m[3] or not in_range(m[0], rng):
             continue
         owner = m[5] if len(m) > 5 else None
         creator = m[6] if len(m) > 6 else None
-        booker = creator if creator in sdrs else owner if owner in sdrs else (owner or creator)
+        booker = _demo_credit(m, sdrs, raw.get("sdr") or {}, dsdr) or (owner or creator)
         dd = sorted(x for c in m[3] for x in deals.get(c, []))
         first = dd[0][0] if dd else None
         mine = next((x for x in dd if x[0] >= m[0]), None)  # the deal created with (or after) the meeting
@@ -486,13 +516,13 @@ def _sdr_meetings_section(raw, args, today, cfg):
         w = _week_start(date.fromisoformat(r["day"]), cfg)
         if w in wk:
             wk[w][0] += r["sdr"]
-            wk[w][1] += r["sdr"] and r["led"]
+            wk[w][1] += r["sdr"] and r["before"]
             wk[w][2] += r["how"] == "Meeting link"
     blocks = [
         {"type": "tiles", "title": "Meetings booked", "tiles": [
-            {"label": "SDR demos", "value": sst["led"], "tone": "hero", "drill": M(by="sdr", led="1"),
-             "note": f"of {sst['n']:,} SDR demo meetings booked · {sst['before']:,} before a deal",
-             "help": "SDR demo meetings (Partnership Kickoff & Product Demo: Darbpay; Demo: Partnership Kickoff - SMB / KA; Meeting - Exploring Darb: Control your costs with Darb; Darb Expense Management Meeting; Darb Smart Solutions for Business Expense Management) that a deal was created with, on or after the booking day."},
+            {"label": "SDR demos", "value": sst["before"], "tone": "hero", "drill": M(by="sdr", bd="1"),
+             "note": f"of {sst['n']:,} SDR demo meetings booked",
+             "help": "SDR demo meetings (Partnership Kickoff & Product Demo: Darbpay; Demo: Partnership Kickoff - SMB / KA; Meeting - Exploring Darb: Control your costs with Darb; Darb Expense Management Meeting; Darb Smart Solutions for Business Expense Management) booked on or before the day the contact’s first deal was created, or with no deal yet. A meeting booked after the deal already existed isn’t an SDR demo."},
             {"label": "SDR demo meetings booked", "value": sst["n"], "drill": M(by="sdr"), "note": f"{sst['link']:,} through a meeting link",
              "help": "Every meeting with one of the SDR demo names, however it was booked (meeting link, calendar or logged), whether or not a deal was created yet."},
             {"label": "SDR show rate", "value": sst["show"], "fmt": "pct", "note": f"{sst['done']:,} completed, {sst['noshow']:,} no show",
@@ -510,7 +540,7 @@ def _sdr_meetings_section(raw, args, today, cfg):
                   for r in per(sdr_rows, "booker", "booker") if not r.get("_total")]},
         {"type": "lines", "title": "SDR demos, week by week", "labels": [w.strftime("%d %b") for w in weeks],
          "series": [{"name": "SDR demo meetings booked", "tone": "slate", "values": [wk[w][0] for w in weeks]},
-                    {"name": "SDR demos (deal created)", "tone": "ok", "values": [wk[w][1] for w in weeks]},
+                    {"name": "SDR demos (before a deal)", "tone": "ok", "values": [wk[w][1] for w in weeks]},
                     {"name": "Via any meeting link", "tone": "warn", "values": [wk[w][2] for w in weeks]}],
          "help": "Weeks run Sunday to Saturday; each point is the week’s first day."},
         {"type": "table", "title": "SDR demo booking performance", "columns": cols_sdr, "rows": per(sdr_rows, "booker", "booker"), "help_cols": helps},
@@ -523,7 +553,7 @@ def _sdr_meetings_section(raw, args, today, cfg):
     if not any(len(m) > 8 for m in (raw.get("meetings") or {}).values()) and raw.get("meetings"):
         blocks.insert(0, {"type": "message", "tone": "warn", "text": "Meeting names and who booked them are read on the next pull. Until then nothing counts as an SDR demo."})
     summary = [("n", st["n"]), ("t", " meetings were booked "), ("b", _label(mpre, "booked")), ("t", "; "), ("n", sst["n"]), ("t", " SDR demo meetings, "),
-               ("n", sst["led"]), ("t", " of them with a deal (SDR demos).")]
+               ("n", sst["before"]), ("t", " of them booked before a deal (SDR demos).")]
     return {"id": "meetings", "title": "Meetings", "blocks": blocks}, filters, summary
 
 
@@ -578,7 +608,7 @@ SDR_OV_HELP = {
     "emails": "One-to-one emails the SDR sent from their own email domain, on the send date. Sequence and automated emails aren’t counted.",
     "wa": "WhatsApp: messages logged on contacts, and messages the SDR sent from the HubSpot inbox. Counted once per contact per day.",
     "notes": "Notes the SDR wrote, on the note’s date.",
-    "meet": "SDR demo meetings (Partnership Kickoff & Product Demo: Darbpay; Demo: Partnership Kickoff - SMB / KA; Meeting - Exploring Darb; Darb Expense Management Meeting; Darb Smart Solutions…) on the day they were booked, credited to the SDR who owns or logged them.",
+    "meet": "SDR demo meetings (Partnership Kickoff & Product Demo: Darbpay; Demo: Partnership Kickoff - SMB / KA; Meeting - Exploring Darb; Darb Expense Management Meeting; Darb Smart Solutions…) booked on or before the day the contact’s first deal was created (or with no deal yet), counted on the day they were booked, credited to the SDR who owns the contact (BDs host every demo), or the SDR in the Contact owner field of the deal created with the meeting if the contact has moved to a BD.",
     "booked": "Deals that entered Demo Scheduled in the period, credited to the deal’s contact owner (the SDR).",
     "noshow": "Deals that entered No Show in the period, credited to the deal’s contact owner (the SDR).",
     "delivered": "Deals that entered Demo Delivered in the period, credited to the deal’s contact owner (the SDR).",
@@ -615,10 +645,22 @@ def sdr_events(raw, cfg):
             if owner in sdrs and day and k not in wa_seen:
                 wa_seen.add(k)
                 ev.append(("wa", day, owner, t.get("contact")))
+    dsdr = _deal_sdr(raw)
+    first_deal = {}
+    for c, xs in dsdr.items():
+        first_deal[c] = min(d for d, _ in xs)
+    for did, cids in (raw.get("deal_contacts") or {}).items():  # deals without a Contact owner count too
+        d = (raw.get("bdm") or {}).get(did)
+        if d and d.get("created"):
+            for c in cids:
+                if c not in first_deal or d["created"] < first_deal[c]:
+                    first_deal[c] = d["created"]
     for m in (raw.get("meetings") or {}).values():
         if m[3] and _meeting_link(meta, m)[0] == "sdr":
-            owner, creator = (m[5] if len(m) > 5 else None), (m[6] if len(m) > 6 else None)
-            booker = creator if creator in sdrs else owner if owner in sdrs else "__rr__"
+            fd = min((first_deal[c] for c in m[3] if c in first_deal), default=None)
+            if fd is not None and m[0] > fd:  # booked after the deal already existed: not an SDR demo
+                continue
+            booker = _demo_credit(m, sdrs, leads, dsdr) or "__rr__"
             ev.append(("meet", m[0], booker, m[3][0]))
     dc = raw.get("deal_contacts") or {}
     for did, d in (raw.get("bdm") or {}).items():
