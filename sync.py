@@ -242,7 +242,7 @@ class Store:
                 since["bdm"] = since["csm"] = since["sdr"]
                 dates = {"sdr": "createdate", "bdm": "createdate", "csm": "hs_createdate"}
                 data = {"sdr": {}, "bdm": {}, "csm": {}, "mkt": {}, "company_tier": {}, "unknown_daily": {}, "seq_emails": {}, "meetings": {}, "deal_contacts": {}, "tpl_subject": {},
-                        "wa_threads": {}, "wa_groups": {}, "sdr_acts": {}}
+                        "wa_threads": {}, "wa_groups": {}, "sdr_acts": {}, "sdr_co": {}}
                 resumed = self._load_partial(scope)
                 if resumed:
                     data, prog, started = resumed["data"], resumed["prog"], resumed["started"]
@@ -251,11 +251,12 @@ class Store:
                 cutoff = self.synced_at() - 10 * 60_000
                 since = {"sdr": cutoff, "bdm": cutoff, "csm": cutoff}
                 dates = {"sdr": "lastmodifieddate", "bdm": "hs_lastmodifieddate", "csm": "hs_lastmodifieddate"}
-                data = {k: dict(self.raw.get(k, {})) for k in ("sdr", "bdm", "csm", "mkt", "company_tier", "unknown_daily", "seq_emails", "meetings", "deal_contacts", "tpl_subject", "wa_threads", "wa_groups", "adm", "signups", "hsh", "tpv", "sdr_acts")}
+                data = {k: dict(self.raw.get(k, {})) for k in ("sdr", "bdm", "csm", "mkt", "company_tier", "unknown_daily", "seq_emails", "meetings", "deal_contacts", "tpl_subject", "wa_threads", "wa_groups", "adm", "signups", "hsh", "tpv", "sdr_acts", "sdr_co")}
                 data["sdr_acts_v"] = self.raw.get("sdr_acts_v")
                 data["meetings_v"] = self.raw.get("meetings_v")
                 data["bdm_v"] = self.raw.get("bdm_v")
                 data["sdr_v"] = self.raw.get("sdr_v")
+                data["sdr_co_v"] = self.raw.get("sdr_co_v")
 
             team = cfg["teams"]
             want = set(cfg["dashboards"])
@@ -341,6 +342,15 @@ class Store:
                     meta["wa_error"] = str(e)
                 finished("whatsapp")
 
+            if "sdr" in want and todo("sdr_co"):  # SDR companies: first demo delivered, KYB approved, inbound/outbound
+                try:
+                    self._sdr_companies(hs, data, meta, tz, cfg, full or data.get("sdr_co_v") != 2, since["sdr"])
+                    data["sdr_co_v"] = 2
+                    meta["sdr_co_error"] = None
+                except HubSpotError as e:
+                    log.error("SDR companies: %s", e)
+                    meta["sdr_co_error"] = str(e)
+                finished("sdr_co")
             if "sdr" in want and todo("sdr_acts"):  # calls, emails, notes and WhatsApp logged by the SDR team, per contact
                 try:
                     if data.get("sdr_acts_v") != 4:  # v3 adds logged SMS, v4 the exact time  # never read, or read before emails were limited to one-to-one: read again from the start date
@@ -541,6 +551,7 @@ class Store:
             "csm_name_prop": csm_name or "company_name",
             "owners": {k: v["name"] for k, v in owners.items()},
             "owner_teams": {k: v.get("teams") or [] for k, v in owners.items()},
+            "team_ids": {k: str(v) for k, v in (cfg.get("teams") or {}).items()},
             "owner_users": {v["user"]: k for k, v in owners.items() if v.get("user")},
             "owner_domains": {k: v["email"].rsplit("@", 1)[-1] for k, v in owners.items() if "@" in (v.get("email") or "")},
             "csm_teams": sorted({str(cfg["teams"].get("csm") or ""), *[str(t) for t in cfg.get("csm_admin_teams", ["94826426"])]} - {""}),
@@ -668,6 +679,49 @@ class Store:
         except HubSpotError as e:
             log.error("Meeting links: %s", e)
             meta["meeting_links_error"] = str(e)
+
+    def _sdr_companies(self, hs, data, meta, tz, cfg, full, since_ms):
+        """Companies whose HubSpot team is the SDR team (as in the HubSpot “SDR - Companies …” reports):
+        data["sdr_co"][id] = {name, owner, ds / dns (First Demo schedule / no show day), dd (First Demo Delivered day), kyb (KYB Approved day), io (Lead Source Type),
+        pdd (first day an associated deal entered Demo Delivered (Partners))}."""
+        cos = {} if full else dict(data.get("sdr_co") or {})
+        team = str(cfg["teams"].get("sdr") or "")
+        if not team:
+            return
+        partner_dd = [sid for sid, st in (meta.get("stages") or {}).items()
+                      if (st.get("label") or "").strip().lower().startswith("demo delivered") and "partner" in (st.get("pipeline") or "").lower()]
+        partner_dd = partner_dd or ["1445446832"]
+        props = ["name", "hubspot_owner_id", "first_demo_schedule", "first_demo_no_show", "first_demo_delivered", "kyb_approved", "lead_source_type", "hubspot_team_id"]
+        changed = []
+        self.set(message="Pulling SDR companies")
+
+        def handle(page):
+            for c in page:
+                p = c.get("properties") or {}
+                cid = str(c["id"])
+                if str(p.get("hubspot_team_id") or "") != team:
+                    cos.pop(cid, None)
+                    continue
+                cos[cid] = {"name": p.get("name"), "owner": p.get("hubspot_owner_id") or None, "ds": local_day(p.get("first_demo_schedule"), tz),
+                            "dns": local_day(p.get("first_demo_no_show"), tz), "dd": local_day(p.get("first_demo_delivered"), tz),
+                            "kyb": local_day(p.get("kyb_approved"), tz), "io": p.get("lead_source_type") or None, "pdd": (cos.get(cid) or {}).get("pdd")}
+                changed.append(cid)
+        hs.search_each("companies", [{"propertyName": "hubspot_team_id", "operator": "EQ", "value": team}], props,
+                       "hs_lastmodifieddate", 0 if full else since_ms, handle)
+        if changed:  # the OR in the report: an associated deal entered Demo Delivered (Partners)
+            links = hs.associations("companies", "deals", changed)
+            deal_ids = sorted({d for ds in links.values() for d in ds})
+            entered = {}
+            for d in hs.batch_read("deals", deal_ids, [f"hs_v2_date_entered_{sid}" for sid in partner_dd]):
+                p = d.get("properties") or {}
+                days = [local_day(p.get(f"hs_v2_date_entered_{sid}"), tz) for sid in partner_dd]
+                days = [x for x in days if x]
+                if days:
+                    entered[str(d["id"])] = min(days)
+            for cid in changed:
+                days = [entered[d] for d in links.get(cid, []) if d in entered]
+                cos[cid]["pdd"] = min(days) if days else None
+        data["sdr_co"] = cos
 
     ACT_OBJECTS = (("calls", "c"), ("emails", "e"), ("notes", "n"), ("communications", "w"))
 

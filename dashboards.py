@@ -367,6 +367,14 @@ SDR_DEMO_NAMES = {"partnership kickoff & product demo: darbpay", "demo: partners
 CSM_MEETING_NAMES = {"darb: meet your client success manager"}
 
 
+_TEAMS = {}  # the configured team ids, remembered from the last compute (meta["team_ids"] is preferred)
+
+
+def _bd_owner_ids(meta):
+    team = str((meta.get("team_ids") or _TEAMS).get("bdm") or "")
+    return {o for o, ts in (meta.get("owner_teams") or {}).items() if team and team in [str(t) for t in ts]}
+
+
 def _meeting_name(m):
     return " ".join(((m[8] if len(m) > 8 else None) or "").replace("&amp;", "&").split()).lower()
 
@@ -383,6 +391,11 @@ def _meeting_link(meta, m):
         return "ai", label
     if name in SDR_DEMO_NAMES:
         return "sdr", title
+    if name in CSM_MEETING_NAMES:
+        return "link", label
+    # Booked online through a BD’s own meeting link (they’re all on the “Book a Meeting” website page): an SDR demo
+    if (m[4] if len(m) > 4 else None) == "MEETINGS_PUBLIC" and (m[5] if len(m) > 5 else None) in _bd_owner_ids(meta):
+        return "sdr", (l and (l["name"] or l["slug"])) or f"{_owner_name(meta, m[5])}’s meeting link"
     if (m[4] if len(m) > 4 else None) == "MEETINGS_PUBLIC":
         return "link", label + ("" if l or not lid else " (deleted or inactive link)")
     return "", ""
@@ -516,9 +529,9 @@ def _sdr_meetings_section(raw, args, today, cfg):
 
     steps = [["s_" + k, l, "n", {"ds": k}] for k, l, _ in BD_SHOW]
     cols_sdr = [["label", "SDR"], ["n", "Booked", "n", {}], ["before", "Before a deal", "n", {"bd": "1"}], ["link", "Via meeting link", "n", {"lnk": "1"}],
-                ["led", "Deal created", "n", {"led": "1"}], ["conv", "Deal rate", "pct"]] + steps + [["show", "Show rate", "pct"]]
+                ["led", "Deal created", "n", {"led": "1"}], ["conv", "Deal rate", "pct"], ["show", "Show rate", "pct"]]
     cols_link = [["label", "Meeting link"], ["n", "Bookings", "n", {}], ["before", "Before a deal", "n", {"bd": "1"}],
-                 ["led", "Deal created", "n", {"led": "1"}], ["conv", "Deal rate", "pct"]] + steps + [["show", "Show rate", "pct"]]
+                 ["led", "Deal created", "n", {"led": "1"}], ["conv", "Deal rate", "pct"], ["show", "Show rate", "pct"]]
     helps = {"Booked": "Meetings booked in the picked range.", "Before a deal": "Booked on or before the day the contact’s first deal was created, or the contact has no deal yet.",
              "Logged / calendar": "Logged in HubSpot or synced from a calendar.", "Via meeting link": "Booked by the contact through a HubSpot meeting link.",
              "Show rate": "From the meeting outcome: Completed ÷ (Completed + No show), for meetings with that outcome set.",
@@ -543,7 +556,7 @@ def _sdr_meetings_section(raw, args, today, cfg):
         {"type": "tiles", "title": "Meetings booked", "tiles": [
             {"label": "SDR demos", "value": sst["before"], "tone": "hero", "drill": M(by="sdr", bd="1"),
              "note": f"of {sst['n']:,} SDR demo meetings booked",
-             "help": "SDR demo meetings (Partnership Kickoff & Product Demo: Darbpay; Demo: Partnership Kickoff - SMB / KA; Meeting - Exploring Darb: Control your costs with Darb; Darb Expense Management Meeting; Darb Smart Solutions for Business Expense Management) booked on or before the day the contact’s first deal was created, or with no deal yet. A meeting booked after the deal already existed isn’t an SDR demo."},
+             "help": "SDR demo meetings (Partnership Kickoff & Product Demo: Darbpay; Demo: Partnership Kickoff - SMB / KA; Meeting - Exploring Darb: Control your costs with Darb; Darb Expense Management Meeting; Darb Smart Solutions for Business Expense Management; or anything booked online through a BD’s own meeting link, as on the Book a Meeting page) booked on or before the day the contact’s first deal was created, or with no deal yet. A meeting booked after the deal already existed isn’t an SDR demo."},
             {"label": "SDR demo meetings booked", "value": sst["n"], "drill": M(by="sdr"), "note": f"{sst['link']:,} through a meeting link",
              "help": "Every meeting with one of the SDR demo names, however it was booked (meeting link, calendar or logged), whether or not a deal was created yet."},
             {"label": "SDR show rate", "value": sst["show"], "fmt": "pct", "note": f"{sst['done']:,} completed, {sst['noshow']:,} no show",
@@ -553,12 +566,7 @@ def _sdr_meetings_section(raw, args, today, cfg):
              "help": "SDR demo meetings with a deal created on or after the booking day ÷ SDR demo meetings booked. HubSpot creates a deal when a meeting is logged, so it should be 100%; click to see the meetings without a deal (they don’t count as SDR demos)."},
             {"label": "Via meeting link", "value": len(link_rows), "drill": M(lnk="1"), "note": "Everyone’s links", "help": "Meetings the contact booked through a HubSpot meeting link."},
             {"label": "All meetings", "value": st["n"], "drill": M(), "note": f"{st['n'] - sst['n']:,} other meetings"}]},
-        {"type": "tiles", "title": "Where SDR demos’ deals are now (BD pipeline)", "tiles": [
-            {"label": l, "value": sst["s_" + k], "tone": {"won": "ok", "dlost": "bad"}.get(k, t) if k in ("booked", "noshow", "delivered", "won", "dlost") else None, "drill": M(by="sdr", ds=k),
-             "note": f"{round(100 * sst['s_' + k] / sst['n'], 1)}% of SDR demo meetings" if sst["n"] else ""} for k, l, t in BD_SHOW]},
-        {"type": "stack", "title": "SDR demo meetings by the deal’s stage now, per SDR", "legend": BD_SHOW, "part_key": "ds",
-         "rows": [{"label": r["label"], "parts": [r["s_" + k] for k, _, _ in BD_SHOW], "total": sum(r["s_" + k] for k, _, _ in BD_SHOW), "drill": r["drill"]}
-                  for r in per(sdr_rows, "booker", "booker") if not r.get("_total")]},
+        *_sdr_company_blocks(raw, args, today, cfg, mpre),
         {"type": "lines", "title": "SDR demos, week by week", "labels": [w.strftime("%d %b") for w in weeks],
          "series": [{"name": "SDR demo meetings booked", "tone": "slate", "values": [wk[w][0] for w in weeks]},
                     {"name": "SDR demos (before a deal)", "tone": "ok", "values": [wk[w][1] for w in weeks]},
@@ -576,6 +584,89 @@ def _sdr_meetings_section(raw, args, today, cfg):
     summary = [("n", st["n"]), ("t", " meetings were booked "), ("b", _label(mpre, "booked")), ("t", "; "), ("n", sst["n"]), ("t", " SDR demo meetings, "),
                ("n", sst["before"]), ("t", " of them booked before a deal (SDR demos).")]
     return {"id": "meetings", "title": "Meetings", "blocks": blocks}, filters, summary
+
+
+def sdr_companies(raw, args, today, cfg):
+    """SDR-team companies with Demo delivered / KYB approved in the Meetings tab’s period, as in the HubSpot
+    “SDR - Companies Demo delivered / KYB Approved” reports: HubSpot team = SDRs, credited to the company owner;
+    Demo delivered = First Demo Delivered in the period, or an associated deal entered Demo Delivered (Partners) in it."""
+    opts = date_options("Booked")
+    mpre = args.get("mpre") if args.get("mpre") in {o[0] for o in opts} else "this_month"
+    rng = period(args, "mpre", mpre, today, cfg)
+    by = picked(args, "mby")
+    own = {b for b in by if b not in ("sdr", "other")}
+    out = []
+    for cid, c in (raw.get("sdr_co") or {}).items():
+        if own and (c.get("owner") or "__none__") not in own:
+            continue
+        dd = in_range(c.get("dd"), rng) or in_range(c.get("pdd"), rng)
+        kyb = in_range(c.get("kyb"), rng)
+        ds, dns = in_range(c.get("ds"), rng), in_range(c.get("dns"), rng)
+        if dd or kyb or ds or dns:
+            out.append({"id": cid, "name": c.get("name"), "owner": c.get("owner"), "io": c.get("io") or "Unassigned", "dd": dd, "kyb": kyb, "ds": ds, "dns": dns,
+                        "dd_day": c.get("dd") or c.get("pdd"), "kyb_day": c.get("kyb"), "ds_day": c.get("ds"), "dns_day": c.get("dns")})
+    return out
+
+
+def _sdr_company_blocks(raw, args, today, cfg, mpre):
+    meta = raw["meta"]
+    if not raw.get("sdr_co"):
+        msg = raw["meta"].get("sdr_co_error")
+        return [{"type": "message", "tone": "error" if msg else "warn",
+                 "text": f"SDR companies couldn’t be read from HubSpot: {msg}" if msg else "Demo delivered and KYB approved (companies) are read on the next pull."}]
+    cos = sdr_companies(raw, args, today, cfg)
+    C = lambda **kw: D(mtg="1", co="1", **kw)
+    dd, kyb, ds, dns = [c for c in cos if c["dd"]], [c for c in cos if c["kyb"]], [c for c in cos if c["ds"]], [c for c in cos if c["dns"]]
+    io = lambda xs, k: sum(1 for c in xs if c["io"] == k)
+    rows = []
+    for o in sorted({c["owner"] for c in cos}, key=lambda o: _owner_name(meta, o)):
+        a, b = [c for c in dd if c["owner"] == o], [c for c in kyb if c["owner"] == o]
+        rows.append({"label": _owner_name(meta, o), "ds": sum(1 for c in ds if c["owner"] == o), "dns": sum(1 for c in dns if c["owner"] == o), "dd": len(a), "dd_in": io(a, "Inbound"), "dd_out": io(a, "Outbound"), "dd_un": len(a) - io(a, "Inbound") - io(a, "Outbound"),
+                     "kyb": len(b), "kyb_in": io(b, "Inbound"), "kyb_out": io(b, "Outbound"), "kyb_un": len(b) - io(b, "Inbound") - io(b, "Outbound"),
+                     "drill": C(own=o or "__none__")})
+    rows.sort(key=lambda r: (-r["dd"], -r["kyb"]))
+    if rows:
+        rows.append({"label": "Total", "_total": True, "ds": len(ds), "dns": len(dns), "dd": len(dd), "dd_in": io(dd, "Inbound"), "dd_out": io(dd, "Outbound"),
+                     "dd_un": len(dd) - io(dd, "Inbound") - io(dd, "Outbound"), "kyb": len(kyb), "kyb_in": io(kyb, "Inbound"),
+                     "kyb_out": io(kyb, "Outbound"), "kyb_un": len(kyb) - io(kyb, "Inbound") - io(kyb, "Outbound")})
+    help_dd = ("SDR-team companies (HubSpot team = SDRs) whose First Demo Delivered is in the period, or with a deal that entered Demo Delivered (Partners) in it, "
+               "by company owner. Same rule as your HubSpot report “SDR - Companies Demo delivered”.")
+    help_kyb = "SDR-team companies whose KYB Approved date is in the period, by company owner. Same rule as your HubSpot report “SDR - Companies KYB Approved”."
+    return [
+        {"type": "tiles", "title": f"Companies: demos and KYB ({_label(mpre, '')})", "tiles": [
+            {"label": "Demo scheduled", "value": len(ds), "drill": C(m="ds"), "note": f"{io(ds, 'Inbound'):,} inbound · {io(ds, 'Outbound'):,} outbound",
+             "help": "SDR-team companies whose First Demo schedule date is in the period, by company owner."},
+            {"label": "Demo no show", "value": len(dns), "tone": "bad", "drill": C(m="dns"), "note": f"{io(dns, 'Inbound'):,} inbound · {io(dns, 'Outbound'):,} outbound",
+             "help": "SDR-team companies whose First Demo no show date is in the period, by company owner."},
+            {"label": "Demo delivered", "value": len(dd), "tone": "ok", "drill": C(m="dd"), "note": f"{io(dd, 'Inbound'):,} inbound · {io(dd, 'Outbound'):,} outbound", "help": help_dd},
+            {"label": "KYB approved", "value": len(kyb), "tone": "ok", "drill": C(m="kyb"), "note": f"{io(kyb, 'Inbound'):,} inbound · {io(kyb, 'Outbound'):,} outbound", "help": help_kyb}]},
+        {"type": "table", "title": "Demos and KYB by SDR (companies)", "rows": rows,
+         "columns": [["label", "SDR (company owner)"], ["ds", "Demo scheduled", "n", {"m": "ds"}], ["dns", "No show", "n", {"m": "dns"}], ["dd", "Demo delivered", "n", {"m": "dd"}], ["dd_in", "Inbound", "n", {"m": "dd", "io": "Inbound"}],
+                     ["dd_out", "Outbound", "n", {"m": "dd", "io": "Outbound"}], ["dd_un", "No type", "n", {"m": "dd", "io": "Unassigned"}],
+                     ["kyb", "KYB approved", "n", {"m": "kyb"}], ["kyb_in", "Inbound ", "n", {"m": "kyb", "io": "Inbound"}],
+                     ["kyb_out", "Outbound ", "n", {"m": "kyb", "io": "Outbound"}], ["kyb_un", "No type ", "n", {"m": "kyb", "io": "Unassigned"}]],
+         "help_cols": {"Demo delivered": help_dd, "KYB approved": help_kyb, "Inbound": "Company Lead Source Type = Inbound.", "Outbound": "Company Lead Source Type = Outbound.",
+                       "No type": "No Lead Source Type on the company."},
+         "help": "Counts companies, not meetings, exactly like your HubSpot “SDR - Companies …” reports. The Booked date filter above sets the period; picking SDRs in Booked by narrows it to their companies."},
+    ]
+
+
+def sdr_company_drill(raw, args, spec, page, cfg):
+    today = datetime.now(ZoneInfo(cfg["timezone"])).date()
+    meta = raw["meta"]
+    xs = sdr_companies(raw, args, today, cfg)
+    if spec.get("m") in ("dd", "kyb", "ds", "dns"):
+        xs = [c for c in xs if c[spec["m"]]]
+    if spec.get("own"):
+        xs = [c for c in xs if (c["owner"] or "__none__") == spec["own"]]
+    if spec.get("io"):
+        xs = [c for c in xs if c["io"] == spec["io"]]
+    xs.sort(key=lambda c: (c["dd_day"] or c["kyb_day"] or ""), reverse=True)
+    items = [{"id": c["id"], "name": c["name"] or f"Company {c['id']}", "owner": _owner_name(meta, c["owner"]), "io": c["io"],
+              "ds": c["ds_day"] or "—", "dns": c["dns_day"] or "—", "dd": c["dd_day"] or "—", "kyb": c["kyb_day"] or "—"} for c in xs]
+    start = max(0, page) * PAGE
+    return {"total": len(items), "page": page, "pages": (len(items) + PAGE - 1) // PAGE, "items": items[start:start + PAGE], "sorted": True,
+            "note": "Companies, newest first.", "columns": [["owner", "Company owner"], ["io", "Lead source type"], ["ds", "First demo scheduled"], ["dns", "First demo no show"], ["dd", "Demo delivered"], ["kyb", "KYB approved"]]}
 
 
 def _week_start(d, cfg):
@@ -629,10 +720,10 @@ SDR_OV_HELP = {
     "emails": "One-to-one emails the SDR sent from their own email domain, on the send date. Sequence and automated emails aren’t counted.",
     "wa": "WhatsApp: messages logged on contacts, and messages the SDR sent from the HubSpot inbox. Counted once per contact per day.",
     "notes": "Notes the SDR wrote, on the note’s date.",
-    "meet": "SDR demo meetings (Partnership Kickoff & Product Demo: Darbpay; Demo: Partnership Kickoff - SMB / KA; Meeting - Exploring Darb; Darb Expense Management Meeting; Darb Smart Solutions…) booked on or before the day the contact’s first deal was created (or with no deal yet), counted on the day they were booked, credited to the SDR who owns the contact (BDs host every demo), or the SDR in the Contact owner field of the deal created with the meeting if the contact has moved to a BD.",
-    "booked": "Deals that entered Demo Scheduled in the period, credited to the deal’s contact owner (the SDR).",
-    "noshow": "Deals that entered No Show in the period, credited to the deal’s contact owner (the SDR).",
-    "delivered": "Deals that entered Demo Delivered in the period, credited to the deal’s contact owner (the SDR).",
+    "meet": "SDR demo meetings (Partnership Kickoff & Product Demo: Darbpay; Demo: Partnership Kickoff - SMB / KA; Meeting - Exploring Darb; Darb Expense Management Meeting; Darb Smart Solutions…, plus anything booked online through a BD’s own meeting link, as on the Book a Meeting page) booked on or before the day the contact’s first deal was created (or with no deal yet), counted on the day they were booked, credited to the SDR who owns the contact (BDs host every demo), or the SDR in the Contact owner field of the deal created with the meeting if the contact has moved to a BD.",
+    "booked": "SDR-team companies whose First Demo schedule date is in the period, credited to the company owner.",
+    "noshow": "SDR-team companies whose First Demo no show date is in the period, credited to the company owner.",
+    "delivered": "SDR-team companies whose First Demo Delivered is in the period (or with a deal that entered Demo Delivered (Partners) in it), credited to the company owner — the same rule as your HubSpot report “SDR - Companies Demo delivered”.",
 }
 _OV_CACHE = {}
 
@@ -691,8 +782,10 @@ def sdr_events(raw, cfg):
         if not ent:
             continue
         owner = d.get("co_id") if d.get("co_id") in sdrs else next((leads[c]["owner"] for c in dc.get(did, []) if c in leads), None)
-        for k, day in ent.items():
-            ev.append((k, day, owner, did))
+    for cid, c in (raw.get("sdr_co") or {}).items():  # the company’s First Demo schedule / no show / Delivered, as in the HubSpot SDR reports
+        for k, day in (("booked", c.get("ds")), ("noshow", c.get("dns")), ("delivered", min([d for d in (c.get("dd"), c.get("pdd")) if d], default=None))):
+            if day:
+                ev.append((k, day, c.get("owner"), "co" + cid))
     _OV_CACHE.update(key=key, ev=ev, sdrs=sdrs)
     return ev, sdrs
 
@@ -789,8 +882,8 @@ def _sdr_overview(raw, args, today, cfg):
     ]
     if meta.get("sdr_act_error"):
         blocks.insert(0, {"type": "message", "tone": "error", "text": f"SDR calls, emails, notes or WhatsApp couldn’t be read from HubSpot: {meta['sdr_act_error']}"})
-    if raw.get("bdm") and not any(d.get("entered") is not None for d in raw["bdm"].values()):
-        blocks.insert(0, {"type": "message", "tone": "warn", "text": "Demo stage dates are read on the next pull. Until then Demos scheduled, No show and Demos delivered show 0."})
+    if not raw.get("sdr_co"):
+        blocks.insert(0, {"type": "message", "tone": "warn", "text": "Company demo dates are read on the next pull. Until then Demos scheduled, No show and Demos delivered show 0."})
     who = "the SDR team" if not pick else ", ".join(_owner_name(meta, o) for o in pick[:3]) + ("…" if len(pick) > 3 else "")
     summary = [("t", f"{'The SDR team' if not pick else who}: "), ("n", tot["calls"]), ("t", " calls, "), ("n", tot["emails"]), ("t", " emails, "),
                ("n", tot["meet"]), ("t", " demo meetings booked and "), ("n", tot["delivered"]), ("t", " demos delivered "), ("b", _label(pre, "")), ("t", ".")]
@@ -871,11 +964,12 @@ def sdr_ov_drill(raw, args, spec, page, cfg):
         rows = [e for e in ev if e[2] in want and e[1] and in_range(e[1], rng) and (not metric or e[0] == metric) and e[3]]
     rows.sort(key=lambda e: e[1], reverse=True)
     labels = {k: l for k, l, _ in SDR_OV}
-    items = [{"id": e[3], "day": e[1], "what": labels[e[0]], "sdr": _owner_name(meta, e[2]), "kind": "deal" if e[0] in ("booked", "noshow", "delivered") else "contact"}
-             for e in rows]
+    items = [{"id": e[3][2:] if str(e[3]).startswith("co") else e[3], "day": e[1], "what": labels[e[0]], "sdr": _owner_name(meta, e[2]),
+              "kind": "company" if str(e[3]).startswith("co") else "contact",
+              **({"name": (raw.get("sdr_co") or {}).get(e[3][2:], {}).get("name")} if str(e[3]).startswith("co") else {})} for e in rows]
     start = max(0, page) * PAGE
     return {"total": len(items), "page": page, "pages": (len(items) + PAGE - 1) // PAGE, "items": items[start:start + PAGE], "sorted": True,
-            "note": "Newest first. Demo stages list deals; everything else lists contacts.",
+            "note": "Newest first. Demos scheduled, No show and Demos delivered list companies; everything else lists contacts.",
             "columns": [["day", "Date"], ["what", "What"], ["sdr", "SDR"]]}
 
 
@@ -4437,6 +4531,7 @@ def _add_help(dash, out):
 
 
 def compute(dash, raw, args, cfg):
+    _TEAMS.update({k: str(v) for k, v in (cfg.get("teams") or {}).items()})
     today = datetime.now(ZoneInfo(cfg["timezone"])).date()
     out = COMPUTE[dash](raw, args, today, cfg)
     _add_help(dash, out)
