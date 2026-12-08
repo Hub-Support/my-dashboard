@@ -242,7 +242,7 @@ class Store:
                 since["bdm"] = since["csm"] = since["sdr"]
                 dates = {"sdr": "createdate", "bdm": "createdate", "csm": "hs_createdate"}
                 data = {"sdr": {}, "bdm": {}, "csm": {}, "mkt": {}, "company_tier": {}, "unknown_daily": {}, "seq_emails": {}, "meetings": {}, "deal_contacts": {}, "tpl_subject": {},
-                        "wa_threads": {}, "wa_groups": {}, "sdr_acts": {}, "sdr_co": {}}
+                        "wa_threads": {}, "wa_groups": {}, "sdr_acts": {}, "sdr_co": {}, "csm_contacts": {}}
                 resumed = self._load_partial(scope)
                 if resumed:
                     data, prog, started = resumed["data"], resumed["prog"], resumed["started"]
@@ -251,7 +251,7 @@ class Store:
                 cutoff = self.synced_at() - 10 * 60_000
                 since = {"sdr": cutoff, "bdm": cutoff, "csm": cutoff}
                 dates = {"sdr": "lastmodifieddate", "bdm": "hs_lastmodifieddate", "csm": "hs_lastmodifieddate"}
-                data = {k: dict(self.raw.get(k, {})) for k in ("sdr", "bdm", "csm", "mkt", "company_tier", "unknown_daily", "seq_emails", "meetings", "deal_contacts", "tpl_subject", "wa_threads", "wa_groups", "adm", "signups", "hsh", "tpv", "sdr_acts", "sdr_co")}
+                data = {k: dict(self.raw.get(k, {})) for k in ("sdr", "bdm", "csm", "mkt", "company_tier", "unknown_daily", "seq_emails", "meetings", "deal_contacts", "tpl_subject", "wa_threads", "wa_groups", "adm", "signups", "hsh", "tpv", "sdr_acts", "sdr_co", "csm_contacts")}
                 data["sdr_acts_v"] = self.raw.get("sdr_acts_v")
                 data["meetings_v"] = self.raw.get("meetings_v")
                 data["bdm_v"] = self.raw.get("bdm_v")
@@ -423,6 +423,16 @@ class Store:
                 self.set(message="Pulling CSM accounts")
                 hs.search_each(cfg["csm_object"], [{"propertyName": "hubspot_team_id", "operator": "EQ", "value": team["csm"]}], CSM_PROPS, dates["csm"], since["csm"],
                                lambda page: self._csm(page, data, meta, tz, cfg))
+                try:  # each CSM record’s contacts (for the kick-off email breakdown); only records not linked yet, or all on a full pull
+                    links = data.setdefault("csm_contacts", {})
+                    need = [i for i in data["csm"] if full or i not in links]
+                    if need:
+                        self.set(message="Linking CSM accounts to contacts")
+                        got = hs.associations(cfg["csm_object"], "contacts", need)
+                        for i in need:
+                            links[i] = (got.get(i) or [])[:10]
+                except HubSpotError as e:
+                    log.error("CSM contacts: %s", e)
                 finished("csm")
 
             if "csm" in want and todo("tpv"):  # TPV of the CSM accounts, from their companies

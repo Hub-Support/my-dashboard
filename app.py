@@ -21,7 +21,7 @@ import auth
 import cf_access
 from hubspot_client import HubSpot, HubSpotError
 import cadence
-from dashboards import DASHBOARDS, PAGE, adm_drill, cad_drill, sgn_drill, hsh_drill, csm_tpv_drill, csm_atx_drill, sdr_meet_drill, csm_meet_drill, sdr_ov_drill, sdr_team_drill, sdr_company_drill, compute, date_range, drill, email_drill
+from dashboards import DASHBOARDS, PAGE, adm_drill, cad_drill, sgn_drill, hsh_drill, csm_tpv_drill, csm_atx_drill, sdr_meet_drill, csm_meet_drill, sdr_ov_drill, sdr_team_drill, sdr_company_drill, csm_email_drill, compute, date_range, drill, email_drill
 from settings import BASE, REFRESH_CHOICES, hubspot_token, load_config, save_schedule, secret_key
 from sync import Scheduler, Store
 
@@ -390,6 +390,13 @@ def create_app(start_sync=True):
             for i in out["items"]:
                 i["name"] = names.get(i["id"]) or f"Contact {i['id']}"
                 i["url"] = record_url(dash, i["id"], raw["meta"], g.cfg)
+            return out, None
+        if dash == "csm" and str(spec.get("cmtg")) == "1" and str(spec.get("ce")) == "1":  # CSM records: kick-off email or not
+            out = csm_email_drill(raw, args, {str(k): str(v) for k, v in spec.items()}, page, g.cfg)
+            names = record_names("csm", list({i["id"] for i in out["items"]}), raw["meta"], g.cfg)
+            for i in out["items"]:
+                i["name"] = names.get(i["id"]) or f"CSM {i['id']}"
+                i["url"] = record_url("csm", i["id"], raw["meta"], g.cfg)
             return out, None
         if dash == "csm" and str(spec.get("cmtg")) == "1":
             out = csm_meet_drill(raw, args, {str(k): str(v) for k, v in spec.items()}, page, g.cfg)
