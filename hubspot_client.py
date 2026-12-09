@@ -82,8 +82,14 @@ class HubSpot:
                     params["after"] = after
                 j = self.call("GET", "/crm/v3/owners/", params=params)
                 for o in j.get("results", []):
+                    if archived == "true" and str(o["id"]) in out:
+                        continue
                     name = " ".join(x for x in (o.get("firstName"), o.get("lastName")) if x) or o.get("email", "").split("@")[0] or str(o["id"])
-                    out[str(o["id"])] = {"name": name, "teams": [str(t["id"]) for t in o.get("teams", [])], "user": str(o.get("userId") or ""),
+                    gone = archived == "true" or (not o.get("userId") and bool(o.get("userIdIncludingInactive")))  # removed or deactivated user
+                    if gone:
+                        name += " (D-A)"
+                    out[str(o["id"])] = {"name": name, "teams": [str(t["id"]) for t in o.get("teams", [])],
+                                         "user": str(o.get("userId") or o.get("userIdIncludingInactive") or ""), "inactive": gone,
                                          "email": (o.get("email") or "").strip().lower()}
                 after = j.get("paging", {}).get("next", {}).get("after")
                 if not after:
