@@ -1324,7 +1324,8 @@ def filter_csm(raw, args, today, cfg):
         cap = r.get("capital")
         base.append({**r, "id": k, "group": csm_group(r["stage"]), "active_client": "yes" if active else "no",
                      "cap_tier": None if cap is None else ("KA" if cap >= 15_000_000 else "SMB"),
-                     "activated": "yes" if active and (r.get("first_tx") or r.get("last_tx")) else "no"})
+                     "activated": "yes" if active and (r.get("first_tx") or r.get("last_tx")) else "no",
+                     "ftx_month": (r.get("first_tx") or "")[:7] or None, "requests": r.get("requests") or []})
 
     owners = Counter(r["owner"] for r in base)
     stage_counts = Counter(r["stage"] for r in base)
@@ -1413,8 +1414,6 @@ def _csm_meetings_section(raw, args, today, cfg):
         *_csm_kickoff_blocks(raw, args, today, cfg),
         *_csm_email_blocks(raw, args, today, cfg),
         *_csm_seq_split_blocks(raw, rows, M, meta),
-        {"type": "lines", "title": "CSM meetings booked, week by week", "labels": [w.strftime("%d %b") for w in weeks],
-         "series": [{"name": "Meetings booked", "tone": "ok", "values": [wk[w] for w in weeks]}], "help": "Weeks run Sunday to Saturday."},
         {"type": "table", "title": "CSM meetings by CSM", "columns": cols, "rows": table,
          "help_cols": {"Booked": "Meetings owned by this person.", "Show rate": "Completed ÷ (Completed + No show).", "Still scheduled": "No outcome yet, or rescheduled."}},
     ]
@@ -1480,19 +1479,65 @@ def csm_email_split(raw, args, today, cfg):
     kick = _kickoff_first(raw)
     links = raw.get("csm_contacts") or {}
     csm_owners = _csm_owner_ids(meta)
-    booked = set()
+    booked = {}  # contact -> first CSM meeting day
     for m in (raw.get("meetings") or {}).values():
         if _is_csm_meeting(meta, m, csm_owners):
-            booked.update(m[3] or [])
+            for c in m[3] or []:
+                if m[0] and (c not in booked or m[0] < booked[c]):
+                    booked[c] = m[0]
+    opened = _kickoff_opened(raw)
     out = []
     for rid, r in (raw.get("csm") or {}).items():
         if not in_range(r.get("created"), rng):
             continue
         cids = links.get(rid)
         days = sorted(d for c in (cids or []) for d in kick.get(c, []))
+        mdays = sorted(booked[c] for c in (cids or []) if c in booked)
         out.append({"id": rid, "owner": r.get("owner"), "created": r.get("created"), "stage": r.get("stage"), "linked": cids is not None,
-                    "emailed": bool(days), "first": days[0] if days else None, "booked": any(c in booked for c in (cids or []))})
+                    "emailed": bool(days), "first": days[0] if days else None, "booked": bool(mdays), "meet": mdays[0] if mdays else None,
+                    "opened": any(c in opened for c in (cids or [])), "tx": bool(r.get("first_tx"))})
     return out, mpre
+
+
+def _kickoff_opened(raw):
+    """Contacts that opened at least one “CSM - <name>” kick-off email."""
+    names = raw["meta"].get("seq_names") or {}
+    sids = {sid for sid, n in names.items() if n.strip().lower().startswith("csm -")}
+    return {e[6] for e in (raw.get("seq_emails") or {}).values() if e[1] in sids and e[6] and e[3] > 0}
+
+
+def _days_between(a, b):
+    try:
+        return (date.fromisoformat(b) - date.fromisoformat(a)).days
+    except (TypeError, ValueError):
+        return None
+
+
+def _csm_compare_block(rows, E):
+    """Received the kick-off email vs not: side by side, for the same new CSM accounts."""
+    def line(label, xs, e=None):
+        n = len(xs)
+        b = [x for x in xs if x["booked"]]
+        to_mail = [d for x in xs for d in [_days_between(x["created"], x["first"])] if d is not None and d >= 0]
+        mail_meet = [d for x in xs for d in [_days_between(x["first"], x["meet"])] if d is not None and d >= 0]
+        to_meet = [d for x in b for d in [_days_between(x["created"], x["meet"])] if d is not None and d >= 0]
+        pct = lambda k: round(100 * k / n, 1) if n else None
+        return {"label": label, "n": n, "opened": sum(1 for x in xs if x["opened"]) if e != "0" else None, "booked": len(b), "brate": pct(len(b)),
+                "to_mail": round(sum(to_mail) / len(to_mail), 1) if to_mail else None, "mail_meet": round(sum(mail_meet) / len(mail_meet), 1) if mail_meet else None,
+                "to_meet": round(sum(to_meet) / len(to_meet), 1) if to_meet else None, "tx": sum(1 for x in xs if x["tx"]), "txrate": pct(sum(1 for x in xs if x["tx"])),
+                **({"drill": E(e=e)} if e else {})}
+    yes, no = [r for r in rows if r["emailed"]], [r for r in rows if not r["emailed"]]
+    return {"type": "table", "title": "Received the kick-off email vs not: side by side", "rows": [line("Received email", yes, "1"), line("Not received", no, "0"), {**line("All new accounts", rows), "_total": True}],
+            "columns": [["label", "Group"], ["n", "New accounts", "n", {}], ["opened", "Opened email", "n"], ["booked", "Booked CSM meeting", "n", {"b": "1"}],
+                        ["brate", "Booking rate", "pct"], ["to_mail", "Days to first email", "n"], ["mail_meet", "Days email → meeting", "n"],
+                        ["to_meet", "Days account → meeting", "n"], ["tx", "Transacting", "n"], ["txrate", "Transacting rate", "pct"]],
+            "help": "The same new CSM accounts (created in the period), split by whether any of their contacts got the kick-off email. Compare the booking rate and the transacting rate of the two groups.",
+            "help_cols": {"Opened email": "Accounts where a contact opened at least one kick-off email.",
+                          "Booked CSM meeting": "Accounts where a contact has a CSM meeting (any time).", "Booking rate": "Booked ÷ new accounts.",
+                          "Days to first email": "Average days from the CSM record being created to its first kick-off email.",
+                          "Days email → meeting": "Average days from the first kick-off email to the first CSM meeting booked.",
+                          "Days account → meeting": "Average days from the CSM record being created to the first CSM meeting booked.",
+                          "Transacting": "Accounts with a first transaction date on the CSM record.", "Transacting rate": "Transacting ÷ new accounts."}}
 
 
 def _csm_email_blocks(raw, args, today, cfg):
@@ -1523,6 +1568,7 @@ def _csm_email_blocks(raw, args, today, cfg):
              "note": "Still to receive it", "help": "No contact on the CSM record has received a kick-off sequence email. These are the ones left."},
             {"label": "Booked a CSM meeting", "value": t["booked"], "drill": E(b="1"), "note": f"{t['booked_yes']:,} of them after the email",
              "help": "A contact on the CSM record has a CSM meeting (name “… Client Success Manager”, or booked through a CSM’s meeting link)."}]},
+        _csm_compare_block(rows, E),
         _csm_email_mom(raw, E),
         {"type": "table", "title": "New CSM accounts by CSM: kick-off email received or not", "rows": table,
          "columns": [["label", "CSM (record owner)"], ["n", "New accounts", "n", {}], ["yes", "Received email", "n", {"e": "1"}],
@@ -1654,12 +1700,15 @@ def _csm_kickoff_blocks(raw, args, today, cfg):
         {"type": "tiles", "title": f"CSM kick-off sequences ({_label(mpre, '')})", "tiles": [
             {"label": "Contacts enrolled", "value": tot["n"], "drill": K(), "help": "Contacts whose first email from a “CSM - <name>” sequence went out in the period (the CSM kick-off workflow)."},
             {"label": "Opened", "value": tot["opened"], "drill": K(f="opened"), "note": f"{round(100 * tot['opened'] / tot['n'])}% of enrolled" if tot["n"] else ""},
-            {"label": "Replied", "value": tot["replied"], "drill": K(f="replied"), "note": f"{round(100 * tot['replied'] / tot['n'])}% of enrolled" if tot["n"] else ""},
+            {"label": "Replied", "value": tot["replied"], "drill": K(f="replied"), "note": f"{round(100 * tot['replied'] / tot['n'])}% of enrolled" if tot["n"] else "",
+             "help": "HubSpot’s reply count on the sequence emails. HubSpot records few replies there (replies usually arrive as separate incoming emails), so treat this as a minimum."},
             {"label": "Booked a CSM meeting", "value": tot["booked"], "tone": "ok", "drill": K(f="booked"),
              "note": f"{tot['rate']}% of enrolled" if tot["rate"] is not None else "",
              "help": "Enrolled contacts with a “Darb: Meet your Client Success Manager” meeting booked on or after their first kick-off email."},
-            {"label": "Meeting completed", "value": tot["done"], "drill": K(f="done")},
-            {"label": "No show", "value": tot["noshow"], "tone": "bad", "drill": K(f="noshow")}]},
+            {"label": "Meeting completed", "value": tot["done"], "drill": K(f="done"), "note": "" if tot["done"] else "Outcome not set on CSM meetings",
+             "help": "From the meeting outcome. CSMs currently leave CSM meetings on Scheduled (or blank), so this stays 0 until outcomes are set."},
+            {"label": "No show", "value": tot["noshow"], "tone": "bad", "drill": K(f="noshow"), "note": "" if tot["noshow"] else "Outcome not set on CSM meetings",
+             "help": "From the meeting outcome. CSMs currently leave CSM meetings on Scheduled (or blank), so this stays 0 until outcomes are set."}]},
         {"type": "table", "title": "CSM kick-off breakdown, by CSM sequence", "rows": table,
          "columns": [["label", "CSM (sequence)"], ["n", "Enrolled", "n", {}], ["emails", "Emails sent", "n"], ["opened", "Opened", "n", {"f": "opened"}],
                      ["replied", "Replied", "n", {"f": "replied"}], ["booked", "Booked meeting", "n", {"f": "booked"}], ["rate", "Booking rate", "pct"],
@@ -1712,6 +1761,62 @@ def csm_meet_drill(raw, args, spec, page, cfg):
     return {"total": len(items), "page": page, "pages": (len(items) + PAGE - 1) // PAGE, "items": items[start:start + PAGE],
             "note": "One row per meeting, newest booking first. The name is the meeting’s first contact.", "sorted": True,
             "columns": [["day", "Booked"], ["start", "Meeting date"], ["owner", "CSM"], ["how", "How booked"], ["outcome", "Outcome"], ["seq", "Kick-off email first"]]}
+
+
+def _csm_activation_blocks(rows, meta, today):
+    """Activations (first transaction date) per month for each CSM, last 6 months, newest first."""
+    months = []
+    m = today.replace(day=1)
+    for _ in range(6):
+        months.append(m.strftime("%Y-%m"))
+        m = (m - timedelta(days=1)).replace(day=1)
+    per = defaultdict(Counter)
+    for r in rows:
+        if r.get("ftx_month") in months:
+            per[r["owner"]][r["ftx_month"]] += 1
+    lbl = lambda mo: date.fromisoformat(mo + "-01").strftime("%b %Y") + (" (so far)" if mo == months[0] else "")
+    table = sorted(({"label": _owner_name(meta, o), **{f"m{i}": c[mo] for i, mo in enumerate(months)}, "total": sum(c.values()), "drill": D(owner=o)}
+                    for o, c in per.items()), key=lambda x: -x["total"])
+    if table:
+        tot = Counter()
+        for c in per.values():
+            tot.update(c)
+        table.append({"label": "Total", "_total": True, **{f"m{i}": tot[mo] for i, mo in enumerate(months)}, "total": sum(tot.values())})
+    chrono = list(reversed(months))
+    return [
+        {"type": "table", "title": "Activations per month, by CSM (first transaction date)", "rows": table,
+         "columns": [["label", "CSM"]] + [[f"m{i}", lbl(mo), "n", {"ftx_month": mo}] for i, mo in enumerate(months)] + [["total", "Last 6 months", "n", {}]],
+         "help": "CSM records whose First Transaction Date falls in each month, by CSM (record owner). The other filters above still apply."},
+        {"type": "lines", "title": "Activations per month (all CSMs)", "labels": [date.fromisoformat(mo + "-01").strftime("%b %Y") for mo in chrono],
+         "series": [{"name": "Activations", "tone": "ok", "values": [sum(per[o][mo] for o in per) for mo in chrono]}]},
+    ]
+
+
+def _csm_request_blocks(rows, meta):
+    """Product Requests on the CSM records: how many accounts asked for each product, and by CSM."""
+    c = Counter(x for r in rows for x in r.get("requests") or [])
+    asked = [r for r in rows if r.get("requests")]
+    if not c:
+        return [{"type": "message", "tone": "warn", "text": "No Product Requests on these CSM records yet (or they’re read on the next pull)."}]
+    per = defaultdict(Counter)
+    for r in asked:
+        for x in r["requests"]:
+            per[r["owner"]][x] += 1
+    top = [k for k, _ in c.most_common()]
+    table = sorted(({"label": _owner_name(meta, o), **{f"p{i}": cc[k] for i, k in enumerate(top)}, "accounts": sum(1 for r in asked if r["owner"] == o),
+                     "drill": D(owner=o)} for o, cc in per.items()), key=lambda x: -x["accounts"])
+    table.append({"label": "Total", "_total": True, **{f"p{i}": c[k] for i, k in enumerate(top)}, "accounts": len(asked)})
+    return [
+        {"type": "tiles", "title": "Product requests", "tiles": [
+            {"label": "Accounts with a request", "value": len(asked), "tone": "hero", "note": f"of {len(rows):,} CSM accounts",
+             "help": "CSM records with at least one value in Product Requests."},
+            {"label": "Requests", "value": sum(c.values()), "note": f"{len(c)} different products"},
+            {"label": "Most requested", "value": c[top[0]], "note": top[0]}]},
+        {"type": "bars", "title": "Product requests overall", "rows": [{"label": k, "value": v, "drill": D(requests=k)} for k, v in c.most_common()],
+         "help": "How many CSM accounts requested each product (an account can request several)."},
+        {"type": "table", "title": "Product requests by CSM", "compact": True, "rows": table,
+         "columns": [["label", "CSM"], ["accounts", "Accounts with a request", "n", {}]] + [[f"p{i}", k, "n", {"requests": k}] for i, k in enumerate(top)]},
+    ]
 
 
 def compute_csm(raw, args, today, cfg):
@@ -1801,6 +1906,8 @@ def compute_csm(raw, args, today, cfg):
                 {"type": "stack", "title": "Accounts per CSM", "legend": CSM_GROUPS, "part_key": "group",
                  "rows": [{"label": t["label"], "parts": [t[k] for k, *_ in CSM_GROUPS], "total": t["total"], "drill": t["drill"]} for t in team]},
                 {"type": "table", "title": "Every CSM by stage, with activation", "compact": True, "columns": breakdown_cols, "rows": breakdown},
+                *_csm_activation_blocks(rows, meta, today),
+                *_csm_request_blocks(rows, meta),
             ]},
             {"id": "churn", "title": "Churn reasons", "blocks": [
                 {"type": "table", "title": "Every churn reason by client tier", "columns": [["label", "Churn reason"], ["KA", "KA", "n", {"tier": "KA"}], ["SMB", "SMB", "n", {"tier": "SMB"}], ["none", "No tier", "n", {"tier": "__none__"}], ["total", "Accounts", "n", {}], ["tpv", "Monthly TPV", "sar"]], "rows": churn_rows}]},
@@ -4418,7 +4525,7 @@ FILTER = {"sdr": filter_sdr, "bdm": filter_bdm, "csm": filter_csm, "mkt": filter
 DRILL_FIELDS = {
     "sdr": {"owner", "group", "tier", "source", "status"},
     "bdm": {"owner", "outcome", "tier", "source", "stage_id", "contact_owner", "pipeline"},
-    "csm": {"owner", "group", "tier", "stage", "churn", "activated", "active_client", "cap_tier"},
+    "csm": {"owner", "group", "tier", "stage", "churn", "activated", "active_client", "cap_tier", "ftx_month", "requests"},
     "mkt": {"owner", "group", "source", "status", "kind", "sms_eng", "sms_eng_base", "sms_clicked", "sms_opened", "sms_dlv", "sms_cid"},
 }
 PAGE = 50
