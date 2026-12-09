@@ -874,12 +874,6 @@ def _sdr_overview(raw, args, today, cfg):
         {"type": "table", "title": "By SDR", "columns": [["label", "SDR"]] + [[k, l, "n", {"m": k}] for k, l, _ in SDR_OV], "rows": table,
          "help_cols": {l: SDR_OV_HELP[k] for k, l, _ in SDR_OV}},
         *_sdr_reach_blocks(raw, rng, want, O),
-        {"type": "lines", "title": f"Activity by {unit}", "labels": [fmtb(b) for b in buckets],
-         "series": [{"name": l, "tone": t, "values": [tr[k][b] for b in buckets]} for k, l, t in
-                    (("calls", "Calls", "slate"), ("emails", "Emails", "warn"), ("wa", "WhatsApp", "ok"), ("notes", "Notes", "silver"))]},
-        {"type": "lines", "title": f"Demos by {unit}", "labels": [fmtb(b) for b in buckets],
-         "series": [{"name": l, "tone": t, "values": [tr[k][b] for b in buckets]} for k, l, t in
-                    (("meet", "Demo meetings booked", "slate"), ("booked", "Demos scheduled", "warn"), ("noshow", "No show", "bad"), ("delivered", "Demos delivered", "ok"))]},
     ]
     blocks += _sdr_squad_overview_blocks(raw, args, today, cfg, pre, rng, pick)
     if meta.get("sdr_act_error"):
