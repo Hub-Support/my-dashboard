@@ -285,3 +285,11 @@ details.msel > summary:focus-visible { outline: 2px solid var(--silver); outline
 .card.group .groupfilters .msel summary { background: var(--panel); border: 1px solid var(--line); }
 .card.group .card { box-shadow: none; border: 1px solid var(--line); margin: 0; }
 .card.group .tiles { margin: 0; }
+/* Date filters inside a report card */
+.card.group .groupfilters .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+.card.group .groupfilters select { font: inherit; font-size: 14px; background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 999px;
+  padding: 8px 32px 8px 14px; max-width: 240px; appearance: none; cursor: pointer;
+  background-image: linear-gradient(45deg, transparent 50%, currentColor 50%), linear-gradient(135deg, currentColor 50%, transparent 50%);
+  background-position: calc(100% - 17px) 55%, calc(100% - 12px) 55%; background-size: 5px 5px; background-repeat: no-repeat; }
+.card.group .groupfilters select.set { box-shadow: inset 0 0 0 1px var(--silver-2); }
+.card.group .groupfilters .drange { background: var(--panel); border: 1px solid var(--line); }

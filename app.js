@@ -52,45 +52,7 @@
     const box = $('filters');
     const ids0 = d.sections.map((s) => s.id);
     const current = ids0.includes(section) ? section : ids0[0];
-    box.replaceChildren(...d.filters.filter((f) => (!f.tabs || f.tabs.includes(current)) && !(f.hide_tabs || []).includes(current)).map((f) => {
-      if (f.multi) return multiFilter(f);
-      const lab = el('label');
-      lab.append(el('span', 'sr', f.label));
-      const sel = el('select');
-      sel.setAttribute('aria-label', f.label);
-      for (const [v, t] of f.options) sel.append(new Option(t, v));
-      sel.value = f.value || '';
-      const allValue = f.date ? (f.options[f.options.length - 1] || [''])[0] : (f.options[0] || [''])[0];
-      if (sel.value !== allValue) sel.classList.add('set');
-      const go = () => { history.replaceState(null, '', `${location.pathname}?${params}${location.hash}`); load(); };
-      lab.append(sel);
-      if (!f.date) {
-        sel.addEventListener('change', () => { if (sel.value) params.set(f.key, sel.value); else params.delete(f.key); go(); });
-        return lab;
-      }
-      // Date filter: a custom range shows From / To boxes with Apply.
-      const range = el('span', 'drange');
-      const from = el('input', 'drange-in'); from.type = 'date'; from.value = f.from || ''; from.setAttribute('aria-label', `${f.label} from`);
-      const to = el('input', 'drange-in'); to.type = 'date'; to.value = f.to || ''; to.setAttribute('aria-label', `${f.label} to`);
-      const ok = el('button', 'drange-go', 'Apply'); ok.type = 'button';
-      range.append(from, el('span', 'drange-sep', '–'), to, ok);
-      range.hidden = sel.value !== 'custom';
-      ok.addEventListener('click', () => {
-        if (!from.value && !to.value) { from.focus(); return; }
-        params.set(f.key, 'custom');
-        if (from.value) params.set(f.key + '_from', from.value); else params.delete(f.key + '_from');
-        if (to.value) params.set(f.key + '_to', to.value); else params.delete(f.key + '_to');
-        go();
-      });
-      sel.addEventListener('change', () => {
-        if (sel.value === 'custom') { range.hidden = false; from.focus(); return; }
-        params.delete(f.key + '_from'); params.delete(f.key + '_to');
-        if (sel.value) params.set(f.key, sel.value); else params.delete(f.key);
-        go();
-      });
-      const wrap = el('span', 'dfilter'); wrap.append(lab, range);
-      return wrap;
-    }));
+    box.replaceChildren(...d.filters.filter((f) => (!f.tabs || f.tabs.includes(current)) && !(f.hide_tabs || []).includes(current)).map(filterEl));
 
     // summary
     const sumParts = (d.summary_by_tab && d.summary_by_tab[current]) || d.summary;
@@ -134,6 +96,49 @@
     notes.querySelector('ul').replaceChildren(...(d.notes || []).map((n) => el('li', null, n)));
 
     if (st.busy) { clearTimeout(timer); timer = setTimeout(load, 20000); }
+  }
+
+  // One filter control: multi-select, single select, or a date select with a custom range.
+  function filterEl(f) {
+      if (f.multi) return multiFilter(f);
+
+      const lab = el('label');
+      lab.append(el('span', 'sr', f.label));
+      const sel = el('select');
+      sel.setAttribute('aria-label', f.label);
+      for (const [v, t] of f.options) sel.append(new Option(t, v));
+      sel.value = f.value || '';
+      const allValue = f.date ? (f.options[f.options.length - 1] || [''])[0] : (f.options[0] || [''])[0];
+      if (sel.value !== allValue) sel.classList.add('set');
+      const go = () => { history.replaceState(null, '', `${location.pathname}?${params}${location.hash}`); load(); };
+      lab.append(sel);
+      if (!f.date) {
+        sel.addEventListener('change', () => { if (sel.value) params.set(f.key, sel.value); else params.delete(f.key); go(); });
+        return lab;
+      }
+      // Date filter: a custom range shows From / To boxes with Apply.
+      const range = el('span', 'drange');
+      const from = el('input', 'drange-in'); from.type = 'date'; from.value = f.from || ''; from.setAttribute('aria-label', `${f.label} from`);
+      const to = el('input', 'drange-in'); to.type = 'date'; to.value = f.to || ''; to.setAttribute('aria-label', `${f.label} to`);
+      const ok = el('button', 'drange-go', 'Apply'); ok.type = 'button';
+      range.append(from, el('span', 'drange-sep', '–'), to, ok);
+      range.hidden = sel.value !== 'custom';
+      ok.addEventListener('click', () => {
+        if (!from.value && !to.value) { from.focus(); return; }
+        params.set(f.key, 'custom');
+        if (from.value) params.set(f.key + '_from', from.value); else params.delete(f.key + '_from');
+        if (to.value) params.set(f.key + '_to', to.value); else params.delete(f.key + '_to');
+        go();
+      });
+      sel.addEventListener('change', () => {
+        if (sel.value === 'custom') { range.hidden = false; from.focus(); return; }
+        params.delete(f.key + '_from'); params.delete(f.key + '_to');
+        if (sel.value) params.set(f.key, sel.value); else params.delete(f.key);
+        go();
+      });
+
+      const wrap = el('span', 'dfilter'); wrap.append(lab, range);
+      return wrap;
   }
 
   // A filter where several values can be ticked. Empty means All; values travel joined with |.
@@ -191,7 +196,7 @@
         if (b.summary) box.append(el('p', 'groupsum', b.summary));
         if (b.filters && b.filters.length) {
           const fb = el('div', 'groupfilters');
-          for (const f of b.filters) fb.append(multiFilter(f));
+          for (const f of b.filters) fb.append(filterEl(f));
           box.append(fb);
         }
         renderBlocks(box, b.blocks || []);

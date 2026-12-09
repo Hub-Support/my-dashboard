@@ -1204,129 +1204,183 @@ def _sdr_all_acts(raw, cfg):
     return A, sdrs
 
 
-def _sdr_squad_data(raw, args, today, cfg):
-    """The SDR Team tab: SDR + lead source filters, an Assigned date (reports on assigned leads) and an Activity date (all activity)."""
-    meta = raw["meta"]
-    leads = raw.get("sdr") or {}
-    A, sdrs = _sdr_all_acts(raw, cfg)
-    opts = [[k, l.strip().capitalize()] for k, l in date_options("") if k != "any"]
-    aopts = [[k, l] for k, l in date_options("Assigned") if k != "any"]
-    vopts = [[k, l] for k, l in date_options("Activity") if k != "any"]
-    apre = args.get("tapre") if args.get("tapre") in {o[0] for o in opts} else "today"
-    vpre = args.get("tvpre") if args.get("tvpre") in {o[0] for o in opts} else "today"
-    arng = period(args, "tapre", apre, today, cfg) or date_range("today", today, cfg["week_starts_on"])
-    vrng = period(args, "tvpre", vpre, today, cfg) or date_range("today", today, cfg["week_starts_on"])
-    who, src, typ = picked(args, "tsdr"), picked(args, "tsrc"), picked(args, "tact")
-    want = set(who) if who else sdrs
-    srcs = Counter(r.get("source") or "No source" for r in leads.values() if r.get("owner") in sdrs)
-    T = ["steam"]
-    filters = [{"key": "tsdr", "label": "SDR team", "options": [_opt("", "All SDRs")] + sorted((_opt(o, _owner_name(meta, o)) for o in sdrs if o), key=lambda x: x[1]),
-                "value": who, "multi": True, "tabs": T},
-               {"key": "tsrc", "label": "Lead source", "options": [_opt("", "Every lead source")] + [_opt(k, k) for k, _ in srcs.most_common()],
-                "value": src, "multi": True, "tabs": T},
-               date_filter("tapre", "Assigned date", aopts, apre, args, tabs=T),
-               date_filter("tvpre", "Activity date", vopts, vpre, args, tabs=T),
-               {"key": "tact", "label": "Activity type", "options": [_opt("", "Any activity")] + [_opt(k, l) for k, l in ACT_TYPES],
-                "value": typ, "multi": True, "tabs": T}]
+SQ_PREV = {"today": "yesterday", "yesterday": "the day before", "this_week": "same point last week", "last_week": "the week before",
+           "this_month": "same point last month", "last_month": "the month before", "this_quarter": "same point last quarter",
+           "last_quarter": "the quarter before", "this_year": "same point last year", "last_year": "the year before"}
+SQ_GROUPS = {1: ("Assigned leads by SDR", "Assigned"), 2: ("SDR activity on all leads", "Activity"),
+             3: ("Assigned leads by lead source", "Assigned"), 4: ("Lead source assignment by SDR", "Assigned")}
+
+
+def _sq_count(raw, cfg, rng, want, src, typ, A, leads):
+    """Leads assigned in rng (new/old), the assigned SDR's activity on them in rng, and all activity in rng."""
     src_of = lambda c: (leads.get(c) or {}).get("source") or "No source"
     src_ok = lambda c: not src or src_of(c) in src
     L = []
     for c, r in leads.items():
         day = r.get("assigned") or r.get("created")
-        if r.get("owner") in want and in_range(day, arng) and src_ok(c):
+        if r.get("owner") in want and in_range(day, rng) and src_ok(c):
             L.append({"id": c, "owner": r["owner"], "source": src_of(c), "day": day, "created": r.get("created"),
-                      "age": "new" if in_range(r.get("created"), arng) else "old"})
+                      "age": "new" if in_range(r.get("created"), rng) else "old"})
     mine = {x["id"]: x["owner"] for x in L}
-    AS = [a for a in A if mine.get(a[3]) == a[2] and in_range(a[1], arng)]  # by the assigned SDR, on their leads assigned in the period
+    AS = [a for a in A if mine.get(a[3]) == a[2] and in_range(a[1], rng)]
     types = [t for t, _ in ACT_TYPES if not typ or t in typ]
-    AV = [a for a in A if a[2] in want and a[0] in types and in_range(a[1], vrng) and src_ok(a[3])]
+    AV = [a for a in A if a[2] in want and a[0] in types and in_range(a[1], rng) and src_ok(a[3])]
+    return L, AS, AV, types
+
+
+def _sdr_squad_data(raw, args, today, cfg, g):
+    """One SDR Team report (g = 1..4) with its own filters: date, SDR team, lead source (and activity type for report 2)."""
+    meta = raw["meta"]
+    leads = raw.get("sdr") or {}
+    A, sdrs = _sdr_all_acts(raw, cfg)
+    verb = SQ_GROUPS[g][1]
+    opts = [[k, l] for k, l in date_options(verb) if k != "any"]
+    pk = f"t{g}pre"
+    pre = args.get(pk) if args.get(pk) in {o[0] for o in opts} else "today"
+    rng = period(args, pk, pre, today, cfg) or date_range("today", today, cfg["week_starts_on"])
+    prng = _prev_range(pre, rng, today)
+    who, src = picked(args, f"t{g}sdr"), picked(args, f"t{g}src")
+    typ = picked(args, f"t{g}act") if g == 2 else []
+    want = set(who) if who else sdrs
+    srcs = Counter(r.get("source") or "No source" for r in leads.values() if r.get("owner") in sdrs)
+    filters = [date_filter(pk, f"{verb} date", opts, pre, args),
+               {"key": f"t{g}sdr", "label": "SDR team", "options": [_opt("", "All SDRs")] + sorted((_opt(o, _owner_name(meta, o)) for o in sdrs if o), key=lambda x: x[1]),
+                "value": who, "multi": True},
+               {"key": f"t{g}src", "label": "Lead source", "options": [_opt("", "Every lead source")] + [_opt(k, k) for k, _ in srcs.most_common()],
+                "value": src, "multi": True}]
+    if g == 2:
+        filters.append({"key": "t2act", "label": "Activity type", "options": [_opt("", "Any activity")] + [_opt(k, l) for k, l in ACT_TYPES], "value": typ, "multi": True})
+    L, AS, AV, types = _sq_count(raw, cfg, rng, want, src, typ, A, leads)
+    pL, pAS, pAV, _ = _sq_count(raw, cfg, prng, want, src, typ, A, leads)
     owner_of = lambda c: (leads.get(c) or {}).get("owner")
-    return {"filters": filters, "apre": apre, "vpre": vpre, "types": types, "L": L, "AS": AS, "AV": AV, "owner_of": owner_of}
+    return {"filters": filters, "pre": pre, "types": types, "L": L, "AS": AS, "AV": AV, "pL": pL, "pAS": pAS, "pAV": pAV, "owner_of": owner_of,
+            "plabel": SQ_PREV.get(pre, "the previous period")}
 
 
 def _sdr_squad_section(raw, args, today, cfg):
     meta = raw["meta"]
-    d = _sdr_squad_data(raw, args, today, cfg)
-    L, AS, AV, types, owner_of = d["L"], d["AS"], d["AV"], d["types"], d["owner_of"]
-    B = lambda **kw: D(bt="1", tm="1", **kw)
     tl = dict(ACT_TYPES)
     TY = [t for t, _ in ACT_TYPES]
-    act_cols = lambda scope, extra: [[t, tl[t], "n", {"k": "act", "sc": scope, "typ": t, **extra}] for t in TY] + [["all", "Total activity", "n", {"k": "act", "sc": scope, **extra}]]
+
+    def cmp_tile(label, cur, prev, plabel, drill, tone=None, help_=None):
+        if prev:
+            ch = round(100 * (cur - prev) / prev)
+            note = f"{'+' if ch >= 0 else ''}{ch}% vs {prev:,} {plabel}"
+        else:
+            note = f"{prev:,} {plabel}"
+        t = {"label": label, "value": cur, "note": note, "drill": drill}
+        if tone:
+            t["tone"] = tone
+        if help_:
+            t["help"] = help_
+        return t
+
+    lead_help = {"Assigned": "Leads assigned in the period.", "New leads": "Assigned in the period and also created in it.",
+                 "Old leads": "Assigned in the period but created before it.", "Total activity": "All activity by the assigned SDR on these leads, inside the period."}
 
     def lead_row(label, xs, acts, drill):
         c = Counter(a[0] for a in acts)
         return {"label": label, "assigned": len(xs), "new": sum(1 for x in xs if x["age"] == "new"), "old": sum(1 for x in xs if x["age"] == "old"),
                 **{t: c[t] for t in TY}, "all": len(acts), "drill": drill}
 
-    lead_cols = lambda first: [["label", first], ["assigned", "Assigned", "n", {"k": "lead"}], ["new", "New leads", "n", {"k": "lead", "age": "new"}],
-                               ["old", "Old leads", "n", {"k": "lead", "age": "old"}]] + act_cols("as", {})
-    lead_help = {"Assigned": "Leads assigned in the Assigned date period.", "New leads": "Assigned in the period and also created in it.",
-                 "Old leads": "Assigned in the period but created before it.", "Total activity": "All activity by the assigned SDR on these leads, inside the period."}
-    # 1. assigned leads by SDR
-    owners = sorted({x["owner"] for x in L}, key=lambda o: _owner_name(meta, o))
-    r1 = sorted((lead_row(_owner_name(meta, o), [x for x in L if x["owner"] == o], [a for a in AS if a[2] == o], B(k="lead", own=o)) for o in owners),
-                key=lambda x: -x["assigned"])
-    if r1:
-        r1.append({**lead_row("Total", L, AS, None), "_total": True})
-    # 2. all activity by SDR (any lead), own vs other leads
-    aw = sorted({a[2] for a in AV}, key=lambda o: _owner_name(meta, o))
-    r2 = []
-    for o in aw:
-        xs = [a for a in AV if a[2] == o]
-        c = Counter(a[0] for a in xs)
-        own = sum(1 for a in xs if owner_of(a[3]) == o)
-        r2.append({"label": _owner_name(meta, o), **{t: c[t] for t in types}, "all": len(xs), "leads": len({a[3] for a in xs}),
-                   "own": own, "other": len(xs) - own, "drill": B(k="act", sc="all", own=o)})
-    r2.sort(key=lambda x: -x["all"])
-    if r2:
-        c = Counter(a[0] for a in AV)
-        own = sum(1 for a in AV if owner_of(a[3]) == a[2])
-        r2.append({"label": "Total", "_total": True, **{t: c[t] for t in types}, "all": len(AV), "leads": len({a[3] for a in AV}), "own": own, "other": len(AV) - own})
-    # 3. assigned leads by lead source
-    by_src = defaultdict(list)
-    for x in L:
-        by_src[x["source"]].append(x)
-    r3 = []
-    for sname, xs in sorted(by_src.items(), key=lambda kv: -len(kv[1])):
-        ids = {x["id"] for x in xs}
-        r3.append(lead_row(sname, xs, [a for a in AS if a[3] in ids], B(k="lead", src=sname)))
-    if r3:
-        r3.append({**lead_row("Total", L, AS, None), "_total": True})
-    # 4. lead source assignment by SDR
-    r4 = [{"label": sname, **{f"o{i}": sum(1 for x in xs if x["owner"] == o) for i, o in enumerate(owners)}, "total": len(xs),
-           "new": sum(1 for x in xs if x["age"] == "new"), "old": sum(1 for x in xs if x["age"] == "old"), "drill": B(k="lead", src=sname)}
-          for sname, xs in sorted(by_src.items(), key=lambda kv: -len(kv[1]))]
-    if r4:
-        r4.append({"label": "Total", "_total": True, **{f"o{i}": sum(1 for x in L if x["owner"] == o) for i, o in enumerate(owners)}, "total": len(L),
-                   "new": sum(1 for x in L if x["age"] == "new"), "old": sum(1 for x in L if x["age"] == "old")})
-    alabel, vlabel = _label(d["apre"], "assigned"), _label(d["vpre"], "")
-    blocks = [
-        {"type": "table", "title": f"Assigned leads by SDR (assigned {_label(d['apre'], '')})", "rows": r1, "columns": lead_cols("SDR"), "help_cols": lead_help,
-         "help": "Uses Assigned date, SDR team and Lead source. Leads assigned to each SDR in the period, and the calls, emails, meetings, notes, SMS and WhatsApp that SDR did on those leads inside the same period."},
-        {"type": "table", "title": f"SDR activity on all leads ({vlabel})", "rows": r2,
-         "columns": [["label", "SDR"]] + [[t, tl[t], "n", {"k": "act", "sc": "all", "typ": t}] for t in types]
-                    + [["all", "Total activity", "n", {"k": "act", "sc": "all"}], ["leads", "Leads worked", "n", {"k": "act", "sc": "all", "u": "1"}],
-                       ["own", "On their own leads", "n", {"k": "act", "sc": "all", "ow": "own"}], ["other", "On other leads", "n", {"k": "act", "sc": "all", "ow": "other"}]],
-         "help": "Uses Activity date, Activity type, SDR team and Lead source. Every activity each SDR did in the period, on any contact, whenever it was assigned.",
-         "help_cols": {"Leads worked": "Different contacts with at least one activity.", "On their own leads": "Activity on contacts the SDR owns.",
-                       "On other leads": "Activity on contacts owned by someone else, or by no one."}},
-        {"type": "table", "title": f"Assigned leads by lead source (assigned {_label(d['apre'], '')})", "rows": r3, "columns": lead_cols("Lead source"), "help_cols": lead_help,
-         "help": "Uses Assigned date, SDR team and Lead source. Leads assigned in the period by lead source, and the assigned SDR’s activity on them inside the period."},
-        {"type": "table", "title": f"Lead source assignment by SDR (assigned {_label(d['apre'], '')})", "rows": r4,
-         "columns": [["label", "Lead source"]] + [[f"o{i}", _owner_name(meta, o), "n", {"k": "lead", "own": o}] for i, o in enumerate(owners)]
-                    + [["total", "Total", "n", {"k": "lead"}], ["new", "New leads", "n", {"k": "lead", "age": "new"}], ["old", "Old leads", "n", {"k": "lead", "age": "old"}]],
-         "help": "Uses Assigned date, SDR team and Lead source. How many leads from each source went to each SDR in the period.", "help_cols": lead_help},
-    ]
-    summary = [("n", len(L)), ("t", " leads "), ("b", alabel), ("t", " ("), ("n", sum(1 for x in L if x["age"] == "new")), ("t", " new, "),
-               ("n", sum(1 for x in L if x["age"] == "old")), ("t", " old); "), ("n", len(AV)), ("t", " SDR activities "), ("b", vlabel), ("t", ".")]
-    return {"id": "steam", "title": "SDR Team", "blocks": blocks}, d["filters"], summary
+    def lead_tiles(d, B):
+        L, pL, AS, pAS, pl = d["L"], d["pL"], d["AS"], d["pAS"], d["plabel"]
+        new = lambda xs: sum(1 for x in xs if x["age"] == "new")
+        return {"type": "tiles", "tiles": [
+            cmp_tile("Leads assigned", len(L), len(pL), pl, B(k="lead"), "hero"),
+            cmp_tile("New leads", new(L), new(pL), pl, B(k="lead", age="new"), help_="Assigned in the period and also created in it."),
+            cmp_tile("Old leads", len(L) - new(L), len(pL) - new(pL), pl, B(k="lead", age="old"), help_="Assigned in the period but created before it."),
+            cmp_tile("Activity on these leads", len(AS), len(pAS), pl, B(k="act", sc="as"), help_="Calls, emails, notes, WhatsApp, SMS and demo meetings by the assigned SDR on these leads, inside the period."),
+            cmp_tile("Leads worked", len({a[3] for a in AS}), len({a[3] for a in pAS}), pl, B(k="act", sc="as", u="1"), help_="Assigned leads with at least one activity in the period.")]}
+
+    lead_cols = lambda first, B: [["label", first], ["assigned", "Assigned", "n", {"k": "lead"}], ["new", "New leads", "n", {"k": "lead", "age": "new"}],
+                                  ["old", "Old leads", "n", {"k": "lead", "age": "old"}]] + \
+        [[t, tl[t], "n", {"k": "act", "sc": "as", "typ": t}] for t in TY] + [["all", "Total activity", "n", {"k": "act", "sc": "as"}]]
+    groups = []
+    sums = {}
+    for g in (1, 2, 3, 4):
+        d = _sdr_squad_data(raw, args, today, cfg, g)
+        B = lambda g=g, **kw: D(bt="1", tm="1", g=str(g), **kw)
+        L, AS, AV, types, owner_of = d["L"], d["AS"], d["AV"], d["types"], d["owner_of"]
+        owners = sorted({x["owner"] for x in L}, key=lambda o: _owner_name(meta, o))
+        by_src = defaultdict(list)
+        for x in L:
+            by_src[x["source"]].append(x)
+        if g == 1:
+            rows = sorted((lead_row(_owner_name(meta, o), [x for x in L if x["owner"] == o], [a for a in AS if a[2] == o], B(k="lead", own=o)) for o in owners),
+                          key=lambda x: -x["assigned"])
+            if rows:
+                rows.append({**lead_row("Total", L, AS, None), "_total": True})
+            inner = [lead_tiles(d, B), {"type": "table", "title": "By SDR", "rows": rows, "columns": lead_cols("SDR", B), "help_cols": lead_help,
+                                        "help": "Leads assigned to each SDR in the period, and the calls, emails, notes, WhatsApp, SMS and demo meetings that SDR did on those leads inside the same period."}]
+            summ = f"{len(L):,} leads assigned {_label(d['pre'], '')}; {len(AS):,} activities on them by the assigned SDR."
+        elif g == 2:
+            rows = []
+            for o in sorted({a[2] for a in AV}, key=lambda o: _owner_name(meta, o)):
+                xs = [a for a in AV if a[2] == o]
+                c = Counter(a[0] for a in xs)
+                own = sum(1 for a in xs if owner_of(a[3]) == o)
+                rows.append({"label": _owner_name(meta, o), **{t: c[t] for t in types}, "all": len(xs), "leads": len({a[3] for a in xs}),
+                             "own": own, "other": len(xs) - own, "drill": B(k="act", sc="all", own=o)})
+            rows.sort(key=lambda x: -x["all"])
+            if rows:
+                c = Counter(a[0] for a in AV)
+                own = sum(1 for a in AV if owner_of(a[3]) == a[2])
+                rows.append({"label": "Total", "_total": True, **{t: c[t] for t in types}, "all": len(AV), "leads": len({a[3] for a in AV}), "own": own, "other": len(AV) - own})
+            pAV, pl = d["pAV"], d["plabel"]
+            ownc = lambda xs: sum(1 for a in xs if owner_of(a[3]) == a[2])
+            tiles = [cmp_tile("Total activity", len(AV), len(pAV), pl, B(k="act", sc="all"), "hero"),
+                     cmp_tile("Leads worked", len({a[3] for a in AV}), len({a[3] for a in pAV}), pl, B(k="act", sc="all", u="1"), help_="Different contacts with at least one activity."),
+                     cmp_tile("On their own leads", ownc(AV), ownc(pAV), pl, B(k="act", sc="all", ow="own"), help_="Activity on contacts the SDR owns."),
+                     cmp_tile("On other leads", len(AV) - ownc(AV), len(pAV) - ownc(pAV), pl, B(k="act", sc="all", ow="other"), help_="Activity on contacts owned by someone else, or by no one.")]
+            pc, cc = Counter(a[0] for a in pAV), Counter(a[0] for a in AV)
+            tiles += [cmp_tile(tl[t], cc[t], pc[t], pl, B(k="act", sc="all", typ=t)) for t in types]
+            inner = [{"type": "tiles", "tiles": tiles},
+                     {"type": "table", "title": "By SDR", "rows": rows,
+                      "columns": [["label", "SDR"]] + [[t, tl[t], "n", {"k": "act", "sc": "all", "typ": t}] for t in types]
+                                 + [["all", "Total activity", "n", {"k": "act", "sc": "all"}], ["leads", "Leads worked", "n", {"k": "act", "sc": "all", "u": "1"}],
+                                    ["own", "On their own leads", "n", {"k": "act", "sc": "all", "ow": "own"}], ["other", "On other leads", "n", {"k": "act", "sc": "all", "ow": "other"}]],
+                      "help": "Every activity each SDR did in the period, on any contact, whenever it was assigned.",
+                      "help_cols": {"Leads worked": "Different contacts with at least one activity.", "On their own leads": "Activity on contacts the SDR owns.",
+                                    "On other leads": "Activity on contacts owned by someone else, or by no one."}}]
+            summ = f"{len(AV):,} SDR activities {_label(d['pre'], '')}; {len(AV) - ownc(AV):,} of them on other people’s leads."
+        elif g == 3:
+            rows = []
+            for sname, xs in sorted(by_src.items(), key=lambda kv: -len(kv[1])):
+                ids = {x["id"] for x in xs}
+                rows.append(lead_row(sname, xs, [a for a in AS if a[3] in ids], B(k="lead", src=sname)))
+            if rows:
+                rows.append({**lead_row("Total", L, AS, None), "_total": True})
+            inner = [lead_tiles(d, B), {"type": "table", "title": "By lead source", "rows": rows, "columns": lead_cols("Lead source", B), "help_cols": lead_help,
+                                        "help": "Leads assigned in the period by lead source, and the assigned SDR’s activity on them inside the period."}]
+            summ = f"{len(L):,} leads assigned {_label(d['pre'], '')} from {len(by_src):,} lead sources."
+        else:
+            rows = [{"label": sname, **{f"o{i}": sum(1 for x in xs if x["owner"] == o) for i, o in enumerate(owners)}, "total": len(xs),
+                     "new": sum(1 for x in xs if x["age"] == "new"), "old": sum(1 for x in xs if x["age"] == "old"), "drill": B(k="lead", src=sname)}
+                    for sname, xs in sorted(by_src.items(), key=lambda kv: -len(kv[1]))]
+            if rows:
+                rows.append({"label": "Total", "_total": True, **{f"o{i}": sum(1 for x in L if x["owner"] == o) for i, o in enumerate(owners)}, "total": len(L),
+                             "new": sum(1 for x in L if x["age"] == "new"), "old": sum(1 for x in L if x["age"] == "old")})
+            t = lead_tiles(d, B)
+            t["tiles"] = t["tiles"][:3]
+            inner = [t, {"type": "table", "title": "Lead source by SDR", "rows": rows, "help_cols": lead_help,
+                         "columns": [["label", "Lead source"]] + [[f"o{i}", _owner_name(meta, o), "n", {"k": "lead", "own": o}] for i, o in enumerate(owners)]
+                                    + [["total", "Total", "n", {"k": "lead"}], ["new", "New leads", "n", {"k": "lead", "age": "new"}], ["old", "Old leads", "n", {"k": "lead", "age": "old"}]],
+                         "help": "How many leads from each source went to each SDR in the period."}]
+            summ = f"{len(L):,} leads assigned {_label(d['pre'], '')} across {len(owners):,} SDRs."
+        groups.append({"type": "group", "title": SQ_GROUPS[g][0], "summary": summ, "filters": d["filters"], "blocks": inner})
+        sums[g] = d
+    d1, d2 = sums[1], sums[2]
+    summary = [("n", len(d1["L"])), ("t", " leads assigned "), ("b", _label(d1["pre"], "")), ("t", "; "), ("n", len(d2["AV"])), ("t", " SDR activities "),
+               ("b", _label(d2["pre"], "")), ("t", ". Each report below has its own filters.")]
+    return {"id": "steam", "title": "SDR Team", "blocks": groups}, [], summary
 
 
 def sdr_team_drill(raw, args, spec, page, cfg):
     today = datetime.now(ZoneInfo(cfg["timezone"])).date()
     meta = raw["meta"]
     if spec.get("tm") == "1":
-        d = _sdr_squad_data(raw, args, today, cfg)
+        d = _sdr_squad_data(raw, args, today, cfg, int(spec.get("g") or 1) if str(spec.get("g") or "1") in "1234" else 1)
         tl = dict(ACT_TYPES)
         if spec.get("k") == "act":
             xs = d["AS"] if spec.get("sc") == "as" else d["AV"]
