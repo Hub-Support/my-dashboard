@@ -257,6 +257,7 @@ class Store:
                 data["bdm_v"] = self.raw.get("bdm_v")
                 data["sdr_v"] = self.raw.get("sdr_v")
                 data["sdr_co_v"] = self.raw.get("sdr_co_v")
+                data["lead_co_v"] = self.raw.get("lead_co_v")
                 data["csm_v"] = self.raw.get("csm_v")
 
             team = cfg["teams"]
@@ -294,6 +295,9 @@ class Store:
                                "createdate" if again else dates["sdr"], day_ms(cfg["history_start"], tz) if again else since["sdr"],
                                lambda page: changed.extend(self._sdr(page, data, meta, tz, cfg)))
                 data["sdr_v"] = 3
+            if "sdr" in want and data.get("lead_co_v") != 1:  # each lead now keeps its company: link every lead once
+                changed = sorted(set(changed) | set(data.get("sdr") or {}))
+                data["lead_co_v"] = 1
             if changed:
                 self.set(message=f"Linking {len(changed):,} leads to their companies")
                 links = hs.associations("contacts", "companies", changed)
@@ -303,6 +307,7 @@ class Store:
                 for cid in changed:
                     comp = (links.get(cid) or [None])[0]
                     data["sdr"][cid]["tier"] = data["company_tier"].get(comp) if comp else None
+                    data["sdr"][cid]["co"] = str(comp) if comp else None
             if "sdr" in want:
                 finished("sdr")
 
@@ -615,6 +620,7 @@ class Store:
                 "source": self._label(meta["contact_source"], p.get("lead_source")),
                 "resp_ms": int(num(p.get("hs_time_to_first_engagement"))) or None,
                 "tier": data["sdr"].get(cid, {}).get("tier"),
+                "co": data["sdr"].get(cid, {}).get("co"),
                 "assigned_ms": epoch_ms(p.get("hubspot_owner_assigneddate")) or epoch_ms(p.get("createdate")),
                 "ph": phone_kind(p.get("mobilephone") or p.get("phone")),
                 "em": bool((p.get("email") or "").strip()),

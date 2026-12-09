@@ -809,6 +809,23 @@ def _prev_range(preset, rng, today):
     return pa, a
 
 
+def _ev_source(raw):
+    """Lead source of an Overview event's record: the contact's Lead source, or for a company the most common Lead source of its SDR leads."""
+    leads = raw.get("sdr") or {}
+    co = defaultdict(Counter)
+    for r in leads.values():
+        if r.get("co"):
+            co[r["co"]][r.get("source") or "No source"] += 1
+    co_src = {k: c.most_common(1)[0][0] for k, c in co.items()}
+
+    def src(rid):
+        rid = str(rid or "")
+        if rid.startswith("co"):
+            return co_src.get(rid[2:], "No source")
+        return (leads.get(rid) or {}).get("source") or "No source"
+    return src
+
+
 def _sdr_overview(raw, args, today, cfg):
     meta = raw["meta"]
     ev, sdrs = sdr_events(raw, cfg)
@@ -855,6 +872,14 @@ def _sdr_overview(raw, args, today, cfg):
     table.sort(key=lambda r: (-r["meet"], -r["calls"], r["label"]))
     if table:
         table.append({"label": "Total", "_total": True, **{k: tot[k] for k, *_ in SDR_OV}})
+    src_of = _ev_source(raw)
+    by_src = defaultdict(Counter)
+    for m, day, owner, rid in ev:
+        if owner in want and day and in_range(day, rng):
+            by_src[src_of(rid)][m] += 1
+    src_table = sorted(({"label": k, **{m: c[m] for m, *_ in SDR_OV}, "drill": O(src=k)} for k, c in by_src.items()), key=lambda r: (-r["leads"], -r["calls"], r["label"]))
+    if src_table:
+        src_table.append({"label": "Total", "_total": True, **{k: tot[k] for k, *_ in SDR_OV}})
     # trend: by day for up to 31 days, by week up to 26 weeks, else by month
     days = (rng[1] - rng[0]).days
     unit = "day" if days <= 31 else "week" if days <= 26 * 7 else "month"
@@ -874,6 +899,10 @@ def _sdr_overview(raw, args, today, cfg):
         {"type": "table", "title": "By SDR", "fold": "Show more: by SDR", "fold_key": "ov-by-sdr",
          "columns": [["label", "SDR"]] + [[k, l, "n", {"m": k}] for k, l, _ in SDR_OV], "rows": table,
          "help_cols": {l: SDR_OV_HELP[k] for k, l, _ in SDR_OV}},
+        {"type": "table", "title": "By lead source", "fold": "Show more: by lead source", "fold_key": "ov-by-src",
+         "columns": [["label", "Lead source"]] + [[k, l, "n", {"m": k}] for k, l, _ in SDR_OV], "rows": src_table,
+         "help_cols": {l: SDR_OV_HELP[k] for k, l, _ in SDR_OV},
+         "help": "The same numbers split by the lead’s Lead source. Calls, emails, WhatsApp, notes and meetings use the contact’s source; demos scheduled, no show and delivered use the most common source of the company’s SDR leads."},
         *_sdr_reach_blocks(raw, rng, want, O),
     ]
     blocks += _sdr_squad_overview_blocks(raw, args, today, cfg, pre, rng, pick)
@@ -959,6 +988,9 @@ def sdr_ov_drill(raw, args, spec, page, cfg):
             rows = [("leads", leads[c].get("assigned") or leads[c].get("created"), leads[c]["owner"], c) for c in pick_]
     else:
         rows = [e for e in ev if e[2] in want and e[1] and in_range(e[1], rng) and (not metric or e[0] == metric) and e[3]]
+        if spec.get("src"):
+            src_of = _ev_source(raw)
+            rows = [e for e in rows if src_of(e[3]) == spec["src"]]
     rows.sort(key=lambda e: e[1], reverse=True)
     labels = {k: l for k, l, _ in SDR_OV}
     items = [{"id": e[3][2:] if str(e[3]).startswith("co") else e[3], "day": e[1], "what": labels[e[0]], "sdr": _owner_name(meta, e[2]),
@@ -1552,8 +1584,6 @@ def compute_sdr(raw, args, today, cfg):
             team_sec,
             sq_sec,
             cr_sec,
-            {"id": "status", "title": "Lead status", "blocks": [
-                {"type": "bars", "title": "Every lead status", "rows": _bars_drill(Counter(r["status"] for r in rows), "status", "No status")}]},
             meet_sec,
         ],
         "summary_by_tab": {"meetings": meet_summary, "overview": ov_summary, "team": team_summary, "created": cr_summary, "steam": sq_summary},
