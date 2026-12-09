@@ -472,7 +472,7 @@ def create_app(start_sync=True):
         """Creates or refreshes the HubSpot list behind a HubSpot health or CSM number, and returns its link."""
         import dashboards as dmod
         import hs_lists
-        if dash not in ("hsh", "csm"):
+        if dash not in ("hsh", "csm", "sdr"):
             abort(404)
         if not auth.can_export(g.user):
             return jsonify(error="You don’t have permission to create HubSpot lists. Ask an admin for list access."), 403
@@ -486,6 +486,12 @@ def create_app(start_sync=True):
             try:
                 if dash == "hsh":
                     out = dmod.hsh_drill(raw, args, {str(k): str(v) for k, v in spec.items()}, 0, g.cfg)
+                elif dash == "sdr":  # SDR: the contacts (or companies) behind the number, as a static list
+                    sp = {str(k): str(v) for k, v in spec.items()}
+                    out = (sdr_team_drill(raw, args, sp, 0, g.cfg) if sp.get("bt") == "1" else
+                           sdr_ov_drill(raw, args, sp, 0, g.cfg) if sp.get("ov") == "1" else
+                           sdr_company_drill(raw, args, sp, 0, g.cfg) if sp.get("mtg") == "1" and sp.get("co") == "1" else
+                           sdr_meet_drill(raw, args, sp, 0, g.cfg) if sp.get("mtg") == "1" else drill(dash, raw, args, sp, 0, g.cfg))
                 elif str(spec.get("cmtg")) == "1":
                     return jsonify(error="Meeting lists can’t be opened as a HubSpot list."), 400
                 else:  # CSM: exactly the CSM records behind the number, as a static list (no names needed)
@@ -497,6 +503,16 @@ def create_app(start_sync=True):
         ids = [i["id"] for i in out["items"]]
         if dash == "hsh":
             type_id, title, filters = dmod.hsh_list_plan(raw, args, {str(k): str(v) for k, v in spec.items()}, g.cfg, ids)
+        elif dash == "sdr":
+            import re as _re
+            items = out["items"]
+            is_co = str(spec.get("co")) == "1" or (items and all(i.get("kind") == "company" for i in items))
+            ids = list(dict.fromkeys(str(i["id"]) for i in items if (i.get("kind") == "company") == bool(is_co) or "kind" not in i))
+            label = _re.sub(r"\s+", " ", request.args.get("title", "") or "")[:150].strip() or "records"
+            tab = {"overview": "Overview", "team": "By SDR", "steam": "SDR Team", "created": "By create date", "meetings": "Meetings"}.get(args.get("_tab") or "", "")
+            type_id, title, filters = ("0-2" if is_co else "0-1"), f"SDR {tab} – {label}".replace("  ", " "), None
+            if not ids:
+                return jsonify(error="There are no records in this list."), 400
         else:
             import re as _re
             label = _re.sub(r"\s+", " ", request.args.get("title", "") or "")[:150].strip() or "records"
