@@ -1219,11 +1219,13 @@ def _sq_count(raw, cfg, rng, want, src, typ, A, leads, basis):
     src_of = lambda c: (leads.get(c) or {}).get("source") or "No source"
     src_ok = lambda c: not src or src_of(c) in src
     L = []
+    ctx = sdr_context(raw)
     for c, r in leads.items():
         day = r.get("created") if basis == "created" else (r.get("assigned") or r.get("created"))
         if r.get("owner") in want and in_range(day, rng) and src_ok(c):
             L.append({"id": c, "owner": r["owner"], "source": src_of(c), "day": day, "created": r.get("created"), "assigned": r.get("assigned"),
-                      "age": "new" if in_range(r.get("created"), rng) else "old"})
+                      "age": "new" if in_range(r.get("created"), rng) else "old",
+                      "group": sdr_stage(c, r.get("status"), ctx), "resp_ms": _first_response(r, ctx["times"].get(c))})
     mine = {x["id"]: x["owner"] for x in L}
     AS = [a for a in A if mine.get(a[3]) == a[2] and in_range(a[1], rng)]
     types = [t for t, _ in ACT_TYPES if not typ or t in typ]
@@ -1318,6 +1320,21 @@ def _sq_group(raw, args, today, cfg, g, ov=None):
     for x in L:
         by_src[x["source"]].append(x)
     plabel = _label(d["pre"], "")
+
+    def progress(first, groups):
+        """The stage each of these leads is in now, and the average time to the first SDR activity."""
+        rows = []
+        for label, xs, drill in groups:
+            c = Counter(x["group"] for x in xs)
+            rows.append({"label": label, "total": len(xs), **{k: c[k] for k, *_ in SDR_STAGES}, "resp_h": _hours(x["resp_ms"] for x in xs), "drill": drill})
+        rows.sort(key=lambda x: -x["total"])
+        if rows:
+            c = Counter(x["group"] for x in L)
+            rows.append({"label": "Total", "_total": True, "total": len(L), **{k: c[k] for k, *_ in SDR_STAGES}, "resp_h": _hours(x["resp_ms"] for x in L)})
+        return {"type": "table", "title": f"Progress by {_lc(first) if first != 'SDR' else 'SDR'}", "rows": rows,
+                "columns": [["label", first], ["total", "Leads", "n", {"k": "lead"}]] + [[k, l, "n", {"k": "lead", "grp": k}] for k, l, _ in SDR_STAGES]
+                           + [["resp_h", "Avg response", "hours"]],
+                "help": f"The stage each lead {noun} in the period is in now (Untouched, In progress, Demo booked, Follow up, Disqualified), and the average time from the lead being assigned to the SDR’s first activity."}
     if kind == "sdr":
         rows = sorted((lead_row(_owner_name(meta, o), [x for x in L if x["owner"] == o], [a for a in AS if a[2] == o], B(k="lead", own=o)) for o in owners),
                       key=lambda x: -x["assigned"])
@@ -1327,6 +1344,7 @@ def _sq_group(raw, args, today, cfg, g, ov=None):
         table = {"type": "table", "title": "By SDR", "rows": rows, "columns": lead_cols("SDR"), "help_cols": lead_help,
                  "help": f"{'Leads created in the period, by the SDR who owns them' if created else 'Leads assigned to each SDR in the period'}, and the calls, emails, notes, WhatsApp, SMS and demo meetings that SDR did on those leads inside the same period."}
         summ = f"{len(L):,} leads {noun} {plabel}; {len(AS):,} activities on them by their SDR."
+        prog = progress("SDR", [(_owner_name(meta, o), [x for x in L if x["owner"] == o], B(k="lead", own=o)) for o in owners])
     elif kind == "act":
         rows = []
         for o in sorted({a[2] for a in AV}, key=lambda o: _owner_name(meta, o)):
@@ -1367,6 +1385,7 @@ def _sq_group(raw, args, today, cfg, g, ov=None):
         table = {"type": "table", "title": "By lead source", "rows": rows, "columns": lead_cols("Lead source"), "help_cols": lead_help,
                  "help": f"Leads {noun} in the period by lead source, and their SDR’s activity on them inside the period."}
         summ = f"{len(L):,} leads {noun} {plabel} from {len(by_src):,} lead sources."
+        prog = progress("Lead source", [(sn, xs, B(k="lead", src=sn)) for sn, xs in by_src.items()])
     else:
         rows = [{"label": sname, **{f"o{i}": sum(1 for x in xs if x["owner"] == o) for i, o in enumerate(owners)}, "total": len(xs),
                  "new": sum(1 for x in xs if x["age"] == "new"), "old": sum(1 for x in xs if x["age"] == "old"), "drill": B(k="lead", src=sname)}
@@ -1383,7 +1402,8 @@ def _sq_group(raw, args, today, cfg, g, ov=None):
     if ov:
         link = {"tab": "steam", "anchor": f"sq{g}", "label": "Show more", "params": ov["params"](g)}
         return {"type": "group", "id": f"ovsq{g}", "title": title, "summary": summ, "blocks": [tiles], "link": link}, d
-    return {"type": "group", "id": f"sq{g}", "title": title, "summary": summ, "filters": d["filters"], "blocks": [tiles, table], "fold": "Show table"}, d
+    inner = [tiles, table] + ([prog] if kind in ("sdr", "src") else [])
+    return {"type": "group", "id": f"sq{g}", "title": title, "summary": summ, "filters": d["filters"], "blocks": inner, "fold": "Show table"}, d
 
 
 def _sdr_squad_section(raw, args, today, cfg):
@@ -1446,12 +1466,15 @@ def sdr_team_drill(raw, args, spec, page, cfg):
         else:
             worked = {a[3] for a in d["AS"]}
             xs = [x for x in d["L"] if (not spec.get("own") or x["owner"] == spec["own"]) and (not spec.get("src") or x["source"] == spec["src"])
-                  and (not spec.get("age") or x["age"] == spec["age"]) and (spec.get("nw") != "1" or x["id"] not in worked)]
+                  and (not spec.get("age") or x["age"] == spec["age"]) and (spec.get("nw") != "1" or x["id"] not in worked)
+                  and (not spec.get("grp") or x["group"] == spec["grp"])]
             xs.sort(key=lambda x: x["day"] or "", reverse=True)
+            stl = {k: l for k, l, _ in SDR_STAGES}
             items = [{"id": x["id"], "assigned": x.get("assigned") or "—", "created": x["created"], "sdr": _owner_name(meta, x["owner"]), "source": x["source"],
-                      "age": "New" if x["age"] == "new" else "Old"} for x in xs]
+                      "age": "New" if x["age"] == "new" else "Old", "stage": stl.get(x["group"], "—"),
+                      "resp": f"{round(x['resp_ms'] / 3_600_000, 1)} h" if x.get("resp_ms") else "—"} for x in xs]
             cols = ([["created", "Created"], ["assigned", "Assigned"]] if d["basis"] == "created" else [["assigned", "Assigned"], ["created", "Created"], ["age", "New / old"]]) \
-                + [["sdr", "SDR"], ["source", "Lead source"]]
+                + [["sdr", "SDR"], ["source", "Lead source"], ["stage", "Stage now"], ["resp", "First response"]]
         start = max(0, page) * PAGE
         return {"total": len(items), "page": page, "pages": (len(items) + PAGE - 1) // PAGE, "items": items[start:start + PAGE], "sorted": True,
                 "note": "Newest first.", "columns": cols}
