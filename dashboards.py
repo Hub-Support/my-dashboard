@@ -871,7 +871,8 @@ def _sdr_overview(raw, args, today, cfg):
     fmtb = (lambda d: d.strftime("%a %d")) if unit == "day" else (lambda d: d.strftime("%d %b")) if unit == "week" else (lambda d: d.strftime("%b %Y"))
     blocks = [
         {"type": "tiles", "title": "What the SDR team did", "tiles": tiles},
-        {"type": "table", "title": "By SDR", "columns": [["label", "SDR"]] + [[k, l, "n", {"m": k}] for k, l, _ in SDR_OV], "rows": table,
+        {"type": "table", "title": "By SDR", "fold": "Show more: by SDR", "fold_key": "ov-by-sdr",
+         "columns": [["label", "SDR"]] + [[k, l, "n", {"m": k}] for k, l, _ in SDR_OV], "rows": table,
          "help_cols": {l: SDR_OV_HELP[k] for k, l, _ in SDR_OV}},
         *_sdr_reach_blocks(raw, rng, want, O),
     ]

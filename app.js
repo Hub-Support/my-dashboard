@@ -247,6 +247,20 @@
       if (b.type === 'tiles') { grid = null; if (b.title) sec.append(el('h2', 'blocktitle', b.title)); sec.append(tiles(b.tiles)); continue; }
       if (b.type === 'message') { grid = null; sec.append(el('p', 'msg' + (b.tone ? ' ' + b.tone : ''), b.text)); continue; }
       const card = b.type === 'table' ? table(b) : b.type === 'stack' ? stack(b) : b.type === 'pie' ? pie(b) : b.type === 'lines' ? lines(b) : bars(b);
+      if (b.fold && (b.type === 'table' || b.type === 'lines')) {
+        // A folded report: its title stays, the table opens with a button.
+        grid = null;
+        const key = b.fold_key || b.title;
+        const det = el('details', 'fold');
+        det.open = openFolds.has(key);
+        const sm = el('summary', 'foldbtn');
+        const setLabel = () => { sm.textContent = det.open ? 'Show less' : (b.fold === true ? 'Show more' : b.fold); };
+        setLabel();
+        det.addEventListener('toggle', () => { if (det.open) openFolds.add(key); else openFolds.delete(key); setLabel(); });
+        det.append(sm, card);
+        sec.append(det);
+        continue;
+      }
       if (b.type === 'table' || b.type === 'lines') { grid = null; sec.append(card); continue; }
       const kind = b.type === 'pie' ? 'grid pies' : 'grid';
       if (!grid || grid.className !== kind) { grid = el('div', kind); sec.append(grid); }
