@@ -1555,12 +1555,11 @@ def compute_sdr(raw, args, today, cfg):
         f["hide_tabs"] = ["meetings"]
     meet_sec, meet_filters, meet_summary = _sdr_meetings_section(raw, args, today, cfg)
     ov_sec, ov_filters, ov_summary, _ = _sdr_overview(raw, args, today, cfg)
-    team_sec, team_filters, team_summary = _sdr_team_section(raw, args, today, cfg)
     cr_sec, cr_filters, cr_summary = _sdr_created_section(raw, args, today, cfg)
     sq_sec, sq_filters, sq_summary = _sdr_squad_section(raw, args, today, cfg)
     for f in filters:
         f["hide_tabs"] = ["meetings", "overview", "team", "created", "steam"]
-    filters = ov_filters + team_filters + sq_filters + cr_filters + filters + meet_filters
+    filters = ov_filters + sq_filters + cr_filters + filters + meet_filters
     groups = Counter(r["group"] for r in rows)
     tiers = Counter(r["tier"] for r in rows)
     resp = _hours(r["resp_ms"] for r in rows)
@@ -1581,12 +1580,11 @@ def compute_sdr(raw, args, today, cfg):
                     ("t", " to the SDR team. "), ("n", groups["untouched"]), ("t", " are still untouched and "), ("n", groups["demo"]), ("t", " have a demo booked.")],
         "sections": [
             ov_sec,
-            team_sec,
             sq_sec,
             cr_sec,
             meet_sec,
         ],
-        "summary_by_tab": {"meetings": meet_summary, "overview": ov_summary, "team": team_summary, "created": cr_summary, "steam": sq_summary},
+        "summary_by_tab": {"meetings": meet_summary, "overview": ov_summary, "created": cr_summary, "steam": sq_summary},
         "notes": ["Overview: every number is counted on its own date (assigned, call, email, meeting booked, deal entered the stage) inside the picked period, for the picked SDRs. Other tabs use the lead create and assign dates.",
                   "Leads are contacts whose owner’s main HubSpot team is SDRs, created in the picked create-date range and, if picked, assigned in the assign-date range.",
                   "Each lead is in one stage, checked in this order: Disqualified (Lead Status NQL, Not Interested, Demo Lost, Close Lost, Incomplete Contact Details, Third Call Done, No Answer, Unresponsive, Exhausted, Wrong Number, ANB Rejected); Follow up (Lead Status Follow Up, or a deal in Demo Scheduled or No Show); Demo booked (an SDR demo meeting booked on or before the day the first deal was created, or with no deal yet, as in the Meetings report); In progress (a call, one-to-one email, note, WhatsApp, SMS or demo meeting by the SDR team); Untouched (none of these).",
