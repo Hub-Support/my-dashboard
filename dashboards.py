@@ -1324,8 +1324,7 @@ def filter_csm(raw, args, today, cfg):
         cap = r.get("capital")
         base.append({**r, "id": k, "group": csm_group(r["stage"]), "active_client": "yes" if active else "no",
                      "cap_tier": None if cap is None else ("KA" if cap >= 15_000_000 else "SMB"),
-                     "activated": "yes" if active and (r.get("first_tx") or r.get("last_tx")) else "no",
-                     "ftx_month": (r.get("first_tx") or "")[:7] or None, "requests": r.get("requests") or []})
+                     "activated": "yes" if active and (r.get("first_tx") or r.get("last_tx")) else "no"})
 
     owners = Counter(r["owner"] for r in base)
     stage_counts = Counter(r["stage"] for r in base)
@@ -1763,62 +1762,6 @@ def csm_meet_drill(raw, args, spec, page, cfg):
             "columns": [["day", "Booked"], ["start", "Meeting date"], ["owner", "CSM"], ["how", "How booked"], ["outcome", "Outcome"], ["seq", "Kick-off email first"]]}
 
 
-def _csm_activation_blocks(rows, meta, today):
-    """Activations (first transaction date) per month for each CSM, last 6 months, newest first."""
-    months = []
-    m = today.replace(day=1)
-    for _ in range(6):
-        months.append(m.strftime("%Y-%m"))
-        m = (m - timedelta(days=1)).replace(day=1)
-    per = defaultdict(Counter)
-    for r in rows:
-        if r.get("ftx_month") in months:
-            per[r["owner"]][r["ftx_month"]] += 1
-    lbl = lambda mo: date.fromisoformat(mo + "-01").strftime("%b %Y") + (" (so far)" if mo == months[0] else "")
-    table = sorted(({"label": _owner_name(meta, o), **{f"m{i}": c[mo] for i, mo in enumerate(months)}, "total": sum(c.values()), "drill": D(owner=o)}
-                    for o, c in per.items()), key=lambda x: -x["total"])
-    if table:
-        tot = Counter()
-        for c in per.values():
-            tot.update(c)
-        table.append({"label": "Total", "_total": True, **{f"m{i}": tot[mo] for i, mo in enumerate(months)}, "total": sum(tot.values())})
-    chrono = list(reversed(months))
-    return [
-        {"type": "table", "title": "Activations per month, by CSM (first transaction date)", "rows": table,
-         "columns": [["label", "CSM"]] + [[f"m{i}", lbl(mo), "n", {"ftx_month": mo}] for i, mo in enumerate(months)] + [["total", "Last 6 months", "n", {}]],
-         "help": "CSM records whose First Transaction Date falls in each month, by CSM (record owner). The other filters above still apply."},
-        {"type": "lines", "title": "Activations per month (all CSMs)", "labels": [date.fromisoformat(mo + "-01").strftime("%b %Y") for mo in chrono],
-         "series": [{"name": "Activations", "tone": "ok", "values": [sum(per[o][mo] for o in per) for mo in chrono]}]},
-    ]
-
-
-def _csm_request_blocks(rows, meta):
-    """Product Requests on the CSM records: how many accounts asked for each product, and by CSM."""
-    c = Counter(x for r in rows for x in r.get("requests") or [])
-    asked = [r for r in rows if r.get("requests")]
-    if not c:
-        return [{"type": "message", "tone": "warn", "text": "No Product Requests on these CSM records yet (or they’re read on the next pull)."}]
-    per = defaultdict(Counter)
-    for r in asked:
-        for x in r["requests"]:
-            per[r["owner"]][x] += 1
-    top = [k for k, _ in c.most_common()]
-    table = sorted(({"label": _owner_name(meta, o), **{f"p{i}": cc[k] for i, k in enumerate(top)}, "accounts": sum(1 for r in asked if r["owner"] == o),
-                     "drill": D(owner=o)} for o, cc in per.items()), key=lambda x: -x["accounts"])
-    table.append({"label": "Total", "_total": True, **{f"p{i}": c[k] for i, k in enumerate(top)}, "accounts": len(asked)})
-    return [
-        {"type": "tiles", "title": "Product requests", "tiles": [
-            {"label": "Accounts with a request", "value": len(asked), "tone": "hero", "note": f"of {len(rows):,} CSM accounts",
-             "help": "CSM records with at least one value in Product Requests."},
-            {"label": "Requests", "value": sum(c.values()), "note": f"{len(c)} different products"},
-            {"label": "Most requested", "value": c[top[0]], "note": top[0]}]},
-        {"type": "bars", "title": "Product requests overall", "rows": [{"label": k, "value": v, "drill": D(requests=k)} for k, v in c.most_common()],
-         "help": "How many CSM accounts requested each product (an account can request several)."},
-        {"type": "table", "title": "Product requests by CSM", "compact": True, "rows": table,
-         "columns": [["label", "CSM"], ["accounts", "Accounts with a request", "n", {}]] + [[f"p{i}", k, "n", {"requests": k}] for i, k in enumerate(top)]},
-    ]
-
-
 def compute_csm(raw, args, today, cfg):
     meta = raw["meta"]
     rows, filters, cpre, apre = filter_csm(raw, args, today, cfg)
@@ -1906,8 +1849,6 @@ def compute_csm(raw, args, today, cfg):
                 {"type": "stack", "title": "Accounts per CSM", "legend": CSM_GROUPS, "part_key": "group",
                  "rows": [{"label": t["label"], "parts": [t[k] for k, *_ in CSM_GROUPS], "total": t["total"], "drill": t["drill"]} for t in team]},
                 {"type": "table", "title": "Every CSM by stage, with activation", "compact": True, "columns": breakdown_cols, "rows": breakdown},
-                *_csm_activation_blocks(rows, meta, today),
-                *_csm_request_blocks(rows, meta),
             ]},
             {"id": "churn", "title": "Churn reasons", "blocks": [
                 {"type": "table", "title": "Every churn reason by client tier", "columns": [["label", "Churn reason"], ["KA", "KA", "n", {"tier": "KA"}], ["SMB", "SMB", "n", {"tier": "SMB"}], ["none", "No tier", "n", {"tier": "__none__"}], ["total", "Accounts", "n", {}], ["tpv", "Monthly TPV", "sar"]], "rows": churn_rows}]},
@@ -4525,7 +4466,7 @@ FILTER = {"sdr": filter_sdr, "bdm": filter_bdm, "csm": filter_csm, "mkt": filter
 DRILL_FIELDS = {
     "sdr": {"owner", "group", "tier", "source", "status"},
     "bdm": {"owner", "outcome", "tier", "source", "stage_id", "contact_owner", "pipeline"},
-    "csm": {"owner", "group", "tier", "stage", "churn", "activated", "active_client", "cap_tier", "ftx_month", "requests"},
+    "csm": {"owner", "group", "tier", "stage", "churn", "activated", "active_client", "cap_tier"},
     "mkt": {"owner", "group", "source", "status", "kind", "sms_eng", "sms_eng_base", "sms_clicked", "sms_opened", "sms_dlv", "sms_cid"},
 }
 PAGE = 50
