@@ -300,3 +300,13 @@ details.msel > summary:focus-visible { outline: 2px solid var(--silver); outline
 .qmark:focus-visible { outline: 2px solid var(--silver); outline-offset: 2px; }
 .card .headline { font-size: 17px; font-weight: 700; color: var(--text); line-height: 1.35; margin: 0 0 4px; }
 .card .about { font-size: 13px; color: var(--muted); margin: 0 0 14px; }
+/* Report cards: title row with Show more, and folded tables */
+.card.group .grouphead { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.btn.showmore { font-size: 13px; padding: 7px 14px; }
+details.fold { margin-top: 12px; }
+details.fold > summary.foldbtn { display: inline-flex; align-items: center; list-style: none; cursor: pointer; font-size: 13px; padding: 7px 14px;
+  background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 999px; font-weight: 600; }
+details.fold > summary.foldbtn::-webkit-details-marker { display: none; }
+details.fold > summary.foldbtn::before { content: "▸"; margin-right: 6px; }
+details.fold[open] > summary.foldbtn::before { content: "▾"; }
+details.fold[open] > summary.foldbtn { margin-bottom: 12px; }

@@ -29,6 +29,8 @@
 
   const params = new URLSearchParams(location.search);
   let section = (location.hash || '').slice(1);
+  let jumpTo = null;            // a report to scroll to after the next load (Show more)
+  const openFolds = new Set();  // report tables the user has opened stay open when filters change
   let timer = null;
 
   async function load() {
@@ -95,6 +97,15 @@
     notes.hidden = !d.notes || !d.notes.length;
     notes.querySelector('ul').replaceChildren(...(d.notes || []).map((n) => el('li', null, n)));
 
+    if (jumpTo) {
+      const t = document.getElementById(jumpTo);
+      jumpTo = null;
+      if (t) {
+        const det = t.querySelector('details.fold');
+        if (det && !det.open) det.open = true;
+        requestAnimationFrame(() => t.scrollIntoView({ behavior: 'smooth', block: 'start' }));
+      }
+    }
     if (st.busy) { clearTimeout(timer); timer = setTimeout(load, 20000); }
   }
 
@@ -192,14 +203,44 @@
       if (b.type === 'group') {
         grid = null;
         const box = el('section', 'card group');
-        box.append(el('h2', 'grouptitle', b.title));
+        if (b.id) box.id = b.id;
+        const head = el('div', 'grouphead');
+        head.append(el('h2', 'grouptitle', b.title));
+        if (b.link) {
+          // Show more: opens the full report on its own tab, with the same period and people picked.
+          const go = el('button', 'btn showmore', (b.link.label || 'Show more') + ' →'); go.type = 'button';
+          go.addEventListener('click', () => {
+            for (const [k, v] of Object.entries(b.link.params || {})) { if (v) params.set(k, v); else params.delete(k); }
+            section = b.link.tab;
+            jumpTo = b.link.anchor || null;
+            history.replaceState(null, '', `${location.pathname}?${params}#${section}`);
+            window.scrollTo(0, 0);
+            load();
+          });
+          head.append(go);
+        }
+        box.append(head);
         if (b.summary) box.append(el('p', 'groupsum', b.summary));
         if (b.filters && b.filters.length) {
           const fb = el('div', 'groupfilters');
           for (const f of b.filters) fb.append(filterEl(f));
           box.append(fb);
         }
-        renderBlocks(box, b.blocks || []);
+        if (b.fold) {
+          // Tiles stay in view; the tables open with a button, so a long tab stays short.
+          const inner = b.blocks || [];
+          renderBlocks(box, inner.filter((x) => x.type === 'tiles'));
+          const det = el('details', 'fold');
+          const key = b.id || b.title;
+          det.open = openFolds.has(key);
+          const sm = el('summary', 'foldbtn');
+          const setLabel = () => { sm.textContent = det.open ? 'Hide table' : (b.fold || 'Show table'); };
+          setLabel();
+          det.addEventListener('toggle', () => { if (det.open) openFolds.add(key); else openFolds.delete(key); setLabel(); });
+          det.append(sm);
+          renderBlocks(det, inner.filter((x) => x.type !== 'tiles'));
+          box.append(det);
+        } else renderBlocks(box, b.blocks || []);
         sec.append(box);
         continue;
       }
