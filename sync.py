@@ -8,6 +8,7 @@ A change-only sync runs every `sync_minutes` (at `sync_offset_minutes` past), a 
 `max_cache_age_hours`, the cache is deleted instead of served.
 """
 import json
+import re
 import logging
 import os
 import threading
@@ -32,6 +33,13 @@ log = logging.getLogger("darb.sync")
 CACHE = DATA / "cache.json"
 PARTIAL = DATA / "partial.json"  # a full pull’s progress, so a restart continues instead of starting over
 CACHE_VERSION = 1
+
+# Each SDR's personal signup link: https://app.darbpay.com/client/signup?utm_source=<key>. Override with "sdr_signup_links" in the config.
+SDR_SIGNUP_LINKS = {
+    "Mohammad-AlBazi": "Mohammad Al Bazi", "Batool-BaniHamad": "Batool Bani Hamad", "AbdAlRahman-Atieh": "AbdAlRahman Atieh",
+    "kamal-alolyan": "kamal alolyan", "amr-hussein": "amr hussein", "Danial-Wadi": "Danial Wadi", "Mirna-AlBattat": "Mirna Al Battat",
+    "Malak-AlShatnawy": "Malak Al Shatnawy", "Nisreen-Al-daqqaq": "Nisreen Al-daqqaq",
+}
 
 SDR_PROPS = ["createdate", "hubspot_owner_assigneddate", "hubspot_owner_id", "hs_lead_status", "lead_source", "hs_time_to_first_engagement",
              "phone", "mobilephone", "email"]
@@ -350,20 +358,29 @@ class Store:
 
             if "sdr" in want and todo("sdr_co"):  # SDR companies: first demo delivered, KYB approved, inbound/outbound
                 try:
-                    self._sdr_companies(hs, data, meta, tz, cfg, full or data.get("sdr_co_v") != 2, since["sdr"])
-                    data["sdr_co_v"] = 2
+                    self._sdr_companies(hs, data, meta, tz, cfg, full or data.get("sdr_co_v") != 3, since["sdr"])  # v3 adds Company type
+                    data["sdr_co_v"] = 3
                     meta["sdr_co_error"] = None
                 except HubSpotError as e:
                     log.error("SDR companies: %s", e)
                     meta["sdr_co_error"] = str(e)
                 finished("sdr_co")
+            if "sdr" in want and todo("sdr_links"):  # sign-ups through an SDR's own signup link (utm_source = the SDR)
+                data["sdr_links"] = dict(self.raw.get("sdr_links") or {})
+                try:
+                    data["sdr_links"] = self._sdr_links(hs, tz, cfg)
+                    meta["sdr_links_error"] = None
+                except HubSpotError as e:
+                    log.error("SDR signup links: %s", e)
+                    meta["sdr_links_error"] = str(e)
+                finished("sdr_links")
             if "sdr" in want and todo("sdr_acts"):  # calls, emails, notes and WhatsApp logged by the SDR team, per contact
                 try:
-                    if data.get("sdr_acts_v") != 4:  # v3 adds logged SMS, v4 the exact time  # never read, or read before emails were limited to one-to-one: read again from the start date
+                    if data.get("sdr_acts_v") != 5:  # v3 SMS, v4 exact time, v5 deactivated SDRs' activity: read again from the start date
                         data["sdr_acts"] = {}
                     first = not data.get("sdr_acts")  # never read yet: read every activity since the start date, even in a changes-only pull
                     self._sdr_acts(hs, data, meta, tz, cfg, full or first, day_ms(cfg["history_start"], tz) if first else since["sdr"])
-                    data["sdr_acts_v"] = 4
+                    data["sdr_acts_v"] = 5
                     meta["sdr_act_error"] = None
                 except HubSpotError as e:  # a missing scope must not stop the rest of the pull
                     log.error("SDR activities: %s", e)
@@ -571,6 +588,7 @@ class Store:
             "owners": {k: v["name"] for k, v in owners.items()},
             "owner_teams": {k: v.get("teams") or [] for k, v in owners.items()},
             "team_ids": {k: str(v) for k, v in (cfg.get("teams") or {}).items()},
+            "signup_links": {k.lower(): v for k, v in (cfg.get("sdr_signup_links") or SDR_SIGNUP_LINKS).items()},
             "owner_users": {v["user"]: k for k, v in owners.items() if v.get("user")},
             "owner_domains": {k: v["email"].rsplit("@", 1)[-1] for k, v in owners.items() if "@" in (v.get("email") or "")},
             "csm_teams": sorted({str(cfg["teams"].get("csm") or ""), *[str(t) for t in cfg.get("csm_admin_teams", ["94826426"])]} - {""}),
@@ -700,6 +718,50 @@ class Store:
             log.error("Meeting links: %s", e)
             meta["meeting_links_error"] = str(e)
 
+    def _sdr_links(self, hs, tz, cfg):
+        """Contacts who signed up through an SDR's personal signup link (…/client/signup?utm_source=<SDR>), read from
+        Signup First URL / Signup Last URL, with their first company's name, KYB approved and first demo dates:
+        {contact id: {slug, created, co, co_name, kyb, ds, dd}}. Small, so read whole on every pull."""
+        links = {k.lower(): v for k, v in (cfg.get("sdr_signup_links") or SDR_SIGNUP_LINKS).items()}
+        got = {}
+        props = ["createdate", "signup_first_url", "signup_last_url"]
+        for slug in links:
+            for prop in ("signup_first_url", "signup_last_url"):
+                def handle(page):
+                    for c in page:
+                        p = c.get("properties") or {}
+                        found = None
+                        for u in (p.get("signup_first_url"), p.get("signup_last_url")):  # the first URL wins
+                            m = re.search(r"[?&]utm_source=([^&#]+)", u or "")
+                            if m and m.group(1).strip().lower() in links:
+                                found = m.group(1).strip().lower()
+                                break
+                        if found:
+                            got[str(c["id"])] = {"slug": found, "created": local_day(p.get("createdate"), tz)}
+                hs.search_each("contacts", [{"propertyName": prop, "operator": "CONTAINS_TOKEN", "value": f"*{slug}*"}], props, "createdate", 0, handle)
+        if got:
+            co = hs.associations("contacts", "companies", list(got))
+            cids = sorted({v[0] for v in co.values() if v})
+            info = {}
+            for c in hs.batch_read("companies", cids, ["name", "kyb_approved", "first_demo_schedule", "first_demo_delivered"]):
+                p = c.get("properties") or {}
+                info[str(c["id"])] = {"co_name": p.get("name"), "kyb": local_day(p.get("kyb_approved"), tz),
+                                      "ds": local_day(p.get("first_demo_schedule"), tz), "dd": local_day(p.get("first_demo_delivered"), tz)}
+            # every deal on those companies and on the contacts themselves, with its create day (to tell if it came after the sign-up)
+            cdeals = hs.associations("companies", "deals", cids) if cids else {}
+            kdeals = hs.associations("contacts", "deals", list(got))
+            dids = sorted({d for ds in list(cdeals.values()) + list(kdeals.values()) for d in ds})
+            dday = {}
+            for d in hs.batch_read("deals", dids, ["createdate"]):
+                dday[str(d["id"])] = local_day((d.get("properties") or {}).get("createdate"), tz)
+            for k, v in got.items():
+                comp = (co.get(k) or [None])[0]
+                v["co"] = str(comp) if comp else None
+                v.update(info.get(str(comp), {}) if comp else {})
+                ds = set(kdeals.get(k) or []) | set(cdeals.get(comp) or [] if comp else [])
+                v["deals"] = sorted([[str(d), dday.get(str(d))] for d in ds if dday.get(str(d))], key=lambda x: x[1])
+        return got
+
     def _sdr_companies(self, hs, data, meta, tz, cfg, full, since_ms):
         """Companies whose HubSpot team is the SDR team (as in the HubSpot “SDR - Companies …” reports):
         data["sdr_co"][id] = {name, owner, ds / dns (First Demo schedule / no show day), dd (First Demo Delivered day), kyb (KYB Approved day), io (Lead Source Type),
@@ -711,7 +773,7 @@ class Store:
         partner_dd = [sid for sid, st in (meta.get("stages") or {}).items()
                       if (st.get("label") or "").strip().lower().startswith("demo delivered") and "partner" in (st.get("pipeline") or "").lower()]
         partner_dd = partner_dd or ["1445446832"]
-        props = ["name", "hubspot_owner_id", "first_demo_schedule", "first_demo_no_show", "first_demo_delivered", "kyb_approved", "lead_source_type", "hubspot_team_id"]
+        props = ["name", "hubspot_owner_id", "first_demo_schedule", "first_demo_no_show", "first_demo_delivered", "kyb_approved", "lead_source_type", "hubspot_team_id", "company_type"]
         changed = []
         self.set(message="Pulling SDR companies")
 
@@ -724,7 +786,8 @@ class Store:
                     continue
                 cos[cid] = {"name": p.get("name"), "owner": p.get("hubspot_owner_id") or None, "ds": local_day(p.get("first_demo_schedule"), tz),
                             "dns": local_day(p.get("first_demo_no_show"), tz), "dd": local_day(p.get("first_demo_delivered"), tz),
-                            "kyb": local_day(p.get("kyb_approved"), tz), "io": p.get("lead_source_type") or None, "pdd": (cos.get(cid) or {}).get("pdd")}
+                            "kyb": local_day(p.get("kyb_approved"), tz), "io": p.get("lead_source_type") or None, "pdd": (cos.get(cid) or {}).get("pdd"),
+                            "ctype": p.get("company_type") or None}
                 changed.append(cid)
         hs.search_each("companies", [{"propertyName": "hubspot_team_id", "operator": "EQ", "value": team}], props,
                        "hs_lastmodifieddate", 0 if full else since_ms, handle)
@@ -749,7 +812,10 @@ class Store:
         """Every call, email, note and logged WhatsApp or SMS message whose owner is in the SDR team, with its contacts:
         data["sdr_acts"][type + id] = [type, owner, day, [contact ids], epoch ms]. Type: c call, e email, n note, w WhatsApp, s SMS."""
         sdr_team = str(cfg["teams"].get("sdr") or "")
-        owners = sorted(o for o, teams in meta["owner_teams"].items() if sdr_team in [str(t) for t in teams])
+        owners = {o for o, teams in meta["owner_teams"].items() if sdr_team in [str(t) for t in teams]}
+        # a deactivated SDR drops out of the team in HubSpot: still read the activity of anyone who owns SDR leads
+        owners |= {r.get("owner") for r in (data.get("sdr") or {}).values() if r.get("owner")}
+        owners = sorted(owners)
         if not owners:
             return
         acts = data.setdefault("sdr_acts", {})

@@ -21,7 +21,7 @@ import auth
 import cf_access
 from hubspot_client import HubSpot, HubSpotError
 import cadence
-from dashboards import DASHBOARDS, PAGE, adm_drill, cad_drill, sgn_drill, hsh_drill, csm_tpv_drill, csm_atx_drill, sdr_meet_drill, csm_meet_drill, sdr_ov_drill, sdr_team_drill, sdr_company_drill, csm_email_drill, compute, date_range, drill, email_drill
+from dashboards import DASHBOARDS, PAGE, adm_drill, cad_drill, sgn_drill, hsh_drill, csm_tpv_drill, csm_atx_drill, sdr_meet_drill, csm_meet_drill, sdr_ov_drill, sdr_team_drill, sdr_company_drill, sdr_effort_drill, sdr_incentive_drill, csm_email_drill, compute, date_range, drill, email_drill
 from settings import BASE, REFRESH_CHOICES, hubspot_token, load_config, save_schedule, secret_key
 from sync import Scheduler, Store
 
@@ -378,11 +378,31 @@ def create_app(start_sync=True):
                     i["name"] = names.get(i["id"]) or (f"Deal {i['id']}" if kind == "deal" else f"Contact {i['id']}")
                     i["url"] = record_url(d2, i["id"], raw["meta"], g.cfg)
             return out, None
+        if dash == "sdr" and str(spec.get("ef")) == "1" or dash == "sdr" and str(spec.get("inc")) == "1":  # deals / companies from SDR effort
+            sp = {str(k): str(v) for k, v in spec.items()}
+            out = sdr_incentive_drill(raw, args, sp, page, g.cfg) if sp.get("inc") == "1" else sdr_effort_drill(raw, args, sp, page, g.cfg)
+            portal = raw["meta"].get("portal") or str(g.cfg.get("portal_id") or "")
+            for i in out["items"]:
+                if i["kind"] == "company":
+                    i["url"] = f"https://app.hubspot.com/contacts/{portal}/record/0-2/{i['id']}" if portal else None
+            for kind, d2 in (("contact", "sdr"), ("deal", "bdm")):
+                its = [i for i in out["items"] if i["kind"] == kind]
+                names = record_names(d2, list({i["id"] for i in its}), raw["meta"], g.cfg) if its else {}
+                for i in its:
+                    i["name"] = names.get(i["id"]) or (f"Deal {i['id']}" if kind == "deal" else f"Contact {i['id']}")
+                    i["url"] = record_url(d2, i["id"], raw["meta"], g.cfg)
+            return out, None
         if dash == "sdr" and str(spec.get("mtg")) == "1" and str(spec.get("co")) == "1":  # companies, as in the HubSpot SDR reports
             out = sdr_company_drill(raw, args, {str(k): str(v) for k, v in spec.items()}, page, g.cfg)
             portal = raw["meta"].get("portal") or str(g.cfg.get("portal_id") or "")
+            contacts = [i for i in out["items"] if i.get("kind") == "contact"]
+            names = record_names("sdr", list({i["id"] for i in contacts}), raw["meta"], g.cfg) if contacts else {}
             for i in out["items"]:
-                i["url"] = f"https://app.hubspot.com/contacts/{portal}/record/0-2/{i['id']}" if portal else None
+                if i.get("kind") == "contact":
+                    i["name"] = names.get(i["id"]) or f"Contact {i['id']}"
+                    i["url"] = record_url("sdr", i["id"], raw["meta"], g.cfg)
+                else:
+                    i["url"] = f"https://app.hubspot.com/contacts/{portal}/record/0-2/{i['id']}" if portal else None
             return out, None
         if dash == "sdr" and str(spec.get("mtg")) == "1":
             out = sdr_meet_drill(raw, args, {str(k): str(v) for k, v in spec.items()}, page, g.cfg)
@@ -488,7 +508,9 @@ def create_app(start_sync=True):
                     out = dmod.hsh_drill(raw, args, {str(k): str(v) for k, v in spec.items()}, 0, g.cfg)
                 elif dash == "sdr":  # SDR: the contacts (or companies) behind the number, as a static list
                     sp = {str(k): str(v) for k, v in spec.items()}
-                    out = (sdr_team_drill(raw, args, sp, 0, g.cfg) if sp.get("bt") == "1" else
+                    out = (sdr_incentive_drill(raw, args, sp, 0, g.cfg) if sp.get("inc") == "1" else
+                           sdr_effort_drill(raw, args, sp, 0, g.cfg) if sp.get("ef") == "1" else
+                           sdr_team_drill(raw, args, sp, 0, g.cfg) if sp.get("bt") == "1" else
                            sdr_ov_drill(raw, args, sp, 0, g.cfg) if sp.get("ov") == "1" else
                            sdr_company_drill(raw, args, sp, 0, g.cfg) if sp.get("mtg") == "1" and sp.get("co") == "1" else
                            sdr_meet_drill(raw, args, sp, 0, g.cfg) if sp.get("mtg") == "1" else drill(dash, raw, args, sp, 0, g.cfg))
@@ -506,11 +528,14 @@ def create_app(start_sync=True):
         elif dash == "sdr":
             import re as _re
             items = out["items"]
-            is_co = str(spec.get("co")) == "1" or (items and all(i.get("kind") == "company" for i in items))
-            ids = list(dict.fromkeys(str(i["id"]) for i in items if (i.get("kind") == "company") == bool(is_co) or "kind" not in i))
+            dflt = "company" if str(spec.get("co")) == "1" else "contact"
+            kinds = {i.get("kind", dflt) for i in items}
+            want_kind = kinds.pop() if len(kinds) == 1 else "contact"  # a mixed list keeps its contacts
+            is_co = want_kind == "company"
+            ids = list(dict.fromkeys(str(i["id"]) for i in items if i.get("kind", dflt) == want_kind))
             label = _re.sub(r"\s+", " ", request.args.get("title", "") or "")[:150].strip() or "records"
-            tab = {"overview": "Overview", "team": "By SDR", "steam": "SDR Team", "created": "By create date", "meetings": "Meetings"}.get(args.get("_tab") or "", "")
-            type_id, title, filters = ("0-2" if is_co else "0-1"), f"SDR {tab} – {label}".replace("  ", " "), None
+            tab = {"overview": "Overview", "team": "By SDR", "steam": "SDR Team", "created": "By create date", "meetings": "Meetings", "incentive": "Incentive"}.get(args.get("_tab") or "", "")
+            type_id, title, filters = {"company": "0-2", "deal": "0-3"}.get(want_kind, "0-1"), f"SDR {tab} – {label}".replace("  ", " "), None
             if not ids:
                 return jsonify(error="There are no records in this list."), 400
         else:
