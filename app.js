@@ -226,6 +226,19 @@
     return g;
   }
 
+  // Every report card: a small title (with its definition on hover), a bold one-line finding, and what the report shows.
+  function cardHead(card, b) {
+    const h = el('h3', 'kicker');
+    h.append(document.createTextNode(b.title || ''));
+    const about = b.about || '';
+    const cut = about.search(/\.\s/);
+    const short = cut > 0 ? about.slice(0, cut + 1) : about;
+    if (about) { const q = el('span', 'qmark', '?'); q.dataset.tip = about; q.tabIndex = 0; q.setAttribute('aria-label', 'About this report: ' + about); h.append(q); }
+    card.append(h);
+    if (b.headline) card.append(el('p', 'headline', b.headline));
+    if (short) card.append(el('p', 'about', short));
+  }
+
   function legend(items) {
     const l = el('div', 'legend');
     for (const [, label, tone] of items) { const s = el('span'); s.append(el('i', 'sw ' + toneClass(tone)), document.createTextNode(label)); l.append(s); }
@@ -234,7 +247,7 @@
 
   function stack(b) {
     const card = el('div', 'card');
-    card.append(el('h3', null, b.title), legend(b.legend));
+    cardHead(card, b); card.append(legend(b.legend));
     const list = el('div', 'hbars');
     const max = Math.max(1, ...b.rows.map((r) => r.total));
     for (const r of b.rows) {
@@ -269,7 +282,7 @@
 
   function pie(b) {
     const card = el('div', 'card');
-    card.append(el('h3', null, b.title));
+    cardHead(card, b);
     if (!b.total) { card.append(el('p', 'empty-msg', 'No accounts match these filters.')); return card; }
     const box = el('div', 'pie');
     const NS = 'http://www.w3.org/2000/svg';
@@ -322,7 +335,7 @@
   // A line chart: one line per series over the x labels (weeks), with each point’s value on hover.
   function lines(b) {
     const card = el('div', 'card linecard');
-    card.append(el('h3', null, b.title));
+    cardHead(card, b);
     const lg = el('div', 'legend');
     for (const sr of b.series) { const it = el('span'); it.append(el('i', 'sw c-' + sr.tone), document.createTextNode(' ' + sr.name)); lg.append(it); }
     card.append(lg);
@@ -360,7 +373,7 @@
 
   function bars(b) {
     const card = el('div', 'card');
-    card.append(el('h3', null, b.title));
+    cardHead(card, b);
     const list = el('div', 'hbars');
     const rows = b.rows.slice(0, 30);
     const max = Math.max(1, ...rows.map((r) => r.value));
@@ -380,7 +393,7 @@
 
   function table(b) {
     const card = el('div', 'card');
-    card.append(el('h3', null, b.title));
+    cardHead(card, b);
     if (b.parts_legend) {
       const lg = el('div', 'legend');
       for (const [name, tone] of b.parts_legend) { const it = el('span'); it.append(el('i', 'sw c-' + tone), document.createTextNode(' ' + name)); lg.append(it); }

@@ -1,6 +1,7 @@
 """Turns cached records into what each dashboard shows. All filtering and counting happens here, on the server,
 so the browser only ever receives totals for the dashboard it is allowed to open.
 """
+import re
 from collections import Counter, defaultdict
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
@@ -5239,6 +5240,8 @@ def _add_help(dash, out):
                 yield b
     for sec in out["sections"]:
         for b in walk(sec["blocks"]):
+            if isinstance(b.get("help"), str):  # a block's own description becomes its visible "about" line
+                b.setdefault("about", b.pop("help"))
             words = {**base, **(b.get("help_cols") or {})}  # a table can explain a heading its own way
             if b["type"] == "tiles":
                 for t in b["tiles"]:
@@ -5247,11 +5250,131 @@ def _add_help(dash, out):
                 b["help"] = {c[0]: words.get(c[1]) for c in b["columns"] if words.get(c[1])}
 
 
+def _hfmt(v, kind=None):
+    if v is None:
+        return "—"
+    if kind == "sar" or kind == "sbar":
+        return f"SAR {round(v):,}"
+    if kind == "pct" or kind == "pbar":
+        return f"{v}%"
+    return f"{round(v):,}" if isinstance(v, (int, float)) else str(v)
+
+
+def _lc(w):
+    """Lower-case a heading for a sentence, keeping acronyms (SDR, CSM, TPV) as they are."""
+    return " ".join(x if x.isupper() or (len(x) > 1 and x[:2].isupper()) else x.lower() for x in str(w).split())
+
+
+def _plural(n, noun):
+    w = _lc(noun) or "row"
+    if n != 1 and not w.endswith("s"):
+        w = w[:-1] + "ies" if w.endswith("y") and not w.endswith(("ay", "ey", "oy")) else w + "s"
+    return f"{n:,} {w}"
+
+
+def _headline(b):
+    """One plain sentence with the block's main finding, shown in bold under its title."""
+    t = b.get("type")
+    if t == "table":
+        rows = [r for r in b.get("rows") or [] if not r.get("_total")]
+        if not rows:
+            return "Nothing matches these filters."
+        lab = b["columns"][0][0]
+        cols = [c for c in b["columns"][1:] if len(c) > 2 and c[2] in ("n", "sar", "nbar", "sbar")]
+        if not cols:
+            cols = [c for c in b["columns"][1:] if len(c) > 2 and c[2] in ("pct", "pbar")]
+            if not cols:
+                return f"{len(rows):,} rows."
+        key, name, kind = cols[0][0], cols[0][1], cols[0][2]
+        vals = [r for r in rows if isinstance(r.get(key), (int, float))]
+        if not vals:
+            return f"{len(rows):,} rows; no {name.lower()} yet."
+        top = max(vals, key=lambda r: r[key])
+        if kind in ("pct", "pbar"):
+            return f"Highest {_lc(name)}: {top.get(lab)} ({_hfmt(top[key], kind)}), across {_plural(len(rows), b['columns'][0][1])}."
+        tot = next((r.get(key) for r in b.get("rows") or [] if r.get("_total")), None)
+        if tot is None:
+            tot = sum(r[key] for r in vals)
+        if len(rows) == 1:
+            return f"{rows[0].get(lab)}: {_hfmt(rows[0].get(key), kind)} {_lc(name)}."
+        share = f", {round(100 * top[key] / tot)}% of the total" if isinstance(tot, (int, float)) and tot > 0 and top[key] >= 0 else ""
+        return f"{_hfmt(tot, kind)} {_lc(name)} in total across {_plural(len(rows), b['columns'][0][1])}. Highest: {top.get(lab)} ({_hfmt(top[key], kind)}{share})."
+    if t == "lines":
+        labels, series = b.get("labels") or [], b.get("series") or []
+        if not labels or not series:
+            return "Nothing matches these filters."
+        sr = series[0]
+        v = sr.get("values") or []
+        rate = b.get("max") == 100
+        kind = "pct" if rate else ("sar" if "SAR" in b.get("title", "") or "TPV" in b.get("title", "") else None)
+        out = []
+        if not rate and len(v) > 1:
+            unit = "months" if all(re.match(r"^[A-Z][a-z]{2} \d{4}$", str(x)) for x in labels) else "periods"
+            out.append(f"{_hfmt(sum(x or 0 for x in v), kind)} {_lc(sr.get('name', ''))} over the {len(v):,} {unit} shown.")
+        if len(v) > 1:
+            out.append(f"{labels[-1]}: {_hfmt(v[-1], kind)}, against {_hfmt(v[-2], kind)} in {labels[-2]}.")
+        elif v:
+            out.append(f"{labels[-1]}: {_hfmt(v[-1], kind)}.")
+        if len(v) > 2:
+            i = max(range(len(v)), key=lambda i: v[i] or 0)
+            out.append(f"Highest: {labels[i]} ({_hfmt(v[i], kind)}).")
+        return " ".join(out)
+    if t in ("bars", "stack"):
+        rows = b.get("rows") or []
+        key = "value" if t == "bars" else "total"
+        if not rows:
+            return "Nothing matches these filters."
+        kind = b.get("fmt")
+        top = max(rows, key=lambda r: r.get(key) or 0)
+        tot = sum(r.get(key) or 0 for r in rows)
+        if kind == "pct":
+            return f"Highest: {top['label']} ({_hfmt(top[key], kind)})."
+        return f"{_hfmt(tot, kind)} in total across {len(rows):,}. Largest: {top['label']} ({_hfmt(top[key], kind)}{f', {round(100 * top[key] / tot)}%' if tot else ''})."
+    if t == "pie":
+        sl = b.get("slices") or []
+        if not b.get("total") or not sl:
+            return "Nothing matches these filters."
+        top = max(sl, key=lambda x: x["value"])
+        return f"{b['total']:,} in total. Largest: {top['label']} ({top['value']:,}, {top.get('pct')}%)."
+    return None
+
+
+def _about(b):
+    t = b.get("type")
+    if t == "table":
+        return f"One row per {_lc(b['columns'][0][1]) if b.get('columns') else 'row'}; click any underlined number to see the records behind it."
+    if t == "lines":
+        return "Each point is one period; hover a point to see its value."
+    if t == "stack":
+        return "Click a coloured segment or a total to see the records behind it."
+    if t in ("bars", "pie"):
+        return "Click a number to see the records behind it."
+    return None
+
+
+def _add_headlines(out):
+    def walk(blocks):
+        for b in blocks:
+            if b["type"] == "group":
+                yield from walk(b.get("blocks") or [])
+            else:
+                yield b
+    for sec in out["sections"]:
+        for b in walk(sec.get("blocks") or []):
+            if b["type"] in ("table", "lines", "bars", "stack", "pie"):
+                try:
+                    b.setdefault("headline", _headline(b))
+                except Exception:  # a headline is a nicety; never break the page for it
+                    pass
+                b.setdefault("about", _about(b))
+
+
 def compute(dash, raw, args, cfg):
     _TEAMS.update({k: str(v) for k, v in (cfg.get("teams") or {}).items()})
     today = datetime.now(ZoneInfo(cfg["timezone"])).date()
     out = COMPUTE[dash](raw, args, today, cfg)
     _add_help(dash, out)
+    _add_headlines(out)
     out["summary"] = [{"kind": k, "text": v} for k, v in out["summary"]]
     if out.get("summary_by_tab"):
         out["summary_by_tab"] = {t: [{"kind": k, "text": v} for k, v in parts] for t, parts in out["summary_by_tab"].items()}

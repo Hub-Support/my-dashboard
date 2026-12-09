@@ -293,3 +293,10 @@ details.msel > summary:focus-visible { outline: 2px solid var(--silver); outline
   background-position: calc(100% - 17px) 55%, calc(100% - 12px) 55%; background-size: 5px 5px; background-repeat: no-repeat; }
 .card.group .groupfilters select.set { box-shadow: inset 0 0 0 1px var(--silver-2); }
 .card.group .groupfilters .drange { background: var(--panel); border: 1px solid var(--line); }
+/* Report card heading: small title, bold finding, what it shows */
+.card h3.kicker { font-size: 12px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
+.qmark { display: inline-grid; place-items: center; width: 18px; height: 18px; border-radius: 50%; border: 1px solid var(--line); font-size: 11px; font-weight: 700;
+  letter-spacing: 0; color: var(--text); background: var(--panel); cursor: help; text-transform: none; }
+.qmark:focus-visible { outline: 2px solid var(--silver); outline-offset: 2px; }
+.card .headline { font-size: 17px; font-weight: 700; color: var(--text); line-height: 1.35; margin: 0 0 4px; }
+.card .about { font-size: 13px; color: var(--muted); margin: 0 0 14px; }
