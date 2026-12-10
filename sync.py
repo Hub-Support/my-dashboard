@@ -358,8 +358,8 @@ class Store:
 
             if "sdr" in want and todo("sdr_co"):  # SDR companies: first demo delivered, KYB approved, inbound/outbound
                 try:
-                    self._sdr_companies(hs, data, meta, tz, cfg, full or data.get("sdr_co_v") != 3, since["sdr"])  # v3 adds Company type
-                    data["sdr_co_v"] = 3
+                    self._sdr_companies(hs, data, meta, tz, cfg, full or data.get("sdr_co_v") != 5, since["sdr"])  # v3 Company type, v4 First Deal Created Date, v5 Deal Stage + Lead source
+                    data["sdr_co_v"] = 5
                     meta["sdr_co_error"] = None
                 except HubSpotError as e:
                     log.error("SDR companies: %s", e)
@@ -773,7 +773,8 @@ class Store:
         partner_dd = [sid for sid, st in (meta.get("stages") or {}).items()
                       if (st.get("label") or "").strip().lower().startswith("demo delivered") and "partner" in (st.get("pipeline") or "").lower()]
         partner_dd = partner_dd or ["1445446832"]
-        props = ["name", "hubspot_owner_id", "first_demo_schedule", "first_demo_no_show", "first_demo_delivered", "kyb_approved", "lead_source_type", "hubspot_team_id", "company_type"]
+        props = ["name", "hubspot_owner_id", "first_demo_schedule", "first_demo_no_show", "first_demo_delivered", "kyb_approved", "lead_source_type", "hubspot_team_id", "company_type",
+                 "first_deal_created_date", "deal_stage", "lead_source"]
         changed = []
         self.set(message="Pulling SDR companies")
 
@@ -787,7 +788,8 @@ class Store:
                 cos[cid] = {"name": p.get("name"), "owner": p.get("hubspot_owner_id") or None, "ds": local_day(p.get("first_demo_schedule"), tz),
                             "dns": local_day(p.get("first_demo_no_show"), tz), "dd": local_day(p.get("first_demo_delivered"), tz),
                             "kyb": local_day(p.get("kyb_approved"), tz), "io": p.get("lead_source_type") or None, "pdd": (cos.get(cid) or {}).get("pdd"),
-                            "ctype": p.get("company_type") or None}
+                            "ctype": p.get("company_type") or None, "fdc": local_day(p.get("first_deal_created_date"), tz),
+                            "dstage": p.get("deal_stage") or None, "src": p.get("lead_source") or None}
                 changed.append(cid)
         hs.search_each("companies", [{"propertyName": "hubspot_team_id", "operator": "EQ", "value": team}], props,
                        "hs_lastmodifieddate", 0 if full else since_ms, handle)

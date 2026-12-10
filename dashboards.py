@@ -812,13 +812,12 @@ def _inc_co_data(raw, args, today, cfg, g):
             if g == "kn" and (c.get("ds") or c.get("dd")):
                 continue
             cts = ctx["cts"].get(cid, [])
-            fd = ctx["first_deal"].get(cid)
+            fd = c.get("fdc")  # the company's First Deal Created Date
             cut = fd or day
             acts = [a for x in cts for a in ctx["acts"].get(x, []) if a[0] in dict(INC_ACTS) and a[1] <= cut]
-            src = Counter((leads.get(x) or {}).get("source") or "No source" for x in cts).most_common(1)
             out.append({"id": cid, "name": c.get("name") or f"Company {cid}", "owner": c.get("owner"), "day": day, "io": c.get("io") or "No type",
-                        "deal": fd, "acts": Counter(a[0] for a in acts), "source": src[0][0] if src else "No source",
-                        "stage": ctx["first_stage"].get(cid) or "No deal",
+                        "deal": fd, "acts": Counter(a[0] for a in acts), "source": c.get("src") or "No source",  # the company's own Lead source
+                        "stage": ((meta.get("stages") or {}).get(c.get("dstage") or "", {}).get("label") or "Unknown stage").strip() if c.get("dstage") else "No deal",
                         "meet_before": any(m <= fd for x in cts for m in ctx["meets"].get(x, [])) if fd else False})
         return out
     return {"title": title, "dlabel": dlabel, "pre": pre, "rng": rng, "filters": filters, "cur": pick(rng), "prev": pick(prng),
@@ -846,7 +845,7 @@ def _inc_co_group(raw, args, today, cfg, g):
              tile("Inbound", io(cur, "Inbound"), io(prev, "Inbound"), C(io="Inbound")),
              tile("Outbound", io(cur, "Outbound"), io(prev, "Outbound"), C(io="Outbound")),
              tile("SDR activity before the deal", tot(cur), tot(prev), C(),
-                  help_="Calls, one-to-one emails, notes, WhatsApp and SMS by the SDR team on the company’s SDR leads, up to the day its first deal was created (or the report’s date if there’s no deal).")]
+                  help_="Calls, one-to-one emails, notes, WhatsApp and SMS by the SDR team on the company’s SDR leads, up to the company’s First Deal Created Date (or the report’s date if there’s no deal).")]
     if g == "kn":
         tiles.append(tile("No SDR meeting before the deal", sum(1 for x in cur if not x["meet_before"]), sum(1 for x in prev if not x["meet_before"]), C(nm="1"),
                           help_="No SDR demo meeting was booked on the company’s leads before its first deal was created."))
@@ -870,7 +869,7 @@ def _inc_co_group(raw, args, today, cfg, g):
         return rows
     cols = lambda first: [["label", first], ["cos", "Companies", "n", {}], ["deal", "With a deal", "n", {"hd": "1"}]] + [[t, l, "n"] for t, l in INC_ACTS] + \
         [["all", "Total SDR activity before the deal", "n"]]
-    hc = {"With a deal": "Companies with a deal on one of their SDR leads.",
+    hc = {"With a deal": "Companies with a First Deal Created Date.",
           "Total SDR activity before the deal": "Calls, one-to-one emails, notes, WhatsApp and SMS by the SDR team on the company’s SDR leads, up to the day its first deal was created."}
     stg = [k for k, _ in Counter(x["stage"] for x in cur if x["stage"] != "No deal").most_common()] + ["No deal"]
 
@@ -887,11 +886,11 @@ def _inc_co_group(raw, args, today, cfg, g):
             rows.append({"label": "Total", "_total": True, "cos": len(cur), **{f"s{i}": c[st] for i, st in enumerate(stg)}})
         return rows
     scols = lambda first: [["label", first], ["cos", "Companies", "n", {}]] + [[f"s{i}", st, "n", {"stg": st}] for i, st in enumerate(stg)]
-    stage_help = "The stage the company’s first deal is in now. No deal = no deal on the company’s SDR leads yet."
+    stage_help = "The company’s Deal Stage property (synced from its deal). No deal = the property is empty."
     tables = [{"type": "table", "title": "By SDR, with activity before the deal", "rows": rows_by("owner", lambda o: _owner_name(meta, o), "own"), "columns": cols("SDR (company owner)"),
                "help_cols": hc, "help": "Companies by company owner, with the SDR team’s activity on their SDR leads before the first deal was created."},
               {"type": "table", "title": "By lead source", "rows": rows_by("source", lambda v: v, "src"), "columns": cols("Lead source"), "help_cols": hc,
-               "help": "The same companies by the Lead source of their SDR leads (the most common one)."},
+               "help": "The same companies by the company’s Lead source."},
               {"type": "table", "title": "SDR vs deal stage", "rows": stage_rows("owner", lambda o: _owner_name(meta, o), "own"), "columns": scols("SDR (company owner)"),
                "help": stage_help},
               {"type": "table", "title": "Lead source vs deal stage", "rows": stage_rows("source", lambda v: v, "src"), "columns": scols("Lead source"),
