@@ -3409,11 +3409,11 @@ def _tpv_period_blocks(raw, meta, accounts, per, f):
 
 
 def _r14(raw, accounts, today):
-    """Each account’s TPV and transactions over the last 14 days and the 14 days before, from the daily All Time values."""
+    """Each account’s TPV and transactions over the last 15 days and the 15 days before, from the daily All Time values."""
     import tpv as T
     info = raw.get("tpv") or {}
     daily, since = info.get("daily") or {}, info.get("daily_from")
-    return [(a, *T.rolling(daily, a["csm"], today, 14, since)) for a in accounts]
+    return [(a, *T.rolling(daily, a["csm"], today, 15, since)) for a in accounts]
 
 
 def _r14_group(raw, today, accounts):
@@ -3421,34 +3421,34 @@ def _r14_group(raw, today, accounts):
     info = raw.get("tpv") or {}
     import tpv as T
     if not info.get("daily") or info.get("daily_v") != T.DAILY_V:  # nothing saved yet, or saved by the earlier (wrong) version: wait for the next pull
-        return {"type": "message", "tone": "warn", "text": "Last 14 days TPV starts saving at the next pull (Pull changes now). "
-                "It shows the last 14 days from 14 days after that, and the comparison with the 14 days before from 28 days after."}
+        return {"type": "message", "tone": "warn", "text": "Last 15 days TPV starts saving at the next pull (Pull changes now). "
+                "It shows the last 15 days from 15 days after that, and the comparison with the 15 days before from 30 days after."}
     rs = _r14(raw, accounts, today)
     since = info.get("daily_from") or today.isoformat()
-    ready_cur = (today - timedelta(days=14)).isoformat() >= since
-    ready_prev = (today - timedelta(days=28)).isoformat() >= since
+    ready_cur = (today - timedelta(days=15)).isoformat() >= since
+    ready_prev = (today - timedelta(days=30)).isoformat() >= since
     tot = lambda i: sum(r[i] for r in rs if r[i] is not None) if (ready_cur if i in (1, 2) else ready_prev) else None
     t, tx, p, px = tot(1), tot(2), tot(3), tot(4)
     if not ready_cur:
         sd = date.fromisoformat(since)
-        return {"type": "group", "id": "r14", "title": "Last 14 days TPV (rolling)",
+        return {"type": "group", "id": "r14", "title": "Last 15 days TPV (rolling)",
                 "summary": f"Building up: the dashboard started saving each account’s All Time TPV every day on {sd.strftime('%d %b %Y')}.",
                 "blocks": [{"type": "message", "tone": "warn", "text":
                             f"HubSpot keeps only the last ~20 changes of All Time TPV (about two days), so the past can’t be rebuilt from it. "
-                            f"The last 14 days show from {(sd + timedelta(days=14)).strftime('%d %b')}, and the comparison with the 14 days before from "
-                            f"{(sd + timedelta(days=28)).strftime('%d %b')}. Until then, the Weekly block below has This week vs Last week."}]}
+                            f"The last 15 days show from {(sd + timedelta(days=15)).strftime('%d %b')}, and the comparison with the 15 days before from "
+                            f"{(sd + timedelta(days=30)).strftime('%d %b')}. Until then, the Weekly block below has This week vs Last week."}]}
     R = lambda **kw: D(tpv="r14", **kw)
     ch, chx = (_chg(t, p) if p is not None else None), (_chg(tx, px) if px is not None else None)
-    tiles = [{"label": "TPV, last 14 days", "value": round(t), "fmt": "sar", "tone": "hero", "drill": R(),
-              "note": f"{(today - timedelta(days=13)).strftime('%d %b')} – {today.strftime('%d %b')} (today so far)",
-              "help": "All Time TPV now minus All Time TPV 14 days ago, for the accounts in view: a rolling 14 days, not calendar weeks."},
-             {"label": "TPV, the 14 days before", "value": round(p) if p is not None else None, "fmt": "sar", "drill": R(w="prev"),
-              "note": f"{(today - timedelta(days=27)).strftime('%d %b')} – {(today - timedelta(days=14)).strftime('%d %b')}"},
-             {"label": "TPV change", "value": ch, "fmt": "pct", "note": "Last 14 days vs the 14 before", **({"tone": "ok" if ch >= 0 else "bad"} if ch is not None else {})},
-             {"label": "Transactions, last 14 days", "value": round(tx), "drill": R(), "note": f"vs {round(px):,} the 14 days before" if px is not None else "the 14 days before: not known yet"},
-             {"label": "Transactions change", "value": chx, "fmt": "pct", "note": "Last 14 days vs the 14 before", **({"tone": "ok" if chx >= 0 else "bad"} if chx is not None else {})},
-             {"label": "Accounts transacting, last 14 days", "value": sum(1 for r in rs if (r[2] or 0) > 0), "drill": R(act="1"),
-              "note": f"vs {sum(1 for r in rs if (r[4] or 0) > 0):,} the 14 days before" if ready_prev else "the 14 days before: not known yet"}]
+    tiles = [{"label": "TPV, last 15 days", "value": round(t), "fmt": "sar", "tone": "hero", "drill": R(),
+              "note": f"{(today - timedelta(days=14)).strftime('%d %b')} – {today.strftime('%d %b')} (today so far)",
+              "help": "All Time TPV now minus All Time TPV 15 days ago, for the accounts in view: a rolling 15 days, not calendar weeks."},
+             {"label": "TPV, the 15 days before", "value": round(p) if p is not None else None, "fmt": "sar", "drill": R(w="prev"),
+              "note": f"{(today - timedelta(days=29)).strftime('%d %b')} – {(today - timedelta(days=15)).strftime('%d %b')}"},
+             {"label": "TPV change", "value": ch, "fmt": "pct", "note": "Last 15 days vs the 15 before", **({"tone": "ok" if ch >= 0 else "bad"} if ch is not None else {})},
+             {"label": "Transactions, last 15 days", "value": round(tx), "drill": R(), "note": f"vs {round(px):,} the 15 days before" if px is not None else "the 15 days before: not known yet"},
+             {"label": "Transactions change", "value": chx, "fmt": "pct", "note": "Last 15 days vs the 15 before", **({"tone": "ok" if chx >= 0 else "bad"} if chx is not None else {})},
+             {"label": "Accounts transacting, last 15 days", "value": sum(1 for r in rs if (r[2] or 0) > 0), "drill": R(act="1"),
+              "note": f"vs {sum(1 for r in rs if (r[4] or 0) > 0):,} the 15 days before" if ready_prev else "the 15 days before: not known yet"}]
     per = defaultdict(lambda: [0, 0, 0, 0])
     for a, *v in rs:
         for i in range(4):
@@ -3463,14 +3463,14 @@ def _r14_group(raw, today, accounts):
     if rows:
         rows.append({"label": "Total", "_total": True, "t": round(t), "p": rr(p), "ch": ch, "tx": round(tx), "px": rr(px), "chx": chx})
     blocks = [{"type": "tiles", "tiles": tiles},
-              {"type": "table", "title": "Last 14 days by CSM", "rows": rows,
-               "columns": [["label", "CSM"], ["t", "TPV, last 14 days", "sar"], ["p", "TPV, 14 days before", "sar"], ["ch", "TPV change", "pct"],
-                           ["tx", "Transactions, last 14 days", "n"], ["px", "Transactions, 14 days before", "n"], ["chx", "Transactions change", "pct"]],
-               "help": "Rolling 14 days by CSM (record owner), against the 14 days before."}]
-    wait = "" if ready_prev else (f" The comparison with the 14 days before shows from {(date.fromisoformat(since) + timedelta(days=28)).strftime('%d %b')}: "
+              {"type": "table", "title": "Last 15 days by CSM", "rows": rows,
+               "columns": [["label", "CSM"], ["t", "TPV, last 15 days", "sar"], ["p", "TPV, 15 days before", "sar"], ["ch", "TPV change", "pct"],
+                           ["tx", "Transactions, last 15 days", "n"], ["px", "Transactions, 15 days before", "n"], ["chx", "Transactions change", "pct"]],
+               "help": "Rolling 15 days by CSM (record owner), against the 15 days before."}]
+    wait = "" if ready_prev else (f" The comparison with the 15 days before shows from {(date.fromisoformat(since) + timedelta(days=30)).strftime('%d %b')}: "
                                   f"the dashboard has saved daily values since {date.fromisoformat(since).strftime('%d %b')}.")
-    return {"type": "group", "id": "r14", "title": "Last 14 days TPV (rolling)",
-            "summary": f"SAR {round(t):,} in the last 14 days" + (f" against SAR {round(p):,} in the 14 days before" if p is not None else "")
+    return {"type": "group", "id": "r14", "title": "Last 15 days TPV (rolling)",
+            "summary": f"SAR {round(t):,} in the last 15 days" + (f" against SAR {round(p):,} in the 15 days before" if p is not None else "")
                        + (f" ({'+' if ch >= 0 else ''}{ch}%)." if ch is not None else ".") + wait, "blocks": blocks}
 
 
@@ -3604,7 +3604,7 @@ def csm_tpv_drill(raw, args, spec, page, cfg):
         return {"total": len(items), "page": page, "pages": (len(items) + PAGE - 1) // PAGE, "items": items[start:start + PAGE], "named": True, "sorted": True,
                 "note": "Largest first.", "columns": [["owner", "CSM"], ["cid", "Client ID"], ["t", "TPV, last 15 days", "sar"], ["p", "TPV, previous 15 days", "sar"],
                                                       ["ch", "Change", "pct"], ["tx", "Transactions, last 15 days", "n"], ["au", "Auth rate, last 15 days", "pct"]]}
-    if spec.get("tpv") == "r14":  # the rolling 14 days
+    if spec.get("tpv") == "r14":  # the rolling 15 days
         rs = _r14(raw, accounts, today)
         if "owner" in spec:
             rs = [r for r in rs if (r[0]["owner"] or "__none__") == spec["owner"]]
@@ -3622,8 +3622,8 @@ def csm_tpv_drill(raw, args, spec, page, cfg):
                  for a, t, tx, p, px in rs]
         start = max(0, page) * PAGE
         return {"total": len(items), "page": page, "pages": (len(items) + PAGE - 1) // PAGE, "items": items[start:start + PAGE], "named": True, "sorted": True,
-                "note": "Largest first.", "columns": [["owner", "CSM"], ["cid", "Client ID"], ["t", "TPV, last 14 days", "sar"], ["p", "TPV, 14 days before", "sar"],
-                                                      ["ch", "Change", "pct"], ["tx", "Transactions, last 14 days", "n"]]}
+                "note": "Largest first.", "columns": [["owner", "CSM"], ["cid", "Client ID"], ["t", "TPV, last 15 days", "sar"], ["p", "TPV, 15 days before", "sar"],
+                                                      ["ch", "Change", "pct"], ["tx", "Transactions, last 15 days", "n"]]}
     series = ((raw.get("tpv") or {}).get("series") or {}).get(per) or {}
     cur = T.period_start(today, per, cfg["week_starts_on"])
     bkey = T.previous_start(T.previous_start(cur, per), per).isoformat()

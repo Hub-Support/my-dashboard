@@ -21,7 +21,7 @@ CSM_PROPS = ["verified_company_name", "client", "company_name", "client_id", "cr
              "last_15_days_auth_rate", "previous_15_days_auth_rate"] + \
             [f.format(p=p) for m in METRICS.values() for f in m for p in PERIODS]
 SOURCE = "csm-v2"  # where the saved history came from; history saved from another source is dropped
-DAILY_DAYS = 45      # how many days of daily All Time TPV / transactions to keep (rolling 14 days over the 14 before need 28)
+DAILY_DAYS = 45      # how many days of daily All Time TPV / transactions to keep (rolling 15 days over the 15 before need 30)
 DAILY_V = 2          # bump to start the daily values again (2: the first pull wrongly trusted HubSpot’s short history)
 
 
