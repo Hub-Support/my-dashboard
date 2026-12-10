@@ -22,7 +22,7 @@ import cf_access
 import docs_store
 from hubspot_client import HubSpot, HubSpotError
 import cadence
-from dashboards import DASHBOARDS, PAGE, adm_drill, cad_drill, sgn_drill, hsh_drill, csm_tpv_drill, csm_atx_drill, sdr_meet_drill, csm_meet_drill, sdr_ov_drill, sdr_team_drill, sdr_company_drill, sdr_effort_drill, sdr_incentive_drill, csm_email_drill, compute, date_range, drill, email_drill
+from dashboards import DASHBOARDS, PAGE, adm_drill, cad_drill, sgn_drill, hsh_drill, csm_tpv_drill, csm_atx_drill, sdr_meet_drill, csm_meet_drill, sdr_ov_drill, sdr_team_drill, sdr_company_drill, sdr_effort_drill, sdr_incentive_drill, bd_ov_drill, csm_email_drill, compute, date_range, drill, email_drill
 from settings import BASE, REFRESH_CHOICES, hubspot_token, load_config, save_schedule, secret_key
 from sync import Scheduler, Store
 
@@ -144,7 +144,7 @@ EXPORT_LOCK = threading.Lock()
 LIST_COLUMNS = {
     "mkt": [["created", "Created"], ["owner", "Owner"], ["kind", "Type"], ["source", "Lead source"], ["status", "Lead status"], ["sms", "Last SMS campaign"], ["sms_sent", "Last SMS sent"], ["sms_dlv", "Delivery status"]],
     "sdr": [["created", "Created"], ["owner", "SDR"], ["stage", "Stage"], ["status", "Lead status"], ["acts", "SDR activity"], ["source", "Lead source"], ["tier", "Tier"]],
-    "bdm": [["created", "Created"], ["owner", "BDM"], ["stage", "Stage"], ["pipeline", "Pipeline"], ["source", "Lead source"], ["tier", "Tier"], ["amount", "Amount (SAR)"]],
+    "bdm": [["created", "Created"], ["owner", "Deal owner"], ["stage", "Stage"], ["pipeline", "Pipeline"], ["source", "Lead source"], ["tier", "Tier"], ["amount", "Amount (SAR)"]],
     "csm": [["owner", "CSM"], ["stage", "Stage"], ["tier", "Tier"], ["client_status", "Client status"], ["first_tx", "First transaction"], ["last_tx", "Last transaction"], ["capital", "CR capital (SAR)"], ["tpv", "Monthly TPV (SAR)"]],
 }
 
@@ -419,6 +419,13 @@ def create_app(start_sync=True):
                     i["name"] = names.get(i["id"]) or (f"Deal {i['id']}" if kind == "deal" else f"Contact {i['id']}")
                     i["url"] = record_url(d2, i["id"], raw["meta"], g.cfg)
             return out, None
+        if dash == "bdm" and str(spec.get("bov")) == "1":  # BD Overview: deals
+            out = bd_ov_drill(raw, args, {str(k): str(v) for k, v in spec.items()}, page, g.cfg)
+            names = record_names("bdm", list({i["id"] for i in out["items"]}), raw["meta"], g.cfg) if out["items"] else {}
+            for i in out["items"]:
+                i["name"] = names.get(i["id"]) or f"Deal {i['id']}"
+                i["url"] = record_url("bdm", i["id"], raw["meta"], g.cfg)
+            return out, None
         if dash == "sdr" and str(spec.get("ef")) == "1" or dash == "sdr" and str(spec.get("inc")) == "1":  # deals / companies from SDR effort
             sp = {str(k): str(v) for k, v in spec.items()}
             out = sdr_incentive_drill(raw, args, sp, page, g.cfg) if sp.get("inc") == "1" else sdr_effort_drill(raw, args, sp, page, g.cfg)
@@ -533,7 +540,7 @@ def create_app(start_sync=True):
         """Creates or refreshes the HubSpot list behind a HubSpot health or CSM number, and returns its link."""
         import dashboards as dmod
         import hs_lists
-        if dash not in ("hsh", "csm", "sdr"):
+        if dash not in ("hsh", "csm", "sdr", "bdm"):
             abort(404)
         if not auth.can_export(g.user):
             return jsonify(error="You don’t have permission to create HubSpot lists. Ask an admin for list access."), 403
@@ -555,6 +562,9 @@ def create_app(start_sync=True):
                            sdr_ov_drill(raw, args, sp, 0, g.cfg) if sp.get("ov") == "1" else
                            sdr_company_drill(raw, args, sp, 0, g.cfg) if sp.get("mtg") == "1" and sp.get("co") == "1" else
                            sdr_meet_drill(raw, args, sp, 0, g.cfg) if sp.get("mtg") == "1" else drill(dash, raw, args, sp, 0, g.cfg))
+                elif dash == "bdm":  # BD: the deals behind the number
+                    sp = {str(k): str(v) for k, v in spec.items()}
+                    out = bd_ov_drill(raw, args, sp, 0, g.cfg) if sp.get("bov") == "1" else drill(dash, raw, args, sp, 0, g.cfg)
                 elif str(spec.get("cmtg")) == "1":
                     return jsonify(error="Meeting lists can’t be opened as a HubSpot list."), 400
                 else:  # CSM: exactly the CSM records behind the number, as a static list (no names needed)
@@ -564,7 +574,15 @@ def create_app(start_sync=True):
             finally:
                 dmod.PAGE = saved
         ids = [i["id"] for i in out["items"]]
-        if dash == "hsh":
+        if dash == "bdm":
+            import re as _re
+            ids = list(dict.fromkeys(str(i) for i in ids))
+            label = _re.sub(r"\s+", " ", request.args.get("title", "") or "")[:150].strip() or "deals"
+            tab = "Overview" if (args.get("_tab") or "overview") == "overview" else "Pipeline"
+            type_id, title, filters = "0-3", f"BD {tab} – {label}", None
+            if not ids:
+                return jsonify(error="There are no records in this list."), 400
+        elif dash == "hsh":
             type_id, title, filters = dmod.hsh_list_plan(raw, args, {str(k): str(v) for k, v in spec.items()}, g.cfg, ids)
         elif dash == "sdr":
             import re as _re

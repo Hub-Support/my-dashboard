@@ -2210,84 +2210,252 @@ def filter_bdm(raw, args, today, cfg):
 
     owners = Counter(r["owner"] for r in base)
     picks = {
-        "owner": ([_opt("", "All BDMs")] + sorted((_opt(o or "__none__", _owner_name(meta, o)) for o in owners), key=lambda x: x[1]), "Deal owner"),
+        "owner": ([_opt("", "All deal owners")] + sorted((_opt(o or "__none__", _owner_name(meta, o)) for o in owners), key=lambda x: x[1]), "Deal owner"),
         "source": (_choices(Counter(r["source"] for r in base), "All lead sources", "No source"), "Lead source"),
         "contact_owner": (_choices(Counter(r["contact_owner"] for r in base), "All contact owners", "No contact owner"), "Contact owner"),
-        "pipeline": (_choices(Counter(r["pipeline"] for r in base), "All pipelines", "No pipeline"), "Pipeline"),
         "stage": ([_opt("", "All stages")] + [_opt(sid or "__none__", f"{stage_label(sid)} ({stages.get(sid, {}).get('pipeline', '—')})" if sid else "No stage")
                                              for sid in sorted({r["stage_id"] for r in base}, key=lambda s: (stages.get(s, {}).get("pipeline", ""), stages.get(s, {}).get("order", 99)))], "Deal stage"),
         "tier": ([_opt("", "All tiers"), _opt("KA", "KA"), _opt("SMB", "SMB"), _opt("__none__", "No tier")], "Client tier"),
     }
-    field = {"owner": "owner", "source": "source", "contact_owner": "contact_owner", "pipeline": "pipeline", "stage": "stage_id", "tier": "tier"}
+    field = {"owner": "owner", "source": "source", "contact_owner": "contact_owner", "stage": "stage_id", "tier": "tier"}
     rows = base
     for key, (opts, label) in picks.items():
         val = picked(args, key)
-        filters.append({"key": key, "label": label, "options": opts, "value": val, "multi": True})
+        filters.append({"key": key, "label": label, "options": opts, "value": val, "multi": True, "hide_tabs": ["overview"]})
         rows = [r for r in rows if _match(r[field[key]], val)]
     return rows, filters, cpre, apre
 
 
-def compute_bdm(raw, args, today, cfg):
+BD_OV = [("deals", "Deals created", "slate"), ("calls", "Calls", "slate"), ("emails", "Emails", "slate"), ("wa", "WhatsApp", "slate"), ("notes", "Notes", "slate"),
+         ("meet", "Meetings", "ok"), ("booked", "Demos scheduled", "slate"), ("noshow", "No show", "bad"), ("delivered", "Demos delivered", "ok"),
+         ("won", "Won", "ok"), ("lost", "Lost", "bad")]
+BD_OV_HELP = {
+    "deals": "Deals owned by the BD, counted on the day they were created.",
+    "calls": "Calls the BD logged on a deal, on the call’s date.",
+    "emails": "One-to-one emails the BD sent from their own email domain, logged on a deal. Sequence and automated emails aren’t counted.",
+    "wa": "WhatsApp messages the BD logged on a deal, once per deal per day.",
+    "notes": "Notes the BD wrote on a deal, on the note’s date.",
+    "meet": "Meetings the BD owns that are linked to a deal, on the meeting’s date.",
+    "booked": "The BD’s deals that entered Demo Scheduled in the period.",
+    "noshow": "The BD’s deals that entered No Show in the period.",
+    "delivered": "The BD’s deals that entered Demo Delivered (or Demo Delivered (Partners)) in the period.",
+    "won": "The BD’s deals that closed in a won stage in the period (by Close date).",
+    "lost": "The BD’s deals that closed in a lost stage in the period (by Close date).",
+}
+_BD_CACHE = {}
+
+
+def bd_events(raw, cfg):
+    """Every BD event as (metric, day, owner, deal id). Everything points at a deal."""
+    key = (id(raw), raw.get("synced_at"))
+    if _BD_CACHE.get("key") == key:
+        return _BD_CACHE["ev"], _BD_CACHE["bds"]
     meta = raw["meta"]
+    deals = raw.get("bdm") or {}
+    team = str((cfg.get("teams") or {}).get("bdm") or "")
+    bds = _bd_owner_ids(meta) | {d.get("owner") for d in deals.values() if d.get("owner") and d.get("team") == team}
+    bds.discard(None)
+    ev = []
+    for did, d in deals.items():
+        o = d.get("owner")
+        if o not in bds:
+            continue
+        ev.append(("deals", d.get("created"), o, did))
+        ent = d.get("entered") or {}
+        for k in ("booked", "noshow", "delivered"):
+            if ent.get(k):
+                ev.append((k, ent[k], o, did))
+        if d.get("closed_on") and (d.get("won") or d.get("lost")):
+            ev.append(("won" if d.get("won") else "lost", d["closed_on"], o, did))
+    seen = set()
+    for v in (raw.get("bd_acts") or {}).values():
+        t, owner, day, dids = v[0], v[1], v[2], v[3]
+        if not dids or t not in ("c", "e", "n", "w", "m"):
+            continue
+        if t == "w":
+            k = (owner, dids[0], day)
+            if k in seen:
+                continue
+            seen.add(k)
+        ev.append(({"c": "calls", "e": "emails", "n": "notes", "w": "wa", "m": "meet"}[t], day, owner, dids[0]))
+    _BD_CACHE.update(key=key, ev=ev, bds=bds)
+    return ev, bds
+
+
+def _bd_overview(raw, args, today, cfg):
+    meta = raw["meta"]
+    deals = raw.get("bdm") or {}
+    ev, bds = bd_events(raw, cfg)
+    opts = [[k, l.strip().capitalize()] for k, l in date_options("") if k != "any"]
+    pre = args.get("bpre") if args.get("bpre") in {o[0] for o in opts} else "this_week"
+    rng = period(args, "bpre", pre, today, cfg) or date_range("this_week", today, cfg["week_starts_on"])
+    prng = _prev_range(pre, rng, today)
+    pick = picked(args, "bds")
+    owners = sorted(bds, key=lambda o: _owner_name(meta, o))
+    filters = [{"key": "bds", "label": "BD", "options": [_opt("", "All BDs")] + [_opt(o, _owner_name(meta, o)) for o in owners],
+                "value": pick, "multi": True, "tabs": ["overview"]},
+               date_filter("bpre", "Period", opts, pre, args, tabs=["overview"])]
+    want = set(pick) if pick else bds
+    cur, prev = defaultdict(Counter), Counter()
+    for m, day, owner, _ in ev:
+        if owner not in want or not day:
+            continue
+        if in_range(day, rng):
+            cur[owner][m] += 1
+        elif in_range(day, prng):
+            prev[m] += 1
+    tot = Counter()
+    for c in cur.values():
+        tot.update(c)
+    O = lambda **kw: D(bov="1", **kw)
+    plabel = SQ_PREV.get(pre, "the previous period")
+
+    def note(k):
+        p, c = prev[k], tot[k]
+        if not p:
+            return f"{p:,} {plabel}"
+        ch = round(100 * (c - p) / p)
+        return f"{'+' if ch >= 0 else ''}{ch}% vs {p:,} {plabel}"
+    shown = tot["noshow"] + tot["delivered"]
+    closed = tot["won"] + tot["lost"]
+    tiles = [{"label": l, "value": tot[k], "drill": O(m=k), "note": note(k), "help": BD_OV_HELP[k],
+              **({"tone": "hero"} if k == "deals" else {"tone": "ok"} if k in ("delivered", "won") else {"tone": "bad"} if k in ("noshow", "lost") else {})} for k, l, _ in BD_OV]
+    tiles.append({"label": "Demo show-up rate", "value": round(100 * tot["delivered"] / shown, 1) if shown else None, "fmt": "pct",
+                  "note": "Delivered ÷ (delivered + no show)", "help": "Of the deals that reached Demo Delivered or No Show in the period, the share delivered."})
+    tiles.append({"label": "Win rate", "value": round(100 * tot["won"] / closed, 1) if closed else None, "fmt": "pct",
+                  "note": "Won ÷ (won + lost)", "help": "Of the deals closed in the period, the share won."})
+    table = [{"label": _owner_name(meta, o), **{k: cur[o][k] for k, *_ in BD_OV}, "drill": O(own=o)} for o in want if sum(cur[o].values())]
+    table.sort(key=lambda r: (-r["deals"], -r["calls"], r["label"]))
+    if table:
+        table.append({"label": "Total", "_total": True, **{k: tot[k] for k, *_ in BD_OV}})
+    by_src = defaultdict(Counter)
+    for m, day, owner, did in ev:
+        if owner in want and day and in_range(day, rng):
+            by_src[(deals.get(did) or {}).get("source") or "No source"][m] += 1
+    src_table = sorted(({"label": k, **{m: c[m] for m, *_ in BD_OV}, "drill": O(src=k)} for k, c in by_src.items()), key=lambda r: (-r["deals"], -r["calls"], r["label"]))
+    if src_table:
+        src_table.append({"label": "Total", "_total": True, **{k: tot[k] for k, *_ in BD_OV}})
+    blocks = [
+        {"type": "tiles", "title": "What the BD team did", "tiles": tiles},
+        {"type": "table", "title": "By BD", "fold": "Show more: by BD", "fold_key": "bov-by-bd",
+         "columns": [["label", "BD"]] + [[k, l, "n", {"m": k}] for k, l, _ in BD_OV], "rows": table, "help_cols": {l: BD_OV_HELP[k] for k, l, _ in BD_OV}},
+        {"type": "table", "title": "By lead source", "fold": "Show more: by lead source", "fold_key": "bov-by-src",
+         "columns": [["label", "Lead source"]] + [[k, l, "n", {"m": k}] for k, l, _ in BD_OV], "rows": src_table,
+         "help_cols": {l: BD_OV_HELP[k] for k, l, _ in BD_OV}, "help": "The same numbers by the deal’s Lead source."},
+    ]
+    if meta.get("bd_act_error"):
+        blocks.insert(0, {"type": "message", "tone": "error", "text": f"BD calls, emails, notes, WhatsApp or meetings couldn’t be read from HubSpot: {meta['bd_act_error']}"})
+    elif "bd_acts" not in raw:
+        blocks.insert(0, {"type": "message", "tone": "warn", "text": "BD calls, emails, notes, WhatsApp and meetings are read on the next pull."})
+    summary = [("n", tot["deals"]), ("t", " deals created, "), ("n", tot["calls"]), ("t", " calls, "), ("n", tot["meet"]), ("t", " meetings, "),
+               ("n", tot["delivered"]), ("t", " demos delivered and "), ("n", tot["won"]), ("t", " won "), ("b", _label(pre, "")), ("t", ".")]
+    return {"id": "overview", "title": "Overview", "blocks": blocks}, filters, summary, rng
+
+
+def bd_ov_drill(raw, args, spec, page, cfg):
+    """The deals behind a number on the BD Overview."""
+    today = datetime.now(ZoneInfo(cfg["timezone"])).date()
+    meta = raw["meta"]
+    deals = raw.get("bdm") or {}
+    stages = meta.get("stages") or {}
+    _, _, _, rng = _bd_overview(raw, args, today, cfg)
+    ev, bds = bd_events(raw, cfg)
+    pick = picked(args, "bds")
+    want = {spec["own"]} if spec.get("own") else (set(pick) if pick else bds)
+    rows = [e for e in ev if e[2] in want and e[1] and in_range(e[1], rng) and (not spec.get("m") or e[0] == spec["m"])
+            and (not spec.get("src") or ((deals.get(e[3]) or {}).get("source") or "No source") == spec["src"])]
+    rows.sort(key=lambda e: e[1], reverse=True)
+    labels = {k: l for k, l, _ in BD_OV}
+    items = [{"id": e[3], "kind": "deal", "day": e[1], "what": labels[e[0]], "bd": _owner_name(meta, e[2]),
+              "pipeline": (deals.get(e[3]) or {}).get("pipeline") or "—",
+              "stage": (stages.get((deals.get(e[3]) or {}).get("stage_id") or "") or {}).get("label", "—")} for e in rows]
+    start = max(0, page) * PAGE
+    return {"total": len(items), "page": page, "pages": (len(items) + PAGE - 1) // PAGE, "items": items[start:start + PAGE], "sorted": True,
+            "note": "Deals, newest first. An activity shows the deal it was logged on.",
+            "columns": [["day", "Date"], ["what", "What"], ["bd", "BD"], ["pipeline", "Pipeline"], ["stage", "Stage now"]]}
+
+
+def _bd_pipeline_section(meta, rows, pipe, amounts):
+    """One pipeline tab: the deals created (and assigned) in the picked dates, in this pipeline."""
     stages = meta["stages"]
-    rows, filters, cpre, apre = filter_bdm(raw, args, today, cfg)
+    P = lambda **kw: D(pipeline=pipe, **kw)
 
     def stage_label(sid):
         return stages.get(sid, {}).get("label", "No stage") if sid else "No stage"
-
     won = [r for r in rows if r["won"]]
     lost = [r for r in rows if r["lost"]]
     open_ = [r for r in rows if not r["won"] and not r["lost"]]
     rate = round(100 * len(won) / (len(won) + len(lost)), 1) if (won or lost) else None
-    amounts = cfg["include_amounts"]
     per = defaultdict(list)
     for r in rows:
         per[r["owner"]].append(r)
     team = sorted(({"label": _owner_name(meta, o), "total": len(rs), "open": sum(1 for r in rs if not r["won"] and not r["lost"]),
                     "won": sum(1 for r in rs if r["won"]), "lost": sum(1 for r in rs if r["lost"]),
-                    "won_amount": round(sum(r["amount"] for r in rs if r["won"])), "drill": D(owner=o)} for o, rs in per.items()), key=lambda x: -x["total"])
-    by_stage = defaultdict(lambda: Counter())
+                    "won_amount": round(sum(r["amount"] for r in rs if r["won"])), "drill": P(owner=o)} for o, rs in per.items()), key=lambda x: -x["total"])
+    if team:
+        team.append({"label": "Total", "_total": True, "total": len(rows), "open": len(open_), "won": len(won), "lost": len(lost),
+                     "won_amount": round(sum(r["amount"] for r in won))})
+    by_stage = defaultdict(Counter)
     for r in rows:
         by_stage[r["stage_id"]][r["tier"]] += 1
-    stage_rows = [{"pipeline": stages.get(s, {}).get("pipeline", "—"), "label": stage_label(s), "KA": c["KA"], "SMB": c["SMB"], "none": c[None], "total": sum(c.values()), "drill": D(stage_id=s),
-                   "_o": (stages.get(s, {}).get("pipeline", "~"), stages.get(s, {}).get("order", 99))} for s, c in by_stage.items()]
-    stage_rows.sort(key=lambda x: x["_o"])
-    for s in stage_rows:
-        s.pop("_o")
+    stage_rows = sorted(({"label": stage_label(sid), "KA": c["KA"], "SMB": c["SMB"], "none": c[None], "total": sum(c.values()), "drill": P(stage_id=sid),
+                          "_o": stages.get(sid, {}).get("order", 99)} for sid, c in by_stage.items()), key=lambda x: x["_o"])
+    for x in stage_rows:
+        x.pop("_o")
+    if stage_rows:
+        t = Counter(r["tier"] for r in rows)
+        stage_rows.append({"label": "Total", "_total": True, "KA": t["KA"], "SMB": t["SMB"], "none": t[None], "total": len(rows)})
     tiers = Counter(r["tier"] for r in rows)
-
-    tiles = [{"label": "Deals created", "value": len(rows), "note": "Deals owned by BDMs", "tone": "hero", "drill": D()},
-             {"label": "Open", "value": len(open_), "note": "Not won or lost yet", "drill": D(outcome="open")},
-             {"label": "Won", "value": len(won), "note": "In a won stage", "tone": "ok", "drill": D(outcome="won")},
-             {"label": "Lost", "value": len(lost), "note": "In a closed, not-won stage", "tone": "bad", "drill": D(outcome="lost")},
+    tiles = [{"label": "Deals created", "value": len(rows), "note": f"In the {pipe} pipeline", "tone": "hero", "drill": P()},
+             {"label": "Open", "value": len(open_), "note": "Not won or lost yet", "drill": P(outcome="open")},
+             {"label": "Won", "value": len(won), "note": "In a won stage", "tone": "ok", "drill": P(outcome="won")},
+             {"label": "Lost", "value": len(lost), "note": "In a closed, not-won stage", "tone": "bad", "drill": P(outcome="lost")},
              {"label": "Win rate", "value": rate, "fmt": "pct", "note": "Won out of won and lost"}]
     if amounts:
         tiles += [{"label": "Won amount", "value": round(sum(r["amount"] for r in won)), "fmt": "sar", "note": "SAR", "tone": "ok"},
                   {"label": "Open amount", "value": round(sum(r["amount"] for r in open_)), "fmt": "sar", "note": "SAR"}]
-    team_cols = [["label", "BDM"], ["total", "Deals", "n", {}], ["open", "Open", "n", {"outcome": "open"}], ["won", "Won", "n", {"outcome": "won"}], ["lost", "Lost", "n", {"outcome": "lost"}]] + ([["won_amount", "Won amount", "sar"]] if amounts else [])
+    team_cols = [["label", "Deal owner"], ["total", "Deals", "n", {}], ["open", "Open", "n", {"outcome": "open"}], ["won", "Won", "n", {"outcome": "won"}],
+                 ["lost", "Lost", "n", {"outcome": "lost"}]] + ([["won_amount", "Won amount", "sar"]] if amounts else [])
+    blocks = [
+        {"type": "tiles", "title": "Deals", "tiles": tiles},
+        {"type": "tiles", "title": "Client tier", "tiles": [
+            {"label": "KA deals", "value": tiers["KA"], "note": "Client Tier KA", "drill": P(tier="KA")},
+            {"label": "SMB deals", "value": tiers["SMB"], "note": "Client Tier SMB", "drill": P(tier="SMB")},
+            {"label": "No tier", "value": tiers[None], "note": "Client Tier empty", "tone": "warn", "drill": P(tier=None)}]},
+        {"type": "table", "title": "Deals by stage and client tier", "fold": "Show more: deals by stage", "fold_key": f"bdp-{pipe}-stage",
+         "columns": [["label", "Deal stage"], ["KA", "KA", "n", {"tier": "KA"}], ["SMB", "SMB", "n", {"tier": "SMB"}], ["none", "No tier", "n", {"tier": "__none__"}],
+                     ["total", "Total", "n", {}]], "rows": stage_rows},
+        {"type": "table", "title": "Deals by owner", "fold": "Show more: deals by owner", "fold_key": f"bdp-{pipe}-owner", "columns": team_cols, "rows": team},
+        {"type": "bars", "title": "Deals by lead source", "fold": "Show more: deals by lead source", "fold_key": f"bdp-{pipe}-src",
+         "rows": [{**x, "drill": {**x["drill"], "pipeline": pipe}} if x.get("drill") is not None else x for x in _bars_drill(Counter(r["source"] for r in rows), "source", "No source")]},
+        {"type": "bars", "title": "Deals by contact owner", "fold": "Show more: deals by contact owner", "fold_key": f"bdp-{pipe}-co",
+         "rows": [{**x, "drill": {**x["drill"], "pipeline": pipe}} if x.get("drill") is not None else x for x in _bars_drill(Counter(r["contact_owner"] for r in rows), "contact_owner", "No contact owner")]},
+    ]
+    return blocks, len(rows), len(won), len(open_)
 
+
+def compute_bdm(raw, args, today, cfg):
+    meta = raw["meta"]
+    rows, filters, cpre, apre = filter_bdm(raw, args, today, cfg)
+    ov_sec, ov_filters, ov_summary, _ = _bd_overview(raw, args, today, cfg)
+    for f in filters:  # the deal filters belong to the pipeline tabs; the Overview has its own BD and Period filters
+        f["hide_tabs"] = ["overview"]
+    pipes = Counter(d.get("pipeline") for d in (raw.get("bdm") or {}).values() if d.get("pipeline"))
+    sections, by_tab = [ov_sec], {"overview": ov_summary}
+    for i, (pipe, _) in enumerate(pipes.most_common()):
+        pr = [r for r in rows if r.get("pipeline") == pipe]
+        blocks, n, w, o = _bd_pipeline_section(meta, pr, pipe, cfg["include_amounts"])
+        tid = f"pl{i}"
+        sections.append({"id": tid, "title": f"{pipe} pipeline", "blocks": blocks})
+        by_tab[tid] = [("n", n), ("t", f" deals in the {pipe} pipeline created "), ("b", _label(cpre, "")), ("t", "; "), ("n", w), ("t", " won and "),
+                       ("n", o), ("t", " still open.")]
     return {
-        "filters": filters,
-        "summary": [("n", len(rows)), ("t", " deals were created "), ("b", _label(cpre, "created")), ("t", " by the BD team; "), ("n", len(won)), ("t", " are won and "), ("n", len(open_)), ("t", " are still open.")],
-        "sections": [
-            {"id": "overview", "title": "Overview", "blocks": [
-                {"type": "tiles", "title": "Deals", "tiles": tiles},
-                {"type": "tiles", "title": "Client tier", "tiles": [
-                    {"label": "KA deals", "value": tiers["KA"], "note": "Client Tier KA", "drill": D(tier="KA")},
-                    {"label": "SMB deals", "value": tiers["SMB"], "note": "Client Tier SMB", "drill": D(tier="SMB")},
-                    {"label": "No tier", "value": tiers[None], "note": "Client Tier empty", "tone": "warn", "drill": D(tier=None)}]},
-                {"type": "stack", "title": "Deals per BDM", "legend": [("open", "Open", "slate"), ("won", "Won", "ok"), ("lost", "Lost", "bad")], "part_key": "outcome",
-                 "rows": [{"label": t["label"], "parts": [t["open"], t["won"], t["lost"]], "total": t["total"], "drill": t["drill"]} for t in team]},
-                {"type": "bars", "title": "Deals by lead source", "rows": _bars_drill(Counter(r["source"] for r in rows), "source", "No source")},
-            ]},
-            {"id": "team", "title": "By BDM", "blocks": [{"type": "table", "title": "Each BDM’s deals", "columns": team_cols, "rows": team}]},
-            {"id": "stages", "title": "Stages", "blocks": [
-                {"type": "table", "title": "Deals by stage and client tier",
-                 "columns": [["pipeline", "Pipeline"], ["label", "Deal stage"], ["KA", "KA", "n", {"tier": "KA"}], ["SMB", "SMB", "n", {"tier": "SMB"}], ["none", "No tier", "n", {"tier": "__none__"}], ["total", "Total", "n", {}]], "rows": stage_rows},
-                {"type": "bars", "title": "Deals by contact owner", "rows": _bars_drill(Counter(r["contact_owner"] for r in rows), "contact_owner", "No contact owner")}]},
-        ],
-        "notes": ["Deals are deals whose owner’s main HubSpot team is BDMs, created in the picked create-date range and, if picked, assigned in the assign-date range.",
-                  "Lead source, Contact Owner and Client Tier are the deal’s own fields.",
+        "filters": ov_filters + filters,
+        "summary": ov_summary,
+        "summary_by_tab": by_tab,
+        "sections": sections,
+        "notes": ["Every number is a deal. Overview: deals owned by the BD team, their stage changes and close dates, and the calls, emails, notes, WhatsApp and meetings BDs logged on deals.",
+                  "Pipeline tabs: every deal in that pipeline created in the picked create-date range and, if picked, assigned in the assign-date range.",
                   "Won and lost follow each stage’s closed and probability settings in HubSpot, plus any stage IDs listed in config.json."],
     }
 

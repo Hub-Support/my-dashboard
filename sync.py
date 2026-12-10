@@ -43,7 +43,8 @@ SDR_SIGNUP_LINKS = {
 
 SDR_PROPS = ["createdate", "hubspot_owner_assigneddate", "hubspot_owner_id", "hs_lead_status", "lead_source", "hs_time_to_first_engagement",
              "phone", "mobilephone", "email"]
-BDM_PROPS = ["createdate", "hubspot_owner_assigneddate", "hubspot_owner_id", "lead_source", "contcat_owner", "dealstage", "pipeline", "client_tier", "closedate", "amount"]
+BDM_PROPS = ["createdate", "hubspot_owner_assigneddate", "hubspot_owner_id", "lead_source", "contcat_owner", "dealstage", "pipeline", "client_tier", "closedate", "amount",
+             "hubspot_team_id"]
 MKT_PROPS = ["createdate", "hubspot_owner_assigneddate", "hubspot_owner_id", "hs_lead_status", "lead_source",
              "last_sms_campaign", "last_marketing_sms_click_date__time", "last_marketing_sms_open_date__time",
              "last_sms_sent_date", "sms_campaign_engagement", "sms_original_audience_file", "sms_delivery_status", "sms_campaign_id",
@@ -250,7 +251,7 @@ class Store:
                 since["bdm"] = since["csm"] = since["sdr"]
                 dates = {"sdr": "createdate", "bdm": "createdate", "csm": "hs_createdate"}
                 data = {"sdr": {}, "bdm": {}, "csm": {}, "mkt": {}, "company_tier": {}, "unknown_daily": {}, "seq_emails": {}, "meetings": {}, "deal_contacts": {}, "tpl_subject": {},
-                        "wa_threads": {}, "wa_groups": {}, "sdr_acts": {}, "sdr_co": {}, "csm_contacts": {}}
+                        "wa_threads": {}, "wa_groups": {}, "sdr_acts": {}, "sdr_co": {}, "csm_contacts": {}, "bd_acts": {}}
                 resumed = self._load_partial(scope)
                 if resumed:
                     data, prog, started = resumed["data"], resumed["prog"], resumed["started"]
@@ -259,8 +260,9 @@ class Store:
                 cutoff = self.synced_at() - 10 * 60_000
                 since = {"sdr": cutoff, "bdm": cutoff, "csm": cutoff}
                 dates = {"sdr": "lastmodifieddate", "bdm": "hs_lastmodifieddate", "csm": "hs_lastmodifieddate"}
-                data = {k: dict(self.raw.get(k, {})) for k in ("sdr", "bdm", "csm", "mkt", "company_tier", "unknown_daily", "seq_emails", "meetings", "deal_contacts", "tpl_subject", "wa_threads", "wa_groups", "adm", "signups", "hsh", "tpv", "sdr_acts", "sdr_co", "csm_contacts")}
+                data = {k: dict(self.raw.get(k, {})) for k in ("sdr", "bdm", "csm", "mkt", "company_tier", "unknown_daily", "seq_emails", "meetings", "deal_contacts", "tpl_subject", "wa_threads", "wa_groups", "adm", "signups", "hsh", "tpv", "sdr_acts", "sdr_co", "csm_contacts", "bd_acts")}
                 data["sdr_acts_v"] = self.raw.get("sdr_acts_v")
+                data["bd_acts_v"] = self.raw.get("bd_acts_v")
                 data["meetings_v"] = self.raw.get("meetings_v")
                 data["bdm_v"] = self.raw.get("bdm_v")
                 data["sdr_v"] = self.raw.get("sdr_v")
@@ -386,7 +388,7 @@ class Store:
                     log.error("SDR activities: %s", e)
                     meta["sdr_act_error"] = str(e)
                 finished("sdr_acts")
-            if "sdr" in want and ("mkt" not in want or data.get("meetings_v") != 4):  # the SDR meetings report (Marketing usually pulls them)
+            if ("sdr" in want or "bdm" in want) and ("mkt" not in want or data.get("meetings_v") != 4):  # SDR and BD meetings (Marketing usually pulls them)
                 try:
                     self._meetings(hs, data, meta, tz, cfg, full, since["sdr"])
                 except HubSpotError as e:
@@ -435,12 +437,24 @@ class Store:
             if "bdm" in want and todo("bdm"):
                 self.set(message="Pulling BDM deals")
                 entered = demo_stage_props(meta["stages"])
-                again = data.get("bdm_v") != 2  # stage-entered dates are new: read every deal once more from the start date
-                hs.search_each("deals", [{"propertyName": "hubspot_team_id", "operator": "EQ", "value": team["bdm"]}], BDM_PROPS + sorted(entered),
+                again = data.get("bdm_v") != 3  # v3: every deal in every pipeline (not only the BD team's), with its team: read all once more
+                hs.search_each("deals", [], BDM_PROPS + sorted(entered),
                                "createdate" if again else dates["bdm"], day_ms(cfg["history_start"], tz) if again else since["bdm"],
                                lambda page: self._bdm(page, data, meta, tz, cfg, entered))
-                data["bdm_v"] = 2
+                data["bdm_v"] = 3
                 finished("bdm")
+            if "bdm" in want and todo("bd_acts"):  # calls, emails, notes, WhatsApp and SMS logged by the BD team
+                try:
+                    if data.get("bd_acts_v") != 1:
+                        data["bd_acts"] = {}
+                    first = not data.get("bd_acts")
+                    self._sdr_acts(hs, data, meta, tz, cfg, full or first, day_ms(cfg["history_start"], tz) if first else since["bdm"], team_key="bdm", store="bd_acts")
+                    data["bd_acts_v"] = 1
+                    meta["bd_act_error"] = None
+                except HubSpotError as e:
+                    log.error("BD activities: %s", e)
+                    meta["bd_act_error"] = str(e)
+                finished("bd_acts")
 
             if "csm" in want and todo("csm"):
                 self.set(message="Pulling CSM accounts")
@@ -810,19 +824,24 @@ class Store:
 
     ACT_OBJECTS = (("calls", "c"), ("emails", "e"), ("notes", "n"), ("communications", "w"))
 
-    def _sdr_acts(self, hs, data, meta, tz, cfg, full, since_ms):
+    def _sdr_acts(self, hs, data, meta, tz, cfg, full, since_ms, team_key="sdr", store="sdr_acts"):
         """Every call, email, note and logged WhatsApp or SMS message whose owner is in the SDR team, with its contacts:
         data["sdr_acts"][type + id] = [type, owner, day, [contact ids], epoch ms]. Type: c call, e email, n note, w WhatsApp, s SMS."""
-        sdr_team = str(cfg["teams"].get("sdr") or "")
-        owners = {o for o, teams in meta["owner_teams"].items() if sdr_team in [str(t) for t in teams]}
-        # a deactivated SDR drops out of the team in HubSpot: still read the activity of anyone who owns SDR leads
-        owners |= {r.get("owner") for r in (data.get("sdr") or {}).values() if r.get("owner")}
-        owners = sorted(owners)
+        team_id = str(cfg["teams"].get(team_key) or "")
+        owners = {o for o, teams in meta["owner_teams"].items() if team_id in [str(t) for t in teams]}
+        if team_key == "sdr":  # a deactivated SDR drops out of the team in HubSpot: still read the activity of anyone who owns SDR leads
+            owners |= {r.get("owner") for r in (data.get("sdr") or {}).values() if r.get("owner")}
+        else:  # the same for BDs: anyone who owns a BD-team deal
+            owners |= {r.get("owner") for r in (data.get("bdm") or {}).values() if r.get("owner") and r.get("team") == team_id}
+        owners = sorted(o for o in owners if o)
         if not owners:
             return
-        acts = data.setdefault("sdr_acts", {})
-        for obj, key in self.ACT_OBJECTS:
-            self.set(message=f"Pulling SDR {obj}")
+        acts = data.setdefault(store, {})
+        # SDR activity is kept per contact; BD activity per deal (and BDs' meetings too), so every BD number is a deal
+        target = "contacts" if team_key == "sdr" else "deals"
+        objects = self.ACT_OBJECTS if team_key == "sdr" else self.ACT_OBJECTS + (("meetings", "m"),)
+        for obj, key in objects:
+            self.set(message=f"Pulling {'SDR' if team_key == 'sdr' else 'BD'} {obj}")
             props = ["hs_createdate", "hs_timestamp", "hubspot_owner_id"] + (["hs_communication_channel_type"] if obj == "communications" else []) + \
                     (["hs_email_from_email", "hs_sequence_id"] if obj == "emails" else [])
 
@@ -844,7 +863,7 @@ class Store:
                     fresh[str(a["id"])] = ["s" if obj == "communications" and chan == "SMS" else key, p.get("hubspot_owner_id") or None, day, [],
                                            epoch_ms(p.get("hs_timestamp") or p.get("hs_createdate"))]
                 if fresh:
-                    for aid, cids in hs.associations(obj, "contacts", list(fresh)).items():
+                    for aid, cids in hs.associations(obj, target, list(fresh)).items():
                         if aid in fresh:
                             fresh[aid][3] = cids[:3]
                     acts.update({key + aid: v for aid, v in fresh.items() if v[3]})
@@ -917,6 +936,8 @@ class Store:
                 "source": self._label(meta["deal_source"], p.get("lead_source")),
                 "stage_id": p.get("dealstage") or None,
                 "pipeline": meta["pipelines"].get(p.get("pipeline") or "", p.get("pipeline")),
+                "pipe_id": p.get("pipeline") or None,
+                "team": str(p.get("hubspot_team_id") or "") or None,
                 "tier": p.get("client_tier") or None,
                 "amount": num(p.get("amount")) if cfg["include_amounts"] else 0,
                 "won": bool(stage.get("won")),
