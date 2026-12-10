@@ -2391,7 +2391,7 @@ def _bd_pipeline_section(meta, rows, pipe, amounts):
         per[r["owner"]].append(r)
     team = sorted(({"label": _owner_name(meta, o), "total": len(rs), "open": sum(1 for r in rs if not r["won"] and not r["lost"]),
                     "won": sum(1 for r in rs if r["won"]), "lost": sum(1 for r in rs if r["lost"]),
-                    "won_amount": round(sum(r["amount"] for r in rs if r["won"])), "drill": P(owner=o)} for o, rs in per.items()), key=lambda x: -x["total"])
+                    "won_amount": round(sum(r["amount"] for r in rs if r["won"])), "drill": P(owner=o), "_o": o} for o, rs in per.items()), key=lambda x: -x["total"])
     if team:
         team.append({"label": "Total", "_total": True, "total": len(rows), "open": len(open_), "won": len(won), "lost": len(lost),
                      "won_amount": round(sum(r["amount"] for r in won))})
@@ -2414,8 +2414,14 @@ def _bd_pipeline_section(meta, rows, pipe, amounts):
     if amounts:
         tiles += [{"label": "Won amount", "value": round(sum(r["amount"] for r in won)), "fmt": "sar", "note": "SAR", "tone": "ok"},
                   {"label": "Open amount", "value": round(sum(r["amount"] for r in open_)), "fmt": "sar", "note": "SAR"}]
-    team_cols = [["label", "Deal owner"], ["total", "Deals", "n", {}], ["open", "Open", "n", {"outcome": "open"}], ["won", "Won", "n", {"outcome": "won"}],
-                 ["lost", "Lost", "n", {"outcome": "lost"}]] + ([["won_amount", "Won amount", "sar"]] if amounts else [])
+    # every stage of this pipeline, in pipeline order (plus any stage a deal sits in that isn’t listed)
+    sids = sorted({sid for sid, st in stages.items() if st.get("pipeline") == pipe} | {r["stage_id"] for r in rows},
+                  key=lambda x: (stages.get(x, {}).get("order", 99), stage_label(x)))
+    for t in team:
+        rs = rows if t.get("_total") else per[t.pop("_o")]
+        c = Counter(r["stage_id"] for r in rs)
+        t.update({f"st{i}": c[sid] for i, sid in enumerate(sids)})
+    team_cols = [["label", "Deal owner"], ["total", "Total deals", "n", {}]] + [[f"st{i}", stage_label(sid), "n", {"stage_id": sid or "__none__"}] for i, sid in enumerate(sids)]
     blocks = [
         {"type": "tiles", "title": "Deals", "tiles": tiles},
         {"type": "tiles", "title": "Client tier", "tiles": [
@@ -6261,7 +6267,7 @@ def _headline(b):
         if len(rows) == 1:
             return f"{rows[0].get(lab)}: {_hfmt(rows[0].get(key), kind)} {_lc(name)}."
         share = f", {round(100 * top[key] / tot)}% of the total" if isinstance(tot, (int, float)) and tot > 0 and top[key] >= 0 else ""
-        return f"{_hfmt(tot, kind)} {_lc(name)} in total across {_plural(len(rows), b['columns'][0][1])}. Highest: {top.get(lab)} ({_hfmt(top[key], kind)}{share})."
+        return f"{_hfmt(tot, kind)} {re.sub(r'^total ', '', _lc(name))} in total across {_plural(len(rows), b['columns'][0][1])}. Highest: {top.get(lab)} ({_hfmt(top[key], kind)}{share})."
     if t == "lines":
         labels, series = b.get("labels") or [], b.get("series") or []
         if not labels or not series:
