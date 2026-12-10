@@ -89,6 +89,9 @@ OBJECT_CHECKS = {
         ("dup_crn", "Same CRN as another company", "Each CRN should be on exactly one company."),
         ("no_contact", "No contact", "No contact is linked to the company."),
         ("no_csm", "ACTIVE and KYB approved, no CSM record", "The “CSM creation” workflow should have created a CSM record for this company."),
+        ("tier_ka", "Client tier SMB, should be KA", "CR Capital (SAR) is 15M or more, or Expected Monthly Spend is more than SAR 200,000, so the Client Tier should be KA."),
+        ("tier_smb", "Client tier KA, should be SMB", "CR Capital (SAR) is under 15M (or empty) and Expected Monthly Spend is SAR 200,000 or less, so the Client Tier should be SMB."),
+        ("tier_none", "No client tier", "The company has a CR Capital or an Expected Monthly Spend, so it should have a Client Tier (KA or SMB)."),
     ],
     "deals": [
         ("no_owner", "No owner", "Every deal should be assigned to a BD team member."),
@@ -453,7 +456,7 @@ C_KEYS = {"hubspot_owner_id": "o", "createdate": "c", "lifecyclestage": "lc", "h
           "date_of_account_creation": "acct", "date_of_kyb_approved": "kyb", "date_of_amb_rejected": "aml", "date_of_card_order": "card",
           "wallet_top_up_approved_date": "wal", "date_of_first_transaction": "ftx", "lead_source": "src", "kyc_id": "kyc"}
 LONG = {v: k for k, v in C_KEYS.items()}
-HSH_VERSION = 5  # bump when new fields are read, so the next pull reads every record again
+HSH_VERSION = 6  # bump when new fields are read, so the next pull reads every record again (6: companies’ Expected Monthly Spend)
 ALL_DEAL_PROPS = ["dealname", "dealstage", "pipeline", "hubspot_owner_id", "client_id", "crn", "createdate", "amount",
                   "first_transaction_date", "kyb_status_client_status"]
 
@@ -505,7 +508,7 @@ def pull_all(hs, cfg, old, full, since_ms, history_ms, progress=None):
     say("HubSpot health: reading contacts" + ("" if full else " that changed"))
     hs.search_each("contacts", [], list(C_KEYS), "createdate" if full else "lastmodifieddate", history_ms if full else since_ms, page_c)
     say("HubSpot health: reading companies" + ("" if full else " that changed"))
-    for r in hs.search("companies", [], COMPANY_PROPS + ["lifecyclestage", "client_status", "darb_first_transaction_date", "first_wallet_top_up", "first_card_order_date",
+    for r in hs.search("companies", [], COMPANY_PROPS + ["expected_monthly_spend", "lifecyclestage", "client_status", "darb_first_transaction_date", "first_wallet_top_up", "first_card_order_date",
                                        "kyb_approved", "kyb_rejected", "last_transaction_date", "business_type", "number_of_active_cards", "first_csm"],
                        "createdate" if full else "hs_lastmodifieddate", 0 if full else since_ms):
         p = r.get("properties") or {}
@@ -525,7 +528,7 @@ def pull_all(hs, cfg, old, full, since_ms, history_ms, progress=None):
                                    "card": _day(p.get("first_card_order_date")), "kyb_ok": _day(p.get("kyb_approved")),
                                    "kyb_no": _day(p.get("kyb_rejected")), "ltx": _day(p.get("last_transaction_date")),
                                    "btype": p.get("business_type") or None, "cards": int(num("number_of_active_cards") or 0),
-                                   "first_csm": p.get("first_csm") or None}
+                                   "first_csm": p.get("first_csm") or None, "spend": p.get("expected_monthly_spend") or None}
     say("HubSpot health: reading deals" + ("" if full else " that changed"))
     changed = []
     for r in hs.search("deals", [], ALL_DEAL_PROPS, "createdate" if full else "hs_lastmodifieddate", 0 if full else since_ms):
@@ -731,6 +734,17 @@ def csm_expected(r, comp):
     return None
 
 
+def tier_rule(r):
+    """The Client Tier a company should have: KA when CR Capital (SAR) is 15M or more or Expected Monthly Spend is over SAR 200,000;
+    SMB when neither, as long as one of the two is known; None when both are empty."""
+    cap, spend = r.get("capital"), str(r.get("spend") or "").upper()
+    if (cap is not None and cap >= 15_000_000) or spend == "OVER_200K":
+        return "KA"
+    if cap is not None or spend in ("UNDER_100K", "BETWEEN_100K_200K"):
+        return "SMB"
+    return None
+
+
 def evaluate_all(hsh, owners=None, owner_teams=None, csm_teams=None):
     """Checks for every contact, company, deal and CSM record. Returns {"contacts": {id: set}, "companies": ..., ...}
     plus the links used by the reports."""
@@ -839,6 +853,14 @@ def evaluate_all(hsh, owners=None, owner_teams=None, csm_teams=None):
                     fails.add("no_contact")
                 if hsh.get("csm_available") and r.get("kyb_ok") and str(r.get("kyb") or "").upper() == "ACTIVE" and not comp_csm[rid]:
                     fails.add("no_csm")
+                rule = tier_rule(r)
+                tier = str(r.get("tier") or "").upper()
+                if rule == "KA" and tier == "SMB":
+                    fails.add("tier_ka")
+                elif rule == "SMB" and tier == "KA":
+                    fails.add("tier_smb")
+                elif rule and tier not in ("KA", "SMB"):
+                    fails.add("tier_none")
                 if c:
                     if c.get("o") and r.get("owner") and str(r["owner"]) != str(c["o"]):
                         fails.add("owner_mismatch")

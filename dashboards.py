@@ -5504,6 +5504,9 @@ def hsh_list_plan(raw, args, spec, cfg, ids):
     title = f"{noun} – " + (" – ".join(what) if what else "all")
     return type_id, title, (None if static else filters)
 
+SPEND_LABEL = {"UNDER_100K": "Under SAR 100K", "BETWEEN_100K_200K": "SAR 100K–200K", "OVER_200K": "Over SAR 200K"}
+
+
 def hsh_drill(raw, args, spec, page, cfg):
     import hs_health
     if spec.get("adm"):
@@ -5587,8 +5590,11 @@ def hsh_drill(raw, args, spec, page, cfg):
         items_all = [{"id": r, "name": recs[r].get("name") or f"Company {r}", "url": url(r), "created": recs[r].get("created"), "owner": _owner_name(meta, recs[r].get("owner")),
                       "fs": recs[r].get("funnel_stage") or "—", "tier": recs[r].get("tier") or "—", "capital": recs[r].get("capital"), "deals": recs[r].get("n_deals") or 0,
                       "contacts": recs[r].get("n_contacts") or 0, "acts": recs[r].get("n_activities") or 0, "last": recs[r].get("last_activity") or "—",
-                      "cid": recs[r].get("client_id") or "—", "crn": recs[r].get("crn") or "—"} for r in ids]
-        cols = [["created", "Created"], ["owner", "Owner"], ["fs", "Funnel stage"], ["tier", "Client tier"], ["capital", "CR capital", "sar"], ["deals", "Deals", "n"],
+                      "cid": recs[r].get("client_id") or "—", "crn": recs[r].get("crn") or "—",
+                      "spend": SPEND_LABEL.get(str(recs[r].get("spend") or "").upper(), recs[r].get("spend") or "—"),
+                      "rule": hs_health.tier_rule(recs[r]) or "—"} for r in ids]
+        cols = [["created", "Created"], ["owner", "Owner"], ["fs", "Funnel stage"], ["tier", "Client tier"], ["rule", "Tier by rule"], ["capital", "CR capital", "sar"],
+                ["spend", "Expected monthly spend"], ["deals", "Deals", "n"],
                 ["contacts", "Contacts", "n"], ["acts", "Activities", "n"], ["last", "Last activity"], ["cid", "Client ID"], ["crn", "CRN"]]
         note = "Sorted by CR capital, largest first."
     elif tab == "deals":
