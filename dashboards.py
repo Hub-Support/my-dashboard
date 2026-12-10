@@ -3334,6 +3334,75 @@ def _atx_period_blocks(raw, meta, accounts, per, f, part):
     return blocks
 
 
+def _ftx_data(raw, args, today, cfg, accounts):
+    """Accounts by First Transaction Date: the picked period, the same stretch of the one before, and a chart over time."""
+    csm = raw.get("csm") or {}
+    opts = [[k, l] for k, l in date_options("First transaction") if k != "any"]
+    pre = args.get("ftpre") if args.get("ftpre") in {o[0] for o in opts} else "this_month"
+    rng = period(args, "ftpre", pre, today, cfg) or date_range("this_month", today, cfg["week_starts_on"])
+    prng = _prev_range(pre, rng, today)
+    rows = [{"a": a, "ftx": (csm.get(a["csm"]) or {}).get("first_tx")} for a in accounts]
+    rows = [r for r in rows if r["ftx"]]
+    cur = [r for r in rows if in_range(r["ftx"][:10], rng)]
+    prev = [r for r in rows if in_range(r["ftx"][:10], prng)]
+    sunday = cfg["week_starts_on"] == "sunday"
+    wk = lambda d: d - timedelta(days=(d.weekday() + 1) % 7 if sunday else d.weekday())
+    last = min(rng[1] - timedelta(days=1), today)  # never chart days still to come
+    # chart: days for a day or week, weeks for a month, months for a year or a custom range
+    if pre in ("today", "yesterday", "this_week", "last_week"):
+        unit, starts = "day", [last - timedelta(days=i) for i in range(13, -1, -1)]
+    elif pre in ("this_month", "last_month"):
+        unit, starts = "week", [wk(last) - timedelta(weeks=i) for i in range(11, -1, -1)]
+    else:
+        m, ms = last.replace(day=1), []
+        for _ in range(12):
+            ms.append(m)
+            m = (m - timedelta(days=1)).replace(day=1)
+        unit, starts = "month", list(reversed(ms))
+
+    def bucket(x):
+        x = date.fromisoformat(x[:10])
+        return x if unit == "day" else wk(x) if unit == "week" else x.replace(day=1)
+    cnt = Counter(bucket(r["ftx"]) for r in rows)
+    fmt = {"day": lambda x: x.strftime("%d %b"), "week": lambda x: "Wk " + x.strftime("%d %b"), "month": lambda x: x.strftime("%b %Y")}[unit]
+    return {"pre": pre, "rng": rng, "cur": cur, "prev": prev, "labels": [fmt(x) for x in starts], "values": [cnt[x] for x in starts], "unit": unit,
+            "plabel": SQ_PREV.get(pre, "the previous period"), "filters": [date_filter("ftpre", "First transaction date", opts, pre, args)]}
+
+
+def _ftx_group(raw, args, today, cfg, accounts):
+    meta = raw["meta"]
+    d = _ftx_data(raw, args, today, cfg, accounts)
+    cur, prev = d["cur"], d["prev"]
+    a, b = len(cur), len(prev)
+    ch = _chg(a, b)
+    F = lambda **kw: D(atx="ftx", ftx="1", **kw)
+    tiles = [{"label": "Accounts with their first transaction", "value": a, "tone": "hero", "drill": F(w="cur"),
+              "note": _label(d["pre"], ""), "help": "CSM accounts whose First Transaction Date falls in the picked period."},
+             {"label": f"Compared with {d['plabel']}", "value": b, "drill": F(w="prev"), "note": "Accounts with their first transaction",
+              "help": "The same stretch of the previous period (so far, for a period in progress)."},
+             {"label": "Change", "value": ch, "fmt": "pct", "note": f"{a:,} vs {b:,}", "help": "(this period − the previous one) ÷ the previous one."}]
+    if ch is not None:
+        tiles[2]["tone"] = "ok" if ch >= 0 else "bad"
+    owners = defaultdict(lambda: [0, 0])
+    for r in cur:
+        owners[r["a"]["owner"]][0] += 1
+    for r in prev:
+        owners[r["a"]["owner"]][1] += 1
+    rows = sorted(({"label": _owner_name(meta, o), "cur": x[0], "prev": x[1], "chg": _chg(x[0], x[1]), "drill": F(owner=o or "__none__")}
+                   for o, x in owners.items()), key=lambda r: (-r["cur"], -r["prev"]))
+    if rows:
+        rows.append({"label": "Total", "_total": True, "cur": a, "prev": b, "chg": ch})
+    return {"type": "group", "id": "ftx", "title": "First transactions",
+            "summary": f"{a:,} accounts made their first transaction {_label(d['pre'], '')}, against {b:,} {d['plabel']}.",
+            "filters": d["filters"], "blocks": [
+                {"type": "tiles", "tiles": tiles},
+                {"type": "lines", "title": f"Accounts with their first transaction, by {d['unit']}", "labels": d["labels"],
+                 "series": [{"name": "Accounts", "tone": "slate", "values": d["values"]}], "help": "Counted on each account’s First Transaction Date."},
+                {"type": "table", "title": "By CSM", "rows": rows,
+                 "columns": [["label", "CSM"], ["cur", "This period", "n", {"w": "cur"}], ["prev", f"Compared with {d['plabel']}", "n", {"w": "prev"}], ["chg", "Change", "pct"]],
+                 "help": "Accounts with their first transaction, by CSM (record owner)."}]}
+
+
 def _csm_atx_blocks(raw, args, today, cfg, accounts):
     """The Auth & Transactions report: transactions (overview, then a block per period), then auth rate (the same)."""
     import tpv as T
@@ -3367,6 +3436,7 @@ def _csm_atx_blocks(raw, args, today, cfg, accounts):
                         "summary": summ + ". Filter by CSM, stage or tier to narrow this block."})
         return out
 
+    blocks.append(_ftx_group(raw, args, today, cfg, accounts))
     # ---- Transactions
     blocks.append({"type": "tiles", "title": "Transactions overview", "tiles": [
         {"label": f"{adj} change", "value": _chg(facts[per]["tx_this"], facts[per]["tx_last"]), "fmt": "pct",
@@ -3409,6 +3479,23 @@ def csm_atx_drill(raw, args, spec, page, cfg):
     today = datetime.now(ZoneInfo(cfg["timezone"])).date()
     accounts, _, _ = _tpv_accounts(raw, args, today, cfg)
     per = spec.get("tp") if spec.get("tp") in dict(TPV_PERIODS) else "month"
+    if spec.get("ftx") == "1":  # First transactions: accounts whose First Transaction Date is in the period (or the one compared with)
+        fd = _ftx_data(raw, args, today, cfg, accounts)
+        rs = list(fd["prev"] if spec.get("w") == "prev" else fd["cur"])
+        if "owner" in spec:
+            rs = [r for r in rs if (r["a"]["owner"] or "__none__") == spec["owner"]]
+        rs.sort(key=lambda r: r["ftx"], reverse=True)
+        meta = raw["meta"]
+        portal = meta.get("portal") or str(cfg.get("portal_id") or "")
+        type_id = meta.get("csm_type") or cfg.get("csm_type_id")
+        items = [{"id": r["a"]["csm"], "name": r["a"]["name"] or f"Account {r['a']['csm']}",
+                  "url": f"https://app.hubspot.com/contacts/{portal}/record/{type_id}/{r['a']['csm']}" if portal and type_id else None,
+                  "ftx": r["ftx"][:10], "owner": _owner_name(meta, r["a"]["owner"]), "cid": r["a"]["client_id"] or "—", "stage": r["a"]["stage"] or "—",
+                  "all_tx": r["a"].get("all_tx")} for r in rs]
+        start = max(0, page) * PAGE
+        return {"total": len(items), "page": page, "pages": (len(items) + PAGE - 1) // PAGE, "items": items[start:start + PAGE], "named": True,
+                "note": "Newest first transaction first.", "sorted": True,
+                "columns": [["ftx", "First transaction"], ["owner", "CSM"], ["cid", "Client ID"], ["stage", "CSM stage"], ["all_tx", "All-time transactions", "n"]]}
     if spec.get("loc"):  # a number inside a period block: that block’s own CSM, stage and tier filters apply
         accounts, _ = _tpv_local(raw, args, accounts, per, prefix=spec.get("pf") if spec.get("pf") in ("t_", "a_") else "a_")
     meta = raw["meta"]
