@@ -234,7 +234,7 @@
           const key = b.id || b.title;
           det.open = openFolds.has(key);
           const sm = el('summary', 'foldbtn');
-          const setLabel = () => { sm.textContent = det.open ? 'Hide table' : (b.fold || 'Show table'); };
+          const setLabel = () => { sm.textContent = det.open ? (b.fold === 'Show table' ? 'Hide table' : 'Show less') : (b.fold || 'Show table'); };
           setLabel();
           det.addEventListener('toggle', () => { if (det.open) openFolds.add(key); else openFolds.delete(key); setLabel(); });
           det.append(sm);
@@ -247,7 +247,7 @@
       if (b.type === 'tiles') { grid = null; if (b.title) sec.append(el('h2', 'blocktitle', b.title)); sec.append(tiles(b.tiles)); continue; }
       if (b.type === 'message') { grid = null; sec.append(el('p', 'msg' + (b.tone ? ' ' + b.tone : ''), b.text)); continue; }
       const card = b.type === 'table' ? table(b) : b.type === 'stack' ? stack(b) : b.type === 'pie' ? pie(b) : b.type === 'lines' ? lines(b) : bars(b);
-      if (b.fold && (b.type === 'table' || b.type === 'lines')) {
+      if (b.fold) {
         // A folded report: its title stays, the table opens with a button.
         grid = null;
         const key = b.fold_key || b.title;
