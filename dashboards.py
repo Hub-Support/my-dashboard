@@ -2039,7 +2039,8 @@ def _sq_group(raw, args, today, cfg, g, ov=None):
     if ov:
         link = {"tab": "steam", "anchor": f"sq{g}", "label": "Show more", "params": ov["params"](g)}
         return {"type": "group", "id": f"ovsq{g}", "title": title, "summary": summ, "blocks": [tiles], "link": link}, d
-    inner = [tiles, table] + ([prog] if kind in ("sdr", "src") else [])
+    src_prog = progress("Lead source", [(sn, xs, B(k="lead", src=sn)) for sn, xs in by_src.items()])  # how each lead source is doing
+    inner = [tiles, table] + ([prog, src_prog] if kind == "sdr" else [prog] if kind == "src" else [src_prog] if kind == "grid" else [])
     return {"type": "group", "id": f"sq{g}", "title": title, "summary": summ, "filters": d["filters"], "blocks": inner, "fold": "Show table"}, d
 
 
@@ -3407,6 +3408,54 @@ def _tpv_period_blocks(raw, meta, accounts, per, f):
     return blocks
 
 
+def _r14(raw, accounts, today):
+    """Each account’s TPV and transactions over the last 14 days and the 14 days before, from the daily All Time values."""
+    import tpv as T
+    daily = (raw.get("tpv") or {}).get("daily") or {}
+    return [(a, *T.rolling(daily, a["csm"], today, 14)) for a in accounts]
+
+
+def _r14_group(raw, today, accounts):
+    meta = raw["meta"]
+    info = raw.get("tpv") or {}
+    need = (today - timedelta(days=28)).isoformat()
+    if not info.get("daily"):
+        return {"type": "message", "tone": "warn", "text": "Last 14 days TPV is read at the next pull (the first one also reads HubSpot’s history of All Time TPV)."}
+    rs = _r14(raw, accounts, today)
+    t, tx, p, px = (sum(r[i] for r in rs) for i in (1, 2, 3, 4))
+    R = lambda **kw: D(tpv="r14", **kw)
+    ch, chx = _chg(t, p), _chg(tx, px)
+    tiles = [{"label": "TPV, last 14 days", "value": round(t), "fmt": "sar", "tone": "hero", "drill": R(),
+              "note": f"{(today - timedelta(days=13)).strftime('%d %b')} – {today.strftime('%d %b')} (today so far)",
+              "help": "All Time TPV now minus All Time TPV 14 days ago, for the accounts in view: a rolling 14 days, not calendar weeks."},
+             {"label": "TPV, the 14 days before", "value": round(p), "fmt": "sar", "drill": R(w="prev"),
+              "note": f"{(today - timedelta(days=27)).strftime('%d %b')} – {(today - timedelta(days=14)).strftime('%d %b')}"},
+             {"label": "TPV change", "value": ch, "fmt": "pct", "note": "Last 14 days vs the 14 before", **({"tone": "ok" if ch >= 0 else "bad"} if ch is not None else {})},
+             {"label": "Transactions, last 14 days", "value": round(tx), "drill": R(), "note": f"vs {round(px):,} the 14 days before"},
+             {"label": "Transactions change", "value": chx, "fmt": "pct", "note": "Last 14 days vs the 14 before", **({"tone": "ok" if chx >= 0 else "bad"} if chx is not None else {})},
+             {"label": "Accounts transacting, last 14 days", "value": sum(1 for r in rs if r[2] > 0), "drill": R(act="1"),
+              "note": f"vs {sum(1 for r in rs if r[4] > 0):,} the 14 days before"}]
+    per = defaultdict(lambda: [0, 0, 0, 0])
+    for a, *v in rs:
+        for i in range(4):
+            per[a["owner"]][i] += v[i]
+    rows = sorted(({"label": _owner_name(meta, o), "t": round(v[0]), "p": round(v[2]), "ch": _chg(v[0], v[2]), "tx": round(v[1]), "px": round(v[3]), "chx": _chg(v[1], v[3]),
+                    "drill": R(owner=o or "__none__")} for o, v in per.items()), key=lambda r: -r["t"])
+    if rows:
+        rows.append({"label": "Total", "_total": True, "t": round(t), "p": round(p), "ch": ch, "tx": round(tx), "px": round(px), "chx": chx})
+    blocks = [{"type": "tiles", "tiles": tiles},
+              {"type": "table", "title": "Last 14 days by CSM", "rows": rows,
+               "columns": [["label", "CSM"], ["t", "TPV, last 14 days", "sar"], ["p", "TPV, 14 days before", "sar"], ["ch", "TPV change", "pct"],
+                           ["tx", "Transactions, last 14 days", "n"], ["px", "Transactions, 14 days before", "n"], ["chx", "Transactions change", "pct"]],
+               "help": "Rolling 14 days by CSM (record owner), against the 14 days before."}]
+    if (info.get("daily_from") or today.isoformat()) > need:
+        blocks.insert(0, {"type": "message", "tone": "warn", "text": f"HubSpot’s history of All Time TPV couldn’t be read in full, so the windows are complete only from "
+                          f"{info.get('daily_from')}: the 14 days before may read low until {(date.fromisoformat(info.get('daily_from') or today.isoformat()) + timedelta(days=28)).isoformat()}."})
+    return {"type": "group", "id": "r14", "title": "Last 14 days TPV (rolling)",
+            "summary": f"SAR {round(t):,} in the last 14 days against SAR {round(p):,} in the 14 days before"
+                       + (f" ({'+' if ch >= 0 else ''}{ch}%)." if ch is not None else "."), "blocks": blocks}
+
+
 def _csm_tpv_blocks(raw, args, today, cfg, accounts):
     """The TPV report: an overview of every period, then a block for each (weekly, monthly, quarterly, yearly)."""
     import tpv as T
@@ -3420,6 +3469,7 @@ def _csm_tpv_blocks(raw, args, today, cfg, accounts):
     if accounts and not any(a[p]["this"] is not None or a[p]["last"] is not None for a in accounts for p in T.PERIODS):
         blocks.append({"type": "message", "tone": "error", "text": "The CSM records’ TPV fields (This/Last Week, Month, Quarter and Year TPV) are empty in HubSpot, so everything here shows 0. "
                        "They fill in once the payment-system sync writes them; this report updates at the next pull after that."})
+    blocks.append(_r14_group(raw, today, accounts))
     facts = {per: _tpv_period_facts(raw, accounts, per, today, cfg) for per, _ in TPV_PERIODS}
     overview = []
     for per, adj in TPV_PERIODS:
@@ -3467,6 +3517,25 @@ def csm_tpv_drill(raw, args, spec, page, cfg):
     if spec.get("loc"):  # a number inside a period block: that block’s CSM, stage and tier filters apply
         accounts, _ = _tpv_local(raw, args, accounts, per)
     meta = raw["meta"]
+    if spec.get("tpv") == "r14":  # the rolling 14 days
+        rs = _r14(raw, accounts, today)
+        if "owner" in spec:
+            rs = [r for r in rs if (r[0]["owner"] or "__none__") == spec["owner"]]
+        if spec.get("act") == "1":
+            rs = [r for r in rs if r[2] > 0]
+        k = 3 if spec.get("w") == "prev" else 1
+        rs = [r for r in rs if r[1] or r[3]]
+        rs.sort(key=lambda r: -r[k])
+        portal = meta.get("portal") or str(cfg.get("portal_id") or "")
+        type_id = meta.get("csm_type") or cfg.get("csm_type_id")
+        items = [{"id": a["csm"], "name": a["name"] or f"Account {a['csm']}",
+                  "url": f"https://app.hubspot.com/contacts/{portal}/record/{type_id}/{a['csm']}" if portal and type_id else None,
+                  "owner": _owner_name(meta, a["owner"]), "cid": a["client_id"] or "—", "t": round(t), "p": round(p), "ch": _chg(t, p), "tx": round(tx)}
+                 for a, t, tx, p, px in rs]
+        start = max(0, page) * PAGE
+        return {"total": len(items), "page": page, "pages": (len(items) + PAGE - 1) // PAGE, "items": items[start:start + PAGE], "named": True, "sorted": True,
+                "note": "Largest first.", "columns": [["owner", "CSM"], ["cid", "Client ID"], ["t", "TPV, last 14 days", "sar"], ["p", "TPV, 14 days before", "sar"],
+                                                      ["ch", "Change", "pct"], ["tx", "Transactions, last 14 days", "n"]]}
     series = ((raw.get("tpv") or {}).get("series") or {}).get(per) or {}
     cur = T.period_start(today, per, cfg["week_starts_on"])
     bkey = T.previous_start(T.previous_start(cur, per), per).isoformat()

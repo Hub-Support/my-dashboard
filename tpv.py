@@ -18,6 +18,46 @@ CSM_PROPS = ["verified_company_name", "client", "company_name", "client_id", "cr
              "all_time_transactions", "last_30_days_transactions"] + \
             [f.format(p=p) for m in METRICS.values() for f in m for p in PERIODS]
 SOURCE = "csm-v2"  # where the saved history came from; history saved from another source is dropped
+DAILY_DAYS = 45      # how many days of daily All Time TPV / transactions to keep (rolling 14 days over the 14 before need 28)
+DAILY_V = 1          # bump to read HubSpot’s change history of All Time TPV again
+
+
+def _day(ts, tz):
+    try:
+        return datetime.fromisoformat(str(ts).replace("Z", "+00:00")).astimezone(tz).date()
+    except ValueError:
+        return None
+
+
+def _trim_daily(daily, today):
+    """Keep the last DAILY_DAYS days, plus the last value before them (moved to the cut-off day) so earlier totals stay known."""
+    cut = (today - timedelta(days=DAILY_DAYS)).isoformat()
+    out = {}
+    for mid, days in daily.items():
+        keep = {d: v for d, v in days.items() if d >= cut}
+        before = [d for d in days if d < cut]
+        if before:
+            keep.setdefault(cut, days[max(before)])
+        out[mid] = keep
+    return out
+
+
+def as_of(days, day):
+    """All Time [TPV, transactions] at the end of a day: the latest value saved on or before it ([0, 0] before the first one)."""
+    best = None
+    for d in days or {}:
+        if d <= day and (best is None or d > best):
+            best = d
+    return days[best] if best else [0, 0]
+
+
+def rolling(daily, mid, today, n=14):
+    """TPV and transactions over the last n days (yesterday back) and the n days before them, from the daily All Time values.
+    Returns (this tpv, this tx, previous tpv, previous tx); the window ends with today’s latest pull."""
+    days = daily.get(mid) or {}
+    t0, t1, t2 = today.isoformat(), (today - timedelta(days=n)).isoformat(), (today - timedelta(days=2 * n)).isoformat()
+    a, b, c = as_of(days, t0), as_of(days, t1), as_of(days, t2)
+    return (a[0] - b[0], a[1] - b[1], b[0] - c[0], b[1] - c[1])
 
 
 def period_start(d, p, week_starts_on="sunday"):
@@ -81,6 +121,9 @@ def pull(hs, csm_obj, csm_ids, old, full, tz, week_starts_on, progress=None):
     say(f"TPV: reading {len(ids):,} CSM accounts")
     today = datetime.now(tz).date()
     records = {}
+    same = keep and old.get("daily_v") == DAILY_V
+    daily = {c: dict(v) for c, v in (old.get("daily") or {}).items()} if same else {}
+    daily_from = (old.get("daily_from") if same else None) or today.isoformat()  # the first day the daily values can be trusted
     for r in hs.batch_read(csm_obj, ids, CSM_PROPS):
         p = r.get("properties") or {}
         mid = str(r["id"])
@@ -98,6 +141,42 @@ def pull(hs, csm_obj, csm_ids, old, full, tz, week_starts_on, progress=None):
                 if last is not None and today != start:
                     hist_all[m][per].setdefault(mid, {})[previous_start(start, per).isoformat()] = last
         records[mid] = rec
+        if rec["all"] is not None:  # today’s All Time TPV and transactions, for rolling windows
+            daily.setdefault(mid, {})[today.isoformat()] = [rec["all"], rec["all_tx"] or 0]
+    if (full or not keep or old.get("daily_v") != DAILY_V) and ids:  # earlier days, from HubSpot’s change history of All Time TPV / transactions
+        say("TPV: reading the daily history of All Time TPV")
+        start = (today - timedelta(days=DAILY_DAYS + 5)).isoformat()
+        complete = True
+        for i in range(0, len(ids), 50):
+            try:
+                j = hs.call("POST", f"/crm/v3/objects/{csm_obj}/batch/read",
+                            body={"inputs": [{"id": x} for x in ids[i:i + 50]], "properties": [], "propertiesWithHistory": ["all_time_tpv", "all_time_transactions"]})
+            except Exception:  # history is a bonus: the window fills in from the daily pulls
+                complete = False
+                break
+            for r in j.get("results", []):
+                mid = str(r["id"])
+                hist = r.get("propertiesWithHistory") or {}
+                got = {}
+                for k, idx in (("all_time_tpv", 0), ("all_time_transactions", 1)):
+                    for h in sorted(hist.get(k) or [], key=lambda x: x.get("timestamp") or ""):  # oldest first: the last change of a day wins
+                        d = _day(h.get("timestamp"), tz)
+                        v = _num(h.get("value"))
+                        if d and v is not None:
+                            got.setdefault(d.isoformat(), [None, None])[idx] = v
+                # carry each value forward so every saved day has both numbers; keep the window, plus the last value before it
+                last, anchor = [0, 0], None
+                days = daily.setdefault(mid, {})
+                for d in sorted(got):
+                    last = [got[d][0] if got[d][0] is not None else last[0], got[d][1] if got[d][1] is not None else last[1]]
+                    if d >= start:
+                        days.setdefault(d, list(last))
+                    else:
+                        anchor = list(last)
+                if anchor is not None:
+                    days.setdefault(start, anchor)
+        if complete:
+            daily_from = min(daily_from, start)
     if (full or not keep) and ids:  # earlier periods, from HubSpot’s change history of the “Last …” fields
         say("TPV: reading the history of past periods")
         props = [f[1].format(p=p) for f in METRICS.values() for p in PERIODS]
@@ -124,4 +203,4 @@ def pull(hs, csm_obj, csm_ids, old, full, tz, week_starts_on, progress=None):
                         key = previous_start(period_start(d, per, week_starts_on), per).isoformat()
                         hist_all[m][per].setdefault(mid, {})[key] = v
     return {"records": records, "series": hist_all["tpv"], "series_tx": hist_all["tx"], "series_auth": hist_all["auth"],
-            "read_at": today.isoformat(), "source": SOURCE}
+            "daily": _trim_daily(daily, today), "daily_v": DAILY_V, "daily_from": daily_from, "read_at": today.isoformat(), "source": SOURCE}
