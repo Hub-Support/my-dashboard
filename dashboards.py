@@ -902,6 +902,65 @@ def _inc_co_group(raw, args, today, cfg, g):
             "fold": "Show more"}
 
 
+DAY_M = [("deals", "Deals created"), ("booked", "Demo scheduled"), ("noshow", "No show"), ("delivered", "Demo delivered"), ("meet", "Demo meetings booked")]
+
+
+def _inc_day_data(raw, args, today, cfg):
+    """One date, every SDR result on it: deals created, demos scheduled / no show / delivered (companies), SDR demo meetings booked."""
+    opts = [[k, l.strip().capitalize()] for k, l in date_options("") if k != "any"]
+    pre = args.get("idpre") if args.get("idpre") in {o[0] for o in opts} else "today"
+    rng = period(args, "idpre", pre, today, cfg) or date_range("today", today, cfg["week_starts_on"])
+    prng = _prev_range(pre, rng, today)
+    ev, sdrs = sdr_events(raw, cfg)
+    leads = raw.get("sdr") or {}
+
+    def pick(r):
+        rows = [(m, day, o, rid) for m, day, o, rid in ev if m in ("booked", "noshow", "delivered", "meet") and o in sdrs and day and rid and in_range(day, r)]
+        for did, cids in (raw.get("deal_contacts") or {}).items():  # deals on SDR leads
+            dd = (raw.get("bdm") or {}).get(did) or {}
+            own = next(((leads.get(c) or {}).get("owner") for c in cids if (leads.get(c) or {}).get("owner") in sdrs), None)
+            if own and in_range(dd.get("created"), r):
+                rows.append(("deals", dd["created"], own, "dl" + did))
+        return rows
+    return {"pre": pre, "cur": pick(rng), "prev": pick(prng), "plabel": SQ_PREV.get(pre, "the previous period"),
+            "filters": [date_filter("idpre", "Date", opts, pre, args)]}
+
+
+def _inc_day_group(raw, args, today, cfg):
+    d = _inc_day_data(raw, args, today, cfg)
+    cur, prev = Counter(e[0] for e in d["cur"]), Counter(e[0] for e in d["prev"])
+    tiles = []
+    for k, l in DAY_M:
+        a, b = cur[k], prev[k]
+        note = (f"{'+' if a >= b else ''}{round(100 * (a - b) / b)}% vs {b:,} {d['plabel']}") if b else f"{b:,} {d['plabel']}"
+        tiles.append({"label": l, "value": a, "note": note, "drill": D(inc="1", r="day", m=k), "tone": "hero" if k == "deals" else None})
+    for t in tiles:
+        if t["tone"] is None:
+            t.pop("tone")
+    help_ = {"deals": "Deals created on the date on a contact owned by an SDR.", "booked": "SDR companies whose First Demo schedule date is the date.",
+             "noshow": "SDR companies whose First Demo no show date is the date.", "delivered": "SDR companies whose First Demo Delivered date (or Demo Delivered (Partners)) is the date.",
+             "meet": "SDR demo meetings booked on the date (booked on or before the day the deal was created)."}
+    for t, (k, _) in zip(tiles, DAY_M):
+        t["help"] = help_[k]
+    return {"type": "group", "id": "incday", "title": "SDR results by date",
+            "summary": f"{cur['deals']:,} deals created, {cur['booked']:,} demos scheduled, {cur['noshow']:,} no shows, {cur['delivered']:,} delivered and "
+                       f"{cur['meet']:,} demo meetings booked {_label(d['pre'], '')}.",
+            "filters": d["filters"], "blocks": [{"type": "tiles", "tiles": tiles}]}
+
+
+def _inc_meet_group(raw, args, today, cfg):
+    """How meetings were booked and their outcomes (moved here from the old Meetings tab), with the meeting filters."""
+    rows, filters, mpre = sdr_meetings(raw, args, today, cfg)
+    for f in filters:
+        f.pop("tabs", None)
+        f.pop("hide_tabs", None)
+    M = lambda **kw: D(mtg="1", **kw)
+    return {"type": "group", "id": "incmeet", "title": "Meetings", "summary": f"{len(rows):,} meetings booked {_label(mpre, '')}.", "filters": filters,
+            "blocks": [{"type": "bars", "title": "How meetings were booked", "rows": [{"label": k, "value": v, "drill": M(how=k)} for k, v in Counter(r["how"] for r in rows).most_common()]},
+                       {"type": "bars", "title": "Meeting outcomes", "rows": [{"label": l, "value": n, "tone": t, "drill": M(out=k)}
+                                                                              for k, l, t in MEET_OUT for n in [sum(r["outcome"] == k for r in rows)] if n]}]}
+
+
 def _sdr_incentive_section(raw, args, today, cfg):
     meta = raw["meta"]
     d = _inc_data(raw, args, today, cfg)
@@ -947,7 +1006,7 @@ def _sdr_incentive_section(raw, args, today, cfg):
     ct = Counter(x["ctype"] for x in inc)
     inc_rows = [{"label": x["name"], "sdr": _owner_name(meta, x["owner"]), "ctype": x["ctype"], "io": x["io"], "dd": x["dd"], "kyb": x["kyb"]}
                 for x in sorted(inc, key=lambda x: x["kyb"], reverse=True)]
-    blocks = [_inc_co_group(raw, args, today, cfg, g) for g in ("ds", "dd", "kn")] + [
+    blocks = [_inc_day_group(raw, args, today, cfg)] + [_inc_co_group(raw, args, today, cfg, g) for g in ("ds", "dd", "kn")] + [
         {"type": "group", "id": "inc1", "title": "Deals after an SDR demo meeting",
          "summary": f"{len(dm):,} deals created {p} after an SDR demo meeting booked before the deal, with the SDR team’s activity on their contacts.",
          "blocks": [{"type": "table", "title": "By SDR", "rows": meet_rows("sdr", lambda v: v, "sk"), "columns": meet_cols("SDR"), "help_cols": meet_help,
@@ -969,6 +1028,7 @@ def _sdr_incentive_section(raw, args, today, cfg):
                      "columns": [["label", "Company"], ["sdr", "SDR (company owner)"], ["ctype", "Company type"], ["io", "Lead source type"], ["dd", "First demo delivered"], ["kyb", "KYB approved"]],
                      "help": "Each incentive company with its Company type."}]},
     ]
+    blocks.append(_inc_meet_group(raw, args, today, cfg))
     summary = [("n", len(dm)), ("t", " deals after an SDR demo meeting, "), ("n", len(dl)), ("t", " after an SDR signup link and "), ("n", len(inc)),
                ("t", " incentive deals "), ("b", p), ("t", ".")]
     return {"id": "incentive", "title": "SDR Incentive", "blocks": blocks}, d["filters"], summary
@@ -979,6 +1039,24 @@ def sdr_incentive_drill(raw, args, spec, page, cfg):
     meta = raw["meta"]
     d = _inc_data(raw, args, today, cfg)
     r = spec.get("r")
+    if r == "day":
+        dd = _inc_day_data(raw, args, today, cfg)
+        lab = dict(DAY_M)
+        xs = sorted((e for e in dd["cur"] if not spec.get("m") or e[0] == spec["m"]), key=lambda e: e[1], reverse=True)
+        cos = raw.get("sdr_co") or {}
+        items = []
+        for m, day, o, rid in xs:
+            rid = str(rid)
+            if rid.startswith("dl"):
+                items.append({"id": rid[2:], "kind": "deal", "day": day, "what": lab[m], "sdr": _owner_name(meta, o)})
+            elif rid.startswith("co"):
+                items.append({"id": rid[2:], "kind": "company", "name": (cos.get(rid[2:]) or {}).get("name") or f"Company {rid[2:]}", "day": day, "what": lab[m],
+                              "sdr": _owner_name(meta, o)})
+            else:
+                items.append({"id": rid, "kind": "contact", "day": day, "what": lab[m], "sdr": _owner_name(meta, o)})
+        start = max(0, page) * PAGE
+        return {"total": len(items), "page": page, "pages": (len(items) + PAGE - 1) // PAGE, "items": items[start:start + PAGE], "sorted": True,
+                "note": "Newest first.", "columns": [["day", "Date"], ["what", "What"], ["sdr", "SDR"]]}
     if r == "co":
         g = spec.get("g") if spec.get("g") in INC_CO else "ds"
         cd = _inc_co_data(raw, args, today, cfg, g)
@@ -2078,14 +2156,12 @@ def compute_sdr(raw, args, today, cfg):
     rows, filters, cpre, apre = filter_sdr(raw, args, today, cfg)
     for f in filters:
         f["hide_tabs"] = ["meetings"]
-    meet_sec, meet_filters, meet_summary = _sdr_meetings_section(raw, args, today, cfg)
     ov_sec, ov_filters, ov_summary, _ = _sdr_overview(raw, args, today, cfg)
-    cr_sec, cr_filters, cr_summary = _sdr_created_section(raw, args, today, cfg)
     sq_sec, sq_filters, sq_summary = _sdr_squad_section(raw, args, today, cfg)
     inc_sec, inc_filters, inc_summary = _sdr_incentive_section(raw, args, today, cfg)
     for f in filters:
         f["hide_tabs"] = ["meetings", "overview", "team", "created", "steam", "incentive"]
-    filters = ov_filters + sq_filters + cr_filters + inc_filters + filters + meet_filters
+    filters = ov_filters + sq_filters + inc_filters + filters
     groups = Counter(r["group"] for r in rows)
     tiers = Counter(r["tier"] for r in rows)
     resp = _hours(r["resp_ms"] for r in rows)
@@ -2107,11 +2183,9 @@ def compute_sdr(raw, args, today, cfg):
         "sections": [
             ov_sec,
             sq_sec,
-            cr_sec,
-            meet_sec,
             inc_sec,
         ],
-        "summary_by_tab": {"meetings": meet_summary, "overview": ov_summary, "created": cr_summary, "steam": sq_summary, "incentive": inc_summary},
+        "summary_by_tab": {"overview": ov_summary, "steam": sq_summary, "incentive": inc_summary},
         "notes": ["Overview: every number is counted on its own date (assigned, call, email, meeting booked, deal entered the stage) inside the picked period, for the picked SDRs. Other tabs use the lead create and assign dates.",
                   "Leads are contacts whose owner’s main HubSpot team is SDRs, created in the picked create-date range and, if picked, assigned in the assign-date range.",
                   "Each lead is in one stage, checked in this order: Disqualified (Lead Status NQL, Not Interested, Demo Lost, Close Lost, Incomplete Contact Details, Third Call Done, No Answer, Unresponsive, Exhausted, Wrong Number, ANB Rejected); Follow up (Lead Status Follow Up, or a deal in Demo Scheduled or No Show); Demo booked (an SDR demo meeting booked on or before the day the first deal was created, or with no deal yet, as in the Meetings report); In progress (a call, one-to-one email, note, WhatsApp, SMS or demo meeting by the SDR team); Untouched (none of these).",
