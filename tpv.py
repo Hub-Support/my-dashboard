@@ -15,11 +15,14 @@ PERIODS = {"week": "Week", "month": "Month", "quarter": "Quarter", "year": "Year
 METRICS = {"tpv": ("this_{p}_tpv", "last_{p}_tpv"), "tx": ("this_{p}_transactions", "last_{p}_transactions"), "auth": ("this_{p}_auth_rate", "last_{p}_auth_rate")}
 TPV_PROPS = {p: (f"this_{p}_tpv", f"last_{p}_tpv") for p in PERIODS}
 CSM_PROPS = ["verified_company_name", "client", "company_name", "client_id", "crn__commercial_registration_number", "all_time_tpv", "last_30_days_tpv",
-             "all_time_transactions", "last_30_days_transactions"] + \
+             "all_time_transactions", "last_30_days_transactions",
+             # rolling 15 days, written by the payment sync
+             "last_15_days_tpv", "previous_15_days_tpv", "last_15_days_transactions", "previous_15_days_transactions",
+             "last_15_days_auth_rate", "previous_15_days_auth_rate"] + \
             [f.format(p=p) for m in METRICS.values() for f in m for p in PERIODS]
 SOURCE = "csm-v2"  # where the saved history came from; history saved from another source is dropped
 DAILY_DAYS = 45      # how many days of daily All Time TPV / transactions to keep (rolling 14 days over the 14 before need 28)
-DAILY_V = 1          # bump to read HubSpot’s change history of All Time TPV again
+DAILY_V = 2          # bump to start the daily values again (2: the first pull wrongly trusted HubSpot’s short history)
 
 
 def _day(ts, tz):
@@ -42,22 +45,27 @@ def _trim_daily(daily, today):
     return out
 
 
-def as_of(days, day):
-    """All Time [TPV, transactions] at the end of a day: the latest value saved on or before it ([0, 0] before the first one)."""
+def as_of(days, day, since=None):
+    """All Time [TPV, transactions] at the end of a day: the latest value saved on or before it. With nothing saved by then:
+    [0, 0] if the day is on or after `since` (the account had no TPV yet while we were already saving), else None (unknown)."""
     best = None
     for d in days or {}:
         if d <= day and (best is None or d > best):
             best = d
-    return days[best] if best else [0, 0]
+    if best:
+        return days[best]
+    return [0, 0] if since and day >= since else None
 
 
-def rolling(daily, mid, today, n=14):
-    """TPV and transactions over the last n days (yesterday back) and the n days before them, from the daily All Time values.
-    Returns (this tpv, this tx, previous tpv, previous tx); the window ends with today’s latest pull."""
+def rolling(daily, mid, today, n=14, since=None):
+    """TPV and transactions over the last n days and the n days before them, from the daily All Time values.
+    Returns (this tpv, this tx, previous tpv, previous tx); a part is None when the day it starts on isn’t known yet."""
     days = daily.get(mid) or {}
     t0, t1, t2 = today.isoformat(), (today - timedelta(days=n)).isoformat(), (today - timedelta(days=2 * n)).isoformat()
-    a, b, c = as_of(days, t0), as_of(days, t1), as_of(days, t2)
-    return (a[0] - b[0], a[1] - b[1], b[0] - c[0], b[1] - c[1])
+    a, b, c = as_of(days, t0, since), as_of(days, t1, since), as_of(days, t2, since)
+    cur = (a[0] - b[0], a[1] - b[1]) if a and b else (None, None)
+    prev = (b[0] - c[0], b[1] - c[1]) if b and c else (None, None)
+    return (*cur, *prev)
 
 
 def period_start(d, p, week_starts_on="sunday"):
@@ -129,7 +137,10 @@ def pull(hs, csm_obj, csm_ids, old, full, tz, week_starts_on, progress=None):
         mid = str(r["id"])
         rec = {"name": p.get("verified_company_name") or p.get("client") or p.get("company_name"), "client_id": _id(p.get("client_id")),
                "crn": _id(p.get("crn__commercial_registration_number")), "all": _num(p.get("all_time_tpv")), "d30": _num(p.get("last_30_days_tpv")),
-               "all_tx": _num(p.get("all_time_transactions")), "d30_tx": _num(p.get("last_30_days_transactions"))}
+               "all_tx": _num(p.get("all_time_transactions")), "d30_tx": _num(p.get("last_30_days_transactions")),
+               "d15": {"t": _num(p.get("last_15_days_tpv")), "p": _num(p.get("previous_15_days_tpv")), "tx": _num(p.get("last_15_days_transactions")),
+                       "px": _num(p.get("previous_15_days_transactions")), "auth": _num(p.get("last_15_days_auth_rate")),
+                       "pauth": _num(p.get("previous_15_days_auth_rate"))}}
         for per in PERIODS:
             v = {m: (_num(p.get(f[0].format(p=per))), _num(p.get(f[1].format(p=per)))) for m, f in METRICS.items()}
             rec[per] = {"this": v["tpv"][0], "last": v["tpv"][1], "this_tx": v["tx"][0], "last_tx": v["tx"][1], "this_auth": v["auth"][0], "last_auth": v["auth"][1]}
@@ -175,8 +186,8 @@ def pull(hs, csm_obj, csm_ids, old, full, tz, week_starts_on, progress=None):
                         anchor = list(last)
                 if anchor is not None:
                     days.setdefault(start, anchor)
-        if complete:
-            daily_from = min(daily_from, start)
+        # HubSpot keeps only each field’s last ~20 changes (about two days at an hourly sync), so its history can’t vouch for
+        # earlier days: the windows are complete only from the first day we saved ourselves (daily_from)
     if (full or not keep) and ids:  # earlier periods, from HubSpot’s change history of the “Last …” fields
         say("TPV: reading the history of past periods")
         props = [f[1].format(p=p) for f in METRICS.values() for p in PERIODS]
