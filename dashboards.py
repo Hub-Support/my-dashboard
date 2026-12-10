@@ -722,7 +722,10 @@ def _inc_data(raw, args, today, cfg):
     for a in A:
         if a[0] in dict(INC_ACTS):
             by_c[a[3]].append(a)
-    src_of = lambda cs: next(((leads.get(c) or {}).get("source") for c in cs if (leads.get(c) or {}).get("source")), None) or "No source"
+    cos = raw.get("sdr_co") or {}
+    # the Lead source of the deal's company (from the HubSpot company), through its contacts' company
+    src_of = lambda cs: next(((cos.get((leads.get(c) or {}).get("co") or "") or {}).get("src") for c in cs
+                              if (cos.get((leads.get(c) or {}).get("co") or "") or {}).get("src")), None) or "No source"
     dm, dl = [], []
     for x in deals:
         if x["meet"]:
@@ -730,13 +733,15 @@ def _inc_data(raw, args, today, cfg):
             dm.append({**x, "source": src_of(x["contacts"]), "acts": Counter(a[0] for a in acts)})
         if x["link"]:
             day, name, cid, kyb, co_name = x["link"]
-            dl.append({**x, "lsdr": name, "signup": day, "kyb": kyb, "co_name": co_name, "source": src_of([cid] + x["contacts"])})
+            lco = ((raw.get("sdr_links") or {}).get(cid) or {}).get("co")
+            dl.append({**x, "lsdr": name, "signup": day, "kyb": kyb, "co_name": co_name,
+                       "source": (cos.get(lco or "") or {}).get("src") or src_of([cid] + x["contacts"])})
     inc = []  # incentive: KYB approved in the period, after a First Demo Delivered
     for cid, c in (raw.get("sdr_co") or {}).items():
         d = c.get("dd") or c.get("pdd")
         if in_range(c.get("kyb"), rng) and d and d <= c["kyb"]:
             inc.append({"id": cid, "name": c.get("name") or f"Company {cid}", "owner": c.get("owner"), "dd": d, "kyb": c["kyb"],
-                        "ctype": c.get("ctype") or "No company type", "io": c.get("io") or "No type"})
+                        "source": c.get("src") or "No source", "io": c.get("io") or "No type"})
     filters = [date_filter("ipre", "Period", opts, pre, args, tabs=["incentive"])]
     return {"pre": pre, "rng": rng, "dm": dm, "dl": dl, "inc": inc, "filters": filters}
 
@@ -1002,8 +1007,7 @@ def _sdr_incentive_section(raw, args, today, cfg):
                                ["kybp", "KYB approved in the period", "n", {"kq": "p"}]]
     link_help = {"Deals": "Deals created in the period on a contact (or its company) that signed up through an SDR’s signup link on or before the day the deal was created.",
                  "KYB approved (any date)": "The signed-up company has a KYB Approved date.", "KYB approved in the period": "The company’s KYB Approved date is in the period."}
-    ct = Counter(x["ctype"] for x in inc)
-    inc_rows = [{"label": x["name"], "sdr": _owner_name(meta, x["owner"]), "ctype": x["ctype"], "io": x["io"], "dd": x["dd"], "kyb": x["kyb"]}
+    inc_rows = [{"label": x["name"], "sdr": _owner_name(meta, x["owner"]), "source": x["source"], "io": x["io"], "dd": x["dd"], "kyb": x["kyb"]}
                 for x in sorted(inc, key=lambda x: x["kyb"], reverse=True)]
     blocks = [_inc_day_group(raw, args, today, cfg)] + [_inc_co_group(raw, args, today, cfg, g) for g in ("ds", "dd", "kn")] + [
         {"type": "group", "id": "inc1", "title": "Deals after an SDR demo meeting",
@@ -1011,21 +1015,20 @@ def _sdr_incentive_section(raw, args, today, cfg):
          "blocks": [{"type": "table", "title": "By SDR", "rows": meet_rows("sdr", lambda v: v, "sk"), "columns": meet_cols("SDR"), "help_cols": meet_help,
                      "help": "Deals created in the period after an SDR demo meeting, credited to the meeting’s SDR, with the SDR activity on the deal’s contacts before the deal."},
                     {"type": "table", "title": "By lead source", "rows": meet_rows("source", lambda v: v, "src"), "columns": meet_cols("Lead source"), "help_cols": meet_help,
-                     "help": "The same deals by the Lead source of the deal’s SDR lead."}]},
+                     "help": "The same deals by the Lead source of the deal’s company."}]},
         {"type": "group", "id": "inc2", "title": "Deals after an SDR signup link",
          "summary": f"{len(dl):,} deals created {p} after someone signed up through an SDR’s signup link; {sum(1 for x in dl if x['kyb']):,} of their companies are KYB approved.",
          "blocks": [{"type": "table", "title": "By SDR (link)", "rows": link_rows("lsdr", lambda v: v, "sk"), "columns": link_cols("SDR (link)"), "help_cols": link_help,
                      "help": "Deals created in the period after a sign-up through the SDR’s personal signup link. Click a number to see each deal’s created, sign-up and KYB approved dates."},
                     {"type": "table", "title": "By lead source", "rows": link_rows("source", lambda v: v, "src"), "columns": link_cols("Lead source"), "help_cols": link_help,
-                     "help": "The same deals by the Lead source of the signed-up contact."}]},
+                     "help": "The same deals by the Lead source of the signed-up company."}]},
         {"type": "group", "id": "inc3", "title": "Incentive deals",
          "summary": f"{len(inc):,} SDR companies KYB approved {p} after their first demo was delivered.",
          "blocks": [{"type": "tiles", "tiles": [{"label": "Incentive deals", "value": len(inc), "tone": "hero", "drill": I(r="inc"),
-                                                 "help": "SDR-team companies whose KYB Approved date is in the period and whose First Demo Delivered date is on or before it."}]
-                     + [{"label": k, "value": v, "drill": I(r="inc", ct=k), "note": "Company type"} for k, v in ct.most_common()]},
+                                                 "help": "SDR-team companies whose KYB Approved date is in the period and whose First Demo Delivered date is on or before it."}]},
                     {"type": "table", "title": "Incentive companies", "rows": inc_rows, "fold": "Show companies", "fold_key": "inc-cos",
-                     "columns": [["label", "Company"], ["sdr", "SDR (company owner)"], ["ctype", "Company type"], ["io", "Lead source type"], ["dd", "First demo delivered"], ["kyb", "KYB approved"]],
-                     "help": "Each incentive company with its Company type."}]},
+                     "columns": [["label", "Company"], ["sdr", "SDR (company owner)"], ["source", "Lead source"], ["io", "Lead source type"], ["dd", "First demo delivered"], ["kyb", "KYB approved"]],
+                     "help": "Each incentive company with its Lead source (from the company)."}]},
     ]
     blocks.append(_inc_meet_group(raw, args, today, cfg))
     summary = [("n", len(dm)), ("t", " deals after an SDR demo meeting, "), ("n", len(dl)), ("t", " after an SDR signup link and "), ("n", len(inc)),
@@ -1070,10 +1073,10 @@ def sdr_incentive_drill(raw, args, spec, page, cfg):
         return {"total": len(items), "page": page, "pages": (len(items) + PAGE - 1) // PAGE, "items": items[start:start + PAGE], "sorted": True,
                 "note": "Companies, newest first.", "columns": cols}
     if r == "inc":
-        xs = [x for x in d["inc"] if not spec.get("ct") or x["ctype"] == spec["ct"]]
-        items = [{"id": x["id"], "kind": "company", "name": x["name"], "sdr": _owner_name(meta, x["owner"]), "ctype": x["ctype"], "dd": x["dd"], "kyb": x["kyb"]}
+        xs = list(d["inc"])
+        items = [{"id": x["id"], "kind": "company", "name": x["name"], "sdr": _owner_name(meta, x["owner"]), "source": x["source"], "dd": x["dd"], "kyb": x["kyb"]}
                  for x in sorted(xs, key=lambda x: x["kyb"], reverse=True)]
-        cols = [["sdr", "SDR (company owner)"], ["ctype", "Company type"], ["dd", "First demo delivered"], ["kyb", "KYB approved"]]
+        cols = [["sdr", "SDR (company owner)"], ["source", "Lead source"], ["dd", "First demo delivered"], ["kyb", "KYB approved"]]
     elif r == "dl":
         xs = [x for x in d["dl"] if (not spec.get("sk") or x["lsdr"] == spec["sk"]) and (not spec.get("src") or x["source"] == spec["src"])
               and (spec.get("kq") != "any" or x["kyb"]) and (spec.get("kq") != "p" or in_range(x["kyb"], d["rng"]))]

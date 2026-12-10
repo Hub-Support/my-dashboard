@@ -773,7 +773,7 @@ class Store:
         partner_dd = [sid for sid, st in (meta.get("stages") or {}).items()
                       if (st.get("label") or "").strip().lower().startswith("demo delivered") and "partner" in (st.get("pipeline") or "").lower()]
         partner_dd = partner_dd or ["1445446832"]
-        props = ["name", "hubspot_owner_id", "first_demo_schedule", "first_demo_no_show", "first_demo_delivered", "kyb_approved", "lead_source_type", "hubspot_team_id", "company_type",
+        props = ["name", "hubspot_owner_id", "first_demo_schedule", "first_demo_no_show", "first_demo_delivered", "kyb_approved", "lead_source_type", "hubspot_team_id",
                  "first_deal_created_date", "deal_stage", "lead_source"]
         changed = []
         self.set(message="Pulling SDR companies")
@@ -788,7 +788,7 @@ class Store:
                 cos[cid] = {"name": p.get("name"), "owner": p.get("hubspot_owner_id") or None, "ds": local_day(p.get("first_demo_schedule"), tz),
                             "dns": local_day(p.get("first_demo_no_show"), tz), "dd": local_day(p.get("first_demo_delivered"), tz),
                             "kyb": local_day(p.get("kyb_approved"), tz), "io": p.get("lead_source_type") or None, "pdd": (cos.get(cid) or {}).get("pdd"),
-                            "ctype": p.get("company_type") or None, "fdc": local_day(p.get("first_deal_created_date"), tz),
+                            "fdc": local_day(p.get("first_deal_created_date"), tz),
                             "dstage": p.get("deal_stage") or None, "src": p.get("lead_source") or None}
                 changed.append(cid)
         hs.search_each("companies", [{"propertyName": "hubspot_team_id", "operator": "EQ", "value": team}], props,
