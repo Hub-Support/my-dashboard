@@ -310,3 +310,21 @@ details.fold > summary.foldbtn::-webkit-details-marker { display: none; }
 details.fold > summary.foldbtn::before { content: "▸"; margin-right: 6px; }
 details.fold[open] > summary.foldbtn::before { content: "▾"; }
 details.fold[open] > summary.foldbtn { margin-bottom: 12px; }
+/* Definitions: each card has its own supporting-documents tile beside it */
+.defs { max-width: 1320px; }
+.defs > .bar, .defs > .take { max-width: 900px; }
+.defrow { display: grid; grid-template-columns: minmax(0, 900px) minmax(240px, 400px); gap: 18px; align-items: start; }
+.docs-side { display: flex; flex-direction: column; gap: 8px; position: sticky; top: 18px; }
+.docs-side h3 { font-size: 13px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); margin: 0; }
+.small { font-size: 13px; margin: 0; }
+.doclist { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
+.doclist li { display: grid; grid-template-columns: 1fr auto; gap: 2px 10px; padding: 8px 0; border-bottom: 1px solid var(--line); }
+.doclist li a { font-weight: 600; color: var(--text); }
+.doclist .docmeta { grid-column: 1; font-size: 12px; color: var(--muted); }
+.doclist .docdel { grid-column: 2; grid-row: 1 / span 2; align-self: center; margin: 0; }
+.linkbtn { background: none; border: 0; padding: 0; font: inherit; font-size: 13px; color: var(--muted); text-decoration: underline; cursor: pointer; }
+.docadd > summary { list-style: none; display: inline-block; }
+.docadd > summary::-webkit-details-marker { display: none; }
+.docup { display: flex; flex-direction: column; gap: 10px; padding-top: 10px; }
+.docup label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; font-weight: 600; }
+@media (max-width: 1100px) { .defrow { grid-template-columns: 1fr; } .docs-side { position: static; } }

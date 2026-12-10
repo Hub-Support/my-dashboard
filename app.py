@@ -19,6 +19,7 @@ import time
 
 import auth
 import cf_access
+import docs_store
 from hubspot_client import HubSpot, HubSpotError
 import cadence
 from dashboards import DASHBOARDS, PAGE, adm_drill, cad_drill, sgn_drill, hsh_drill, csm_tpv_drill, csm_atx_drill, sdr_meet_drill, csm_meet_drill, sdr_ov_drill, sdr_team_drill, sdr_company_drill, sdr_effort_drill, sdr_incentive_drill, csm_email_drill, compute, date_range, drill, email_drill
@@ -151,6 +152,7 @@ LIST_COLUMNS = {
 def create_app(start_sync=True):
     cfg = load_config()
     app = Flask(__name__, static_folder=None)
+    app.config["MAX_CONTENT_LENGTH"] = 21 * 1024 * 1024  # supporting documents are at most 20 MB
     app.jinja_loader = FileSystemLoader(TEMPLATE_DIRS)
     app.config.update(SECRET_KEY=secret_key(), SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE="Strict",
                       SESSION_COOKIE_SECURE=cfg.get("secure_cookies", True),
@@ -308,10 +310,49 @@ def create_app(start_sync=True):
             return redirect(url_for("dashboard", dash=allowed[0]))
         return render_template("home.html")
 
+    @app.get("/docs/<doc_id>")
+    @login_required
+    def doc_open(doc_id):
+        """Open a supporting document: PDFs and images in the browser, other files as a download."""
+        doc = docs_store.get(doc_id)
+        if not doc or not docs_store.path(doc).exists():
+            abort(404)
+        inline = doc["ext"] in ("pdf", "png", "jpg", "jpeg")
+        resp = send_from_directory(str(docs_store.DIR), f"{doc['id']}.{doc['ext']}", mimetype=docs_store.ALLOWED[doc["ext"]],
+                                   as_attachment=not inline, download_name=doc["file"])
+        resp.headers["Cache-Control"] = "private, no-store"
+        resp.headers["Content-Security-Policy"] = "default-src 'none'; img-src 'self'; object-src 'self'; plugin-types application/pdf; sandbox"
+        return resp
+
+    @app.post("/docs/upload")
+    @admin_required
+    def doc_upload():
+        f = request.files.get("file")
+        if not f or not f.filename:
+            flash("Choose a file to add.")
+            return redirect(url_for("definitions"))
+        data = f.read(docs_store.MAX_BYTES + 1)
+        doc, err = docs_store.add(request.form.get("title", ""), f.filename, data, g.email, request.form.get("section", ""))
+        if err:
+            flash(err)
+        else:
+            auth.audit(g.email, "doc_upload", f"{doc['title']} ({doc['file']}, {doc['size']:,} bytes)")
+            flash(f"Added “{doc['title']}”.")
+        return redirect(url_for("definitions") + (f"#docs-{doc['section']}" if not err and doc.get("section") else ""))
+
+    @app.post("/docs/delete")
+    @admin_required
+    def doc_delete():
+        doc = docs_store.delete(request.form.get("id", ""))
+        if doc:
+            auth.audit(g.email, "doc_delete", f"{doc['title']} ({doc['file']})")
+            flash(f"Removed “{doc['title']}”.")
+        return redirect(url_for("definitions"))
+
     @app.get("/definitions")
     @login_required
     def definitions():
-        return render_template("definitions.html")
+        return render_template("definitions.html", docs=docs_store.by_section())
 
     @app.get("/d/<dash>")
     @login_required

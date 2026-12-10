@@ -1,10 +1,47 @@
 {% extends "base.html" %}
 {% block title %}Definitions · Darb RevOps{% endblock %}
+{% macro doc_tile(key, title) %}
+  <aside class="card docs-side" id="docs-{{ key }}" aria-label="Supporting documents for {{ title|safe }}">
+    <h3>Supporting documents</h3>
+    {% set ds = docs.get(key, []) %}
+    {% if ds %}
+    <ul class="doclist">
+      {% for d in ds %}
+      <li>
+        <a href="{{ url_for('doc_open', doc_id=d.id) }}" target="_blank" rel="noopener">{{ d.title }}</a>
+        <span class="docmeta">{{ d.ext|upper }} · {{ d.size_label }} · added {{ d.at[:10] }}</span>
+        {% if user and user.role == 'admin' %}
+        <form method="post" action="{{ url_for('doc_delete') }}" class="docdel">
+          <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="id" value="{{ d.id }}">
+          <button type="submit" class="linkbtn" aria-label="Remove {{ d.title }}">Remove</button>
+        </form>
+        {% endif %}
+      </li>
+      {% endfor %}
+    </ul>
+    {% else %}
+    <p class="muted small">None yet.</p>
+    {% endif %}
+    {% if user and user.role == 'admin' %}
+    <details class="docadd">
+      <summary class="linkbtn">Add a document</summary>
+      <form method="post" action="{{ url_for('doc_upload') }}" enctype="multipart/form-data" class="docup">
+        <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="section" value="{{ key }}">
+        <label>Title <small class="muted">(optional)</small><input type="text" name="title" maxlength="120"></label>
+        <label>File <small class="muted">(PDF, Word, Excel, PowerPoint, CSV, text or image, up to 20 MB)</small>
+          <input type="file" name="file" required accept=".pdf,.docx,.xlsx,.pptx,.csv,.txt,.png,.jpg,.jpeg"></label>
+        <button type="submit" class="btn">Add document</button>
+      </form>
+    </details>
+    {% endif %}
+  </aside>
+{% endmacro %}
 {% block main %}
 <div class="defs">
   <div class="bar"><h1>Definitions</h1></div>
   <p class="take">What every number on the dashboards means and how it is counted. Click any underlined number on a dashboard to see the records behind it.</p>
 
+  <div class="defrow">
   <section class="card">
     <h2>Dates and data</h2>
     <dl>
@@ -21,7 +58,10 @@
       <dt>Team</dt><dd>A record belongs to a dashboard when its owner’s main HubSpot team is SDRs, BDMs or CSMs.</dd>
     </dl>
   </section>
+  {{ doc_tile("dates-and-data", "Dates and data") }}
+  </div>
 
+  <div class="defrow">
   <section class="card">
     <h2>Client tier</h2>
     <dl>
@@ -30,7 +70,10 @@
       <dt>No tier</dt><dd>Client Tier is empty, or the record has no company.</dd>
     </dl>
   </section>
+  {{ doc_tile("client-tier", "Client tier") }}
+  </div>
 
+  <div class="defrow">
   <section class="card">
     <h2>SDR</h2>
     <dl>
@@ -64,7 +107,10 @@
       <dt>KA, SMB, No tier leads</dt><dd>The client tier of the lead’s first associated company.</dd>
     </dl>
   </section>
+  {{ doc_tile("sdr", "SDR") }}
+  </div>
 
+  <div class="defrow">
   <section class="card">
     <h2>BDM</h2>
     <dl>
@@ -77,7 +123,10 @@
       <dt>Lead source, contact owner, client tier</dt><dd>The deal’s own fields in HubSpot.</dd>
     </dl>
   </section>
+  {{ doc_tile("bdm", "BDM") }}
+  </div>
 
+  <div class="defrow">
   <section class="card">
     <h2>Marketing</h2>
     <dl>
@@ -98,7 +147,10 @@
       <dt>Cost per lead, cost per won deal</dt><dd>Inbound only. Spend for the picked dates ÷ leads, or ÷ won deals.</dd>
     </dl>
   </section>
+  {{ doc_tile("marketing", "Marketing") }}
+  </div>
 
+  <div class="defrow">
   <section class="card">
     <h2>Email sequences</h2>
     <dl>
@@ -117,7 +169,10 @@
       <dt>Contact lists</dt><dd>Clicking a number lists the contacts behind it. Enrollments whose email isn’t linked to a contact record in HubSpot are counted but can’t be listed; the list says how many.</dd>
     </dl>
   </section>
+  {{ doc_tile("email-sequences", "Email sequences") }}
+  </div>
 
+  <div class="defrow">
   <section class="card">
     <h2>Activation cadence</h2>
     <dl>
@@ -128,7 +183,10 @@
       <dt>Sent date</dt><dd>When the WhatsApp message or email was sent.</dd>
     </dl>
   </section>
+  {{ doc_tile("activation-cadence", "Activation cadence") }}
+  </div>
 
+  <div class="defrow">
   <section class="card">
     <h2>Signups &amp; activation</h2>
     <dl>
@@ -142,7 +200,10 @@
             <dt>In HubSpot</dt><dd>Each signup’s HubSpot Record ID is checked live against HubSpot at every pull: found, merged into another contact (HubSpot keeps the surviving record), not found (usually deleted), or no HubSpot ID in the sheet at all.</dd>
     </dl>
   </section>
+  {{ doc_tile("signups-and-activation", "Signups &amp; activation") }}
+  </div>
 
+  <div class="defrow">
   <section class="card">
     <h2>CSM: TPV</h2>
     <dl>
@@ -154,7 +215,10 @@
       <dt>Accounts by change</dt><dd>Growing: 10% or more up on the period before. Declining: 10% or more down. Steady: within 10%. Stopped: TPV before, none last period. Started: none before, some last period.</dd>
     </dl>
   </section>
+  {{ doc_tile("csm-tpv", "CSM: TPV") }}
+  </div>
 
+  <div class="defrow">
   <section class="card">
     <h2>CSM: Auth &amp; Transactions</h2>
     <dl>
@@ -166,7 +230,10 @@
       <dt>History</dt><dd>Earlier periods come from saved history, built like TPV’s: every pull saves the “Last …” values, and the daily rebuild reads HubSpot’s history of those fields.</dd>
     </dl>
   </section>
+  {{ doc_tile("csm-auth-and-transactions", "CSM: Auth &amp; Transactions") }}
+  </div>
 
+  <div class="defrow">
   <section class="card">
     <h2>HubSpot health: Contacts</h2>
     <dl>
@@ -179,7 +246,10 @@
       <dt>Contact profile</dt><dd>Client tier (from the contact’s company), CR capital, deals, companies, CSM records, activities (Number of times contacted) and Expected Monthly Spend, by tier, CR capital band and monthly spend.</dd>
     </dl>
   </section>
+  {{ doc_tile("hubspot-health-contacts", "HubSpot health: Contacts") }}
+  </div>
 
+  <div class="defrow">
   <section class="card">
     <h2>HubSpot health: CSM rules (from the CSM workflows)</h2>
     <dl>
@@ -195,7 +265,10 @@
       <dt>Companies: ACTIVE and KYB approved, no CSM record</dt><dd>“CSM creation” creates a CSM record for every company that is ACTIVE with a KYB approved date.</dd>
     </dl>
   </section>
+  {{ doc_tile("hubspot-health-csm-rules-from-the-csm-workflows", "HubSpot health: CSM rules (from the CSM workflows)") }}
+  </div>
 
+  <div class="defrow">
   <section class="card">
     <h2>Open in HubSpot</h2>
     <dl>
@@ -204,7 +277,10 @@
       <dt>Names</dt><dd>Lists are named “Dashboard: …” and reused: clicking the same number again updates the same list. The dashboard never changes any record, only these lists.</dd>
     </dl>
   </section>
+  {{ doc_tile("open-in-hubspot", "Open in HubSpot") }}
+  </div>
 
+  <div class="defrow">
   <section class="card">
     <h2>HubSpot health: Companies, Deals and CSM</h2>
     <dl>
@@ -220,7 +296,10 @@
             <dt>Company profile</dt><dd>Per company: Client Tier, CR Capital (SAR), Number of Associated Deals, Number of Associated Contacts, and activities (Number of times contacted: calls, chats, emails, meetings, SMS and WhatsApp logged on the company), with the Last Activity Date. Grouped by client tier and by CR capital band; every group opens the list of companies, which can be exported.</dd>
     </dl>
   </section>
+  {{ doc_tile("hubspot-health-companies-deals-and-csm", "HubSpot health: Companies, Deals and CSM") }}
+  </div>
 
+  <div class="defrow">
   <section class="card">
     <h2>Admin audit</h2>
     <dl>
@@ -233,7 +312,10 @@
       <dt>Properties and lists</dt><dd>Custom properties on contacts, companies, deals and tickets, with their data sensitivity; lists by type and how many weren’t changed in 180 days.</dd>
     </dl>
   </section>
+  {{ doc_tile("admin-audit", "Admin audit") }}
+  </div>
 
+  <div class="defrow">
   <section class="card">
     <h2>CSM</h2>
     <dl>
@@ -250,5 +332,7 @@
       <dt>Churn reason</dt><dd>The account’s Churn Reason field; “No churn reason” when it’s empty.</dd>
     </dl>
   </section>
+  {{ doc_tile("csm", "CSM") }}
+  </div>
 </div>
 {% endblock %}
