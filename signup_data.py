@@ -16,6 +16,8 @@ PERSONAL = {"crn", "email", "firstname", "lastname", "phone", "kyc_id", "nationa
             "client_status_reason_description", "organizationmember"}
 BOOKKEEPING = {"run time", "props synced", "missing props", "dry_run", "sync errors", "action", "hubspot synced at",
                "identity conflict attempts", "identity collision", "x`", ""}
+# The column with the HubSpot contact ID, under any of its usual names (spaces, case and underscores ignored)
+HS_ID_COLUMNS = {"hubspotrecordid", "hubspotid", "hubspotcontactid", "hsobjectid", "hsid", "recordid", "contactid", "hubspotobjectid"}
 # Milestones, in funnel order: (column, label)
 MILESTONES = [("date_of_account_creation", "Signed up"), ("date_of_owner_nafath_verified", "Nafath verified"),
               ("date_of_kyb_complete", "KYB completed"), ("date_of_kyb_approved", "KYB approved"), ("date_of_amb_rejected", "AML rejected"),
@@ -113,7 +115,7 @@ def parse(text):
                     rec[h], rec[h + "_band"] = None, v.replace("_", " ").title()
                 else:
                     rec[h] = _amount(v)
-            elif h == "hubspot record id":
+            elif re.sub(r"[^a-z]", "", h) in HS_ID_COLUMNS:
                 rec["hs_id"] = re.sub(r"\D", "", v.split(".")[0]) or None
             else:
                 rec[h] = v or None

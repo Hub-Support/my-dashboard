@@ -5203,6 +5203,14 @@ def compute_sgn(raw, args, today, cfg):
         return [{"label": k, **{f"s{i}": v.get(o, 0) for i, o in enumerate(order[:4])}, "drill": D(cat=key, v=k)} for k, v in sorted(g.items(), key=lambda kv: -sum(kv[1].values()))]
     hs_cols = lambda t: [["label", t]] + [[f"s{i}", o, "n", {"hs": o}] for i, o in enumerate(order[:4])]
     hs_blocks = []
+    if signed and not any(r.get("hs_id") for r in signed):  # the sheet lost (or renamed) its HubSpot ID column
+        import signup_data as _sd
+        cols = info.get("columns") or []
+        has = [c for c in cols if re.sub(r"[^a-z]", "", c) in _sd.HS_ID_COLUMNS]
+        hs_blocks.append({"type": "message", "tone": "error", "text":
+                          ("The sheet’s HubSpot Record ID column is empty for every signup in these dates, so nothing can be checked or compared. Fill it in the sheet (the sync writes it)."
+                           if has else "The sheet has no HubSpot Record ID column any more, so nothing can be checked or compared. Put the column back (named “HubSpot Record ID”) "
+                           "and click Pull changes now. Columns the sheet has now: " + ", ".join(cols[:40]) + ("…" if len(cols) > 40 else ""))})
     if info.get("check_error"):
         hs_blocks.append({"type": "message", "tone": "error", "text": f"The check against HubSpot failed: {info['check_error']}"})
     hs_blocks += [
