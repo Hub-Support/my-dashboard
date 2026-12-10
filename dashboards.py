@@ -2243,6 +2243,38 @@ BD_OV_HELP = {
     "lost": "The BD’s deals that closed in a lost stage in the period (by Close date).",
 }
 _BD_CACHE = {}
+BD_DEMO = ["Demo Scheduled", "No Show", "Demo Delivered", "Negotiation", "Long-Term Nurture", "Demo Lost", "Demo Won"]
+BD_ONB = ["Account Created", "KYB Complete/Pending Approval", "KYB Approved", "Card Order", "Wallet Top Up", "Active Customer / First Transaction made"]
+BD_AFTER_ACCOUNT = BD_ONB + ["ANB/AML/KYB Rejected", "KYB Suspended"]  # stages a deal only reaches after its account was created
+
+
+def _norm_label(x):
+    return " ".join(str(x or "").split()).lower()
+
+
+def _bd_stage_ids(meta, labels, pipe="BD"):
+    """Stage ids of the given labels in a pipeline, in the given order."""
+    st = meta.get("stages") or {}
+    out = []
+    for l in labels:
+        out += [sid for sid, x in st.items() if _norm_label(x.get("label")) == _norm_label(l) and (x.get("pipeline") in (pipe, None))]
+    return out
+
+
+def _bd_cohort(raw, cfg, want, rng):
+    """The BDs’ deals created in the period, with how far each got: had a demo, won the demo, account created, first transaction."""
+    meta = raw["meta"]
+    won_ids = set(_bd_stage_ids(meta, ["Demo Won"] + BD_AFTER_ACCOUNT))
+    acc_ids = set(_bd_stage_ids(meta, BD_AFTER_ACCOUNT))
+    act_ids = set(_bd_stage_ids(meta, ["Active Customer / First Transaction made"]))
+    out = []
+    for did, d in (raw.get("bdm") or {}).items():
+        if d.get("owner") not in want or not in_range(d.get("created"), rng):
+            continue
+        sid = d.get("stage_id")
+        out.append({"id": did, "owner": d["owner"], "demo": bool((d.get("entered") or {}).get("booked")) or sid in won_ids,
+                    "won": sid in won_ids, "acc": sid in acc_ids, "active": sid in act_ids})
+    return out
 
 
 def bd_events(raw, cfg):
@@ -2343,6 +2375,70 @@ def _bd_overview(raw, args, today, cfg):
          "columns": [["label", "Lead source"]] + [[k, l, "n", {"m": k}] for k, l, _ in BD_OV], "rows": src_table,
          "help_cols": {l: BD_OV_HELP[k] for k, l, _ in BD_OV}, "help": "The same numbers by the deal’s Lead source."},
     ]
+    stg = meta.get("stages") or {}
+
+    def snapshot(title, labels, key, help_):
+        """Where the BDs’ deals are right now, one column per stage."""
+        sids = _bd_stage_ids(meta, labels)
+        idx = {sid: i for i, sid in enumerate(sids)}
+        per = defaultdict(Counter)
+        for d in deals.values():
+            if d.get("owner") in want and d.get("stage_id") in idx:
+                per[d["owner"]][labels[[_norm_label(l) for l in labels].index(_norm_label(stg[d["stage_id"]]["label"]))]] += 1
+        rows = sorted(({"label": _owner_name(meta, o), "total": sum(c.values()), **{f"s{i}": c[l] for i, l in enumerate(labels)}, "drill": O(snap=key, own=o)}
+                       for o, c in per.items()), key=lambda r: -r["total"])
+        if rows:
+            t = Counter()
+            for c in per.values():
+                t.update(c)
+            rows.append({"label": "Total", "_total": True, "total": sum(t.values()), **{f"s{i}": t[l] for i, l in enumerate(labels)}})
+        return {"type": "table", "title": title, "fold": f"Show more: {title.lower()}", "fold_key": f"bov-{key}", "rows": rows,
+                "columns": [["label", "BD"], ["total", "Total deals", "n", {}]] + [[f"s{i}", l, "n", {"sl": l}] for i, l in enumerate(labels)],
+                "help": help_}
+    blocks.append(snapshot("Deals in demo", BD_DEMO, "demo",
+                           "The BD’s deals in the BD pipeline that are in a demo stage right now, from Demo Scheduled to Demo Won. The Period doesn’t apply: this is where they are today."))
+    blocks.append(snapshot("Deals in onboarding", BD_ONB, "onb",
+                           "The BD’s deals in the BD pipeline that are onboarding right now, from Account Created to Active Customer / First Transaction made. The Period doesn’t apply."))
+    # who is the top BD: activity, demo won rate, account to first transaction rate
+    coh = _bd_cohort(raw, cfg, want, rng)
+    rk = []
+    for o in want:
+        xs = [x for x in coh if x["owner"] == o]
+        acts = sum(cur[o][k] for k in ("calls", "emails", "wa", "notes", "meet"))
+        if not xs and not acts:
+            continue
+        dm, wn, ac, av = (sum(1 for x in xs if x[k]) for k in ("demo", "won", "acc", "active"))
+        rk.append({"label": _owner_name(meta, o), "acts": acts, "deals": len(xs), "demo": dm, "won": wn, "wrate": round(100 * wn / dm, 1) if dm else None,
+                   "acc": ac, "active": av, "arate": round(100 * av / ac, 1) if ac else None, "drill": O(rk="deals", own=o)})
+    top = lambda k: max((r for r in rk if r[k] is not None and not r.get("_total")), key=lambda r: r[k], default=None)
+    rk.sort(key=lambda r: (-(r["wrate"] or 0), -r["active"], -r["acts"]))
+    if rk:
+        T = lambda k: sum(r[k] for r in rk)
+        rk.append({"label": "Total", "_total": True, "acts": T("acts"), "deals": T("deals"), "demo": T("demo"), "won": T("won"),
+                   "wrate": round(100 * T("won") / T("demo"), 1) if T("demo") else None, "acc": T("acc"), "active": T("active"),
+                   "arate": round(100 * T("active") / T("acc"), 1) if T("acc") else None})
+    tops = [("acts", "Top BD by activity", "activities", None), ("active", "Top BD by active transactions", "deals with a first transaction", None),
+            ("wrate", "Top BD by demo won rate", "of demos won", "pct"), ("arate", "Top BD by account → first transaction", "of accounts transacting", "pct")]
+    tt = []
+    for k, l, unit, fmt in tops:
+        r = top(k)
+        tt.append({"label": l, "value": r["label"] if r else "—", "fmt": "text",
+                   "note": (f"{r[k]}% {unit}" if fmt == "pct" else f"{r[k]:,} {unit}") if r else "No data yet"})
+    blocks.append({"type": "group", "id": "bdrank", "title": "Who is the top BD", "fold": "Show more",
+                   "summary": f"Deals created {_label(pre, '')} by each BD, how far they got, and the BD’s activity in the same period.",
+                   "blocks": [{"type": "tiles", "tiles": tt},
+                              {"type": "table", "title": "BD ranking", "rows": rk,
+                               "columns": [["label", "BD"], ["acts", "Activities", "n"], ["deals", "Deals created", "n", {"rk": "deals"}], ["demo", "Had a demo", "n", {"rk": "demo"}],
+                                           ["won", "Demo won", "n", {"rk": "won"}], ["wrate", "Demo → won", "pct"], ["acc", "Account created", "n", {"rk": "acc"}],
+                                           ["active", "First transaction", "n", {"rk": "active"}], ["arate", "Account → first transaction", "pct"]],
+                               "help_cols": {"Activities": "Calls, emails, WhatsApp, notes and meetings the BD logged on deals in the period.",
+                                             "Had a demo": "Deals created in the period that entered Demo Scheduled (or got further).",
+                                             "Demo won": "Of those, deals now in Demo Won or any later stage (Account Created onwards).",
+                                             "Demo → won": "Demo won ÷ had a demo.",
+                                             "Account created": "Deals now in Account Created or any later stage.",
+                                             "First transaction": "Deals now in Active Customer / First Transaction made.",
+                                             "Account → first transaction": "First transaction ÷ account created."},
+                               "help": "Deals created in the Period by each BD, and how far they have got today. Sorted by demo won rate, then first transactions, then activity."}]})
     if meta.get("bd_act_error"):
         blocks.insert(0, {"type": "message", "tone": "error", "text": f"BD calls, emails, notes, WhatsApp or meetings couldn’t be read from HubSpot: {meta['bd_act_error']}"})
     elif "bd_acts" not in raw:
@@ -2362,6 +2458,23 @@ def bd_ov_drill(raw, args, spec, page, cfg):
     ev, bds = bd_events(raw, cfg)
     pick = picked(args, "bds")
     want = {spec["own"]} if spec.get("own") else (set(pick) if pick else bds)
+    if spec.get("snap") or spec.get("rk"):
+        if spec.get("snap"):
+            labels = BD_DEMO if spec["snap"] == "demo" else BD_ONB
+            if spec.get("sl"):
+                labels = [spec["sl"]]
+            sids = set(_bd_stage_ids(meta, labels))
+            xs = [(did, d) for did, d in deals.items() if d.get("owner") in want and d.get("stage_id") in sids]
+        else:
+            k = spec["rk"]
+            ok = {x["id"] for x in _bd_cohort(raw, cfg, want, rng) if k == "deals" or x[k]}
+            xs = [(did, deals[did]) for did in ok]
+        xs.sort(key=lambda t: t[1].get("created") or "", reverse=True)
+        items = [{"id": did, "kind": "deal", "day": d.get("created"), "bd": _owner_name(meta, d.get("owner")), "pipeline": d.get("pipeline") or "—",
+                  "stage": (stages.get(d.get("stage_id") or "") or {}).get("label", "—")} for did, d in xs]
+        start = max(0, page) * PAGE
+        return {"total": len(items), "page": page, "pages": (len(items) + PAGE - 1) // PAGE, "items": items[start:start + PAGE], "sorted": True,
+                "note": "Deals, newest first.", "columns": [["day", "Created"], ["bd", "BD"], ["pipeline", "Pipeline"], ["stage", "Stage now"]]}
     rows = [e for e in ev if e[2] in want and e[1] and in_range(e[1], rng) and (not spec.get("m") or e[0] == spec["m"])
             and (not spec.get("src") or ((deals.get(e[3]) or {}).get("source") or "No source") == spec["src"])]
     rows.sort(key=lambda e: e[1], reverse=True)
