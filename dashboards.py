@@ -3419,8 +3419,10 @@ def _r14(raw, accounts, today):
 def _r14_group(raw, today, accounts):
     meta = raw["meta"]
     info = raw.get("tpv") or {}
-    if not info.get("daily"):
-        return {"type": "message", "tone": "warn", "text": "Last 14 days TPV is read at the next pull (the first one also reads HubSpot’s history of All Time TPV)."}
+    import tpv as T
+    if not info.get("daily") or info.get("daily_v") != T.DAILY_V:  # nothing saved yet, or saved by the earlier (wrong) version: wait for the next pull
+        return {"type": "message", "tone": "warn", "text": "Last 14 days TPV starts saving at the next pull (Pull changes now). "
+                "It shows the last 14 days from 14 days after that, and the comparison with the 14 days before from 28 days after."}
     rs = _r14(raw, accounts, today)
     since = info.get("daily_from") or today.isoformat()
     ready_cur = (today - timedelta(days=14)).isoformat() >= since
