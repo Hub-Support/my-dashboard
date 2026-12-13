@@ -2738,16 +2738,26 @@ def _kickoff_first(raw):
     return out
 
 
-def csm_kickoff(raw, args, today, cfg):
+def csm_kickoff(raw, args, today, cfg, prev=False):
     """The CSM kick-off workflow: each CSM record’s contact is enrolled in “CSM - <name>”. Per contact: its first email from
     that sequence (in the Meetings tab’s period), whether it opened or replied, and its first “Meet your Client Success
     Manager” meeting booked on or after that email."""
+    import hs_health
     meta = raw["meta"]
-    opts = date_options("Booked")
-    mpre = args.get("cmpre") if args.get("cmpre") in {o[0] for o in opts} else "this_month"
-    rng = period(args, "cmpre", mpre, today, cfg)
+    opts = date_options("Sent")
+    mpre = args.get("kopre") if args.get("kopre") in {o[0] for o in opts} else "this_month"
+    rng = period(args, "kopre", mpre, today, cfg)
+    if prev:  # the period to compare with
+        rng = _prev_range(mpre, rng, today) if rng else None
     names = meta.get("seq_names") or {}
     seqs = {sid: n.split("-", 1)[1].strip() for sid, n in names.items() if n.strip().lower().startswith("csm -")}
+    stage_of = {}  # contact -> CSM stage label(s) of its CSM record(s)
+    for rid, cids in (raw.get("csm_contacts") or {}).items():
+        st = ((raw.get("csm") or {}).get(rid) or {}).get("stage")
+        lab = hs_health.CSM_STAGES.get(st, st) if st else "No stage"
+        for c in cids or []:
+            stage_of.setdefault(c, set()).add(lab)
+    want_csm, want_stg = picked(args, "kocsm"), picked(args, "kostg")
     per = {}  # (sid, contact) -> facts
     for e in (raw.get("seq_emails") or {}).values():
         sid, cid = e[1], e[6]
@@ -2766,11 +2776,21 @@ def csm_kickoff(raw, args, today, cfg):
                 meets[c].append((m[0], m[2] or "SCHEDULED"))
     rows = []
     for (sid, cid), f in per.items():
-        if not in_range(f["first"], rng):
+        if (rng is None and prev) or not in_range(f["first"], rng):
+            continue
+        if want_csm and seqs[sid] not in want_csm:
+            continue
+        stg = sorted(stage_of.get(cid) or {"No CSM record"})
+        if want_stg and not set(stg) & set(want_stg):
             continue
         after = sorted(x for x in meets.get(cid, []) if x[0] >= f["first"])
-        rows.append({"sid": sid, "csm": seqs[sid], "id": cid, **f, "meet": after[0][0] if after else None, "outcome": after[0][1] if after else None})
-    return rows, mpre
+        rows.append({"sid": sid, "csm": seqs[sid], "id": cid, **f, "stage": " · ".join(stg),
+                     "meet": after[0][0] if after else None, "outcome": after[0][1] if after else None})
+    all_stg = sorted({l for v in stage_of.values() for l in v}) + ["No CSM record"]
+    filters = [date_filter("kopre", "Sequence sent date", opts, mpre, args),
+               {"key": "kocsm", "label": "CSM", "options": [_opt("", "All CSMs")] + [_opt(n, n) for n in sorted(set(seqs.values()))], "value": want_csm, "multi": True},
+               {"key": "kostg", "label": "CSM stage", "options": [_opt("", "All stages")] + [_opt(l, l) for l in all_stg], "value": want_stg, "multi": True}]
+    return rows, mpre, filters
 
 
 def csm_email_split(raw, args, today, cfg):
@@ -2983,7 +3003,7 @@ def _csm_seq_split_blocks(raw, rows, M, meta):
 def _csm_kickoff_blocks(raw, args, today, cfg):
     if not (raw["meta"].get("seq_names") or {}):
         return [{"type": "message", "tone": "warn", "text": "Sequence names come from the Marketing pull; the kick-off breakdown appears once they’re read."}]
-    rows, mpre = csm_kickoff(raw, args, today, cfg)
+    rows, mpre, kfilters = csm_kickoff(raw, args, today, cfg)
     K = lambda **kw: D(cmtg="1", ko="1", **kw)
 
     def stats(xs):
@@ -2997,16 +3017,28 @@ def _csm_kickoff_blocks(raw, args, today, cfg):
         g[r["csm"]].append(r)
     table = sorted(({"label": k, **stats(v), "drill": K(csm=k)} for k, v in g.items()), key=lambda x: -x["n"])
     tot = stats(rows)
+    pt = stats(csm_kickoff(raw, args, today, cfg, prev=True)[0])
+    pl = SQ_PREV.get(mpre, "the previous period")
+    has_prev = mpre not in ("any", "custom")
+
+    def vs(k):
+        if not has_prev:
+            return ""
+        ch = _chg(tot[k], pt[k])
+        return (f"{'+' if ch >= 0 else ''}{ch}% vs {pt[k]:,} {pl}" if ch is not None else f"vs {pt[k]:,} {pl}")
     if table:
         table.append({"label": "Total", "_total": True, **tot})
-    return [
-        {"type": "tiles", "title": f"CSM kick-off sequences ({_label(mpre, '')})", "tiles": [
-            {"label": "Contacts enrolled", "value": tot["n"], "drill": K(), "help": "Contacts whose first email from a “CSM - <name>” sequence went out in the period (the CSM kick-off workflow)."},
-            {"label": "Opened", "value": tot["opened"], "drill": K(f="opened"), "note": f"{round(100 * tot['opened'] / tot['n'])}% of enrolled" if tot["n"] else ""},
+    return [{"type": "group", "id": "kickoff", "title": "CSM kick-off sequences",
+             "summary": f"{tot['n']:,} contacts got their first kick-off email {_label(mpre, '')}; {tot['booked']:,} booked a CSM meeting"
+                        + (f" ({tot['rate']}%)." if tot["rate"] is not None else "."),
+             "filters": kfilters, "fold": "Show table", "blocks": [
+        {"type": "tiles", "tiles": [
+            {"label": "Contacts enrolled", "value": tot["n"], "tone": "hero", "drill": K(), "note": vs("n"), "help": "Contacts whose first email from a “CSM - <name>” sequence went out in the period (the CSM kick-off workflow)."},
+            {"label": "Opened", "value": tot["opened"], "drill": K(f="opened"), "note": " · ".join(x for x in (f"{round(100 * tot['opened'] / tot['n'])}% of enrolled" if tot["n"] else "", vs("opened")) if x)},
             {"label": "Replied", "value": tot["replied"], "drill": K(f="replied"), "note": f"{round(100 * tot['replied'] / tot['n'])}% of enrolled" if tot["n"] else "",
              "help": "HubSpot’s reply count on the sequence emails. HubSpot records few replies there (replies usually arrive as separate incoming emails), so treat this as a minimum."},
             {"label": "Booked a CSM meeting", "value": tot["booked"], "tone": "ok", "drill": K(f="booked"),
-             "note": f"{tot['rate']}% of enrolled" if tot["rate"] is not None else "",
+             "note": " · ".join(x for x in (f"{tot['rate']}% of enrolled" if tot["rate"] is not None else "", vs("booked")) if x),
              "help": "Enrolled contacts with a “Darb: Meet your Client Success Manager” meeting booked on or after their first kick-off email."},
             {"label": "Meeting completed", "value": tot["done"], "drill": K(f="done"), "note": "" if tot["done"] else "Outcome not set on CSM meetings",
              "help": "From the meeting outcome. CSMs currently leave CSM meetings on Scheduled (or blank), so this stays 0 until outcomes are set."},
@@ -3021,14 +3053,14 @@ def _csm_kickoff_blocks(raw, args, today, cfg):
          "help_cols": {"Enrolled": "Contacts whose first email from this sequence went out in the period.", "Opened": "Contacts who opened at least one email from it.",
                        "Replied": "Contacts who replied.", "Booked meeting": "Contacts with a “Meet your Client Success Manager” meeting booked on or after the first email.",
                        "Booking rate": "Booked meeting ÷ enrolled."}},
-    ]
+    ]}]
 
 
 def csm_meet_drill(raw, args, spec, page, cfg):
     today = datetime.now(ZoneInfo(cfg["timezone"])).date()
     meta = raw["meta"]
     if spec.get("ko") == "1":  # the kick-off breakdown
-        ks, _ = csm_kickoff(raw, args, today, cfg)
+        ks, _, _ = csm_kickoff(raw, args, today, cfg)
         if spec.get("csm"):
             ks = [k for k in ks if k["csm"] == spec["csm"]]
         f = spec.get("f")
@@ -3043,11 +3075,11 @@ def csm_meet_drill(raw, args, spec, page, cfg):
         ks.sort(key=lambda k: k["first"], reverse=True)
         outs = {k: l for k, l, _ in MEET_OUT}
         items = [{"id": k["id"], "first": k["first"], "csm": k["csm"], "emails": k["emails"], "opened": "Yes" if k["opened"] else "No",
-                  "replied": "Yes" if k["replied"] else "No", "meet": k["meet"] or "—", "outcome": outs.get(k["outcome"], "—") if k["outcome"] else "—"} for k in ks]
+                  "replied": "Yes" if k["replied"] else "No", "stage": k["stage"], "meet": k["meet"] or "—", "outcome": outs.get(k["outcome"], "—") if k["outcome"] else "—"} for k in ks]
         start = max(0, page) * PAGE
         return {"total": len(items), "page": page, "pages": (len(items) + PAGE - 1) // PAGE, "items": items[start:start + PAGE], "sorted": True,
                 "note": "One row per enrolled contact, newest first.",
-                "columns": [["first", "First kick-off email"], ["csm", "CSM sequence"], ["emails", "Emails"], ["opened", "Opened"], ["replied", "Replied"],
+                "columns": [["first", "First kick-off email"], ["csm", "CSM sequence"], ["stage", "CSM stage"], ["emails", "Emails"], ["opened", "Opened"], ["replied", "Replied"],
                             ["meet", "CSM meeting booked"], ["outcome", "Outcome"]]}
     rows, _, _ = csm_meetings(raw, args, today, cfg)
     if spec.get("seq") in ("0", "1"):
