@@ -2666,65 +2666,100 @@ def _is_csm_meeting(meta, m, csm_owners=None):
     return (m[4] if len(m) > 4 else None) == "MEETINGS_PUBLIC" and (m[5] if len(m) > 5 else None) in owners
 
 
-def csm_meetings(raw, args, today, cfg):
-    """“Darb: Meet your Client Success Manager” meetings booked in the picked range, by owner."""
+def _csm_stage_label(st):
+    import hs_health
+    return hs_health.CSM_STAGES.get(st, st) if st else "No stage"
+
+
+def _contact_csm_stages(raw):
+    """{contact: {CSM stage labels of its CSM records}}."""
+    out = {}
+    for rid, cids in (raw.get("csm_contacts") or {}).items():
+        lab = _csm_stage_label(((raw.get("csm") or {}).get(rid) or {}).get("stage"))
+        for c in cids or []:
+            out.setdefault(c, set()).add(lab)
+    return out
+
+
+def _stage_filter(key, labels, value):
+    return {"key": key, "label": "CSM stage", "options": [_opt("", "All stages")] + [_opt(l, l) for l in labels], "value": value, "multi": True}
+
+
+def _vs_note(cur, prev, pl, show):
+    if not show:
+        return ""
+    ch = _chg(cur, prev)
+    return f"{'+' if ch >= 0 else ''}{ch}% vs {prev:,} {pl}" if ch is not None else f"vs {prev:,} {pl}"
+
+
+def csm_meetings(raw, args, today, cfg, pk="cm", prev=False):
+    """“Darb: Meet your Client Success Manager” meetings booked in the picked range, by owner. pk is the report’s own filter keys."""
     meta = raw["meta"]
     opts = date_options("Booked")
-    mpre = args.get("cmpre") if args.get("cmpre") in {o[0] for o in opts} else "this_month"
-    rng = period(args, "cmpre", mpre, today, cfg)
+    mpre = args.get(f"{pk}pre") if args.get(f"{pk}pre") in {o[0] for o in opts} else "this_month"
+    rng = period(args, f"{pk}pre", mpre, today, cfg)
+    if prev:
+        rng = _prev_range(mpre, rng, today) if rng and mpre not in ("any", "custom") else False
+    stages = _contact_csm_stages(raw)
     base = []
     csm_owners = _csm_owner_ids(meta)
     kick = _kickoff_first(raw)
     for mid, m in (raw.get("meetings") or {}).items():
-        if not m[3] or not in_range(m[0], rng) or not _is_csm_meeting(meta, m, csm_owners):
+        if rng is False or not m[3] or not in_range(m[0], rng) or not _is_csm_meeting(meta, m, csm_owners):
             continue
         owner = m[5] if len(m) > 5 else None
-        base.append({"id": m[3][0], "mid": mid, "day": m[0], "start": m[1], "outcome": m[2] or "SCHEDULED", "owner": owner,
+        base.append({"stages": set().union(*(stages.get(c) or {"No CSM record"} for c in m[3])), "id": m[3][0], "mid": mid, "day": m[0], "start": m[1], "outcome": m[2] or "SCHEDULED", "owner": owner,
                      "how": MEET_HOW.get(m[4] or "", (m[4] or "Unknown").replace("_", " ").capitalize()),
                      "before": False, "led": False, "dstage": "",  # deal fields aren’t used here
                      "seq": any(d <= m[0] for c in m[3] for d in kick.get(c, []))})
     own_opts = [_opt("", "Every CSM")] + sorted((_opt(o or "__none__", _owner_name(meta, o)) for o in {r["owner"] for r in base}), key=lambda x: x[1])
-    own = picked(args, "cmown")
-    filters = [date_filter("cmpre", "Meeting booked", opts, mpre, args, tabs=["cmeet"]),
-               {"key": "cmown", "label": "Meeting owner", "options": own_opts, "value": own, "multi": True, "tabs": ["cmeet"]}]
-    return [r for r in base if _match(r["owner"], own)], filters, mpre
+    own, stg = picked(args, f"{pk}own"), picked(args, f"{pk}stg")
+    all_stg = sorted({l for v in stages.values() for l in v}) + ["No CSM record"]
+    filters = [date_filter(f"{pk}pre", "Meeting booked", opts, mpre, args),
+               {"key": f"{pk}own", "label": "CSM", "options": own_opts, "value": own, "multi": True},
+               _stage_filter(f"{pk}stg", all_stg, stg)]
+    return [r for r in base if _match(r["owner"], own) and (not stg or r["stages"] & set(stg))], filters, mpre
 
 
 def _csm_meetings_section(raw, args, today, cfg):
+    """The Meetings tab: every report has its own filters (no filter bar for the whole tab)."""
     meta = raw["meta"]
     rows, filters, mpre = csm_meetings(raw, args, today, cfg)
-    M = lambda **kw: D(cmtg="1", **kw)
-    st = _meet_stats(rows)
+    prows = csm_meetings(raw, args, today, cfg, prev=True)[0]
+    M = lambda **kw: D(cmtg="1", pk="cm", **kw)
+    st, pst = _meet_stats(rows), _meet_stats(prows)
+    pl, show = SQ_PREV.get(mpre, "the previous period"), mpre not in ("any", "custom")
     g = defaultdict(list)
     for r in rows:
         g[r["owner"]].append(r)
     table = sorted(({"label": _owner_name(meta, o), **_meet_stats(xs), "drill": M(own=o or "__none__")} for o, xs in g.items()), key=lambda x: -x["n"])
     if table:
         table.append({"label": "Total", "_total": True, **st})
-    weeks = sorted({_week_start(date.fromisoformat(r["day"]), cfg) for r in rows})[-26:]
-    wk = Counter(_week_start(date.fromisoformat(r["day"]), cfg) for r in rows)
     cols = [["label", "CSM"], ["n", "Booked", "n", {}], ["done", "Completed", "n", {"out": "COMPLETED"}], ["noshow", "No show", "n", {"out": "NO_SHOW"}],
             ["cancel", "Canceled", "n", {"out": "CANCELED"}], ["sched", "Still scheduled", "n", {"out": "SCHEDULED"}], ["show", "Show rate", "pct"]]
-    blocks = [
-        {"type": "tiles", "title": "“Meet your Client Success Manager” meetings", "tiles": [
-            {"label": "Meetings booked", "value": st["n"], "tone": "hero", "drill": M(), "note": f"{st['link']:,} through the meeting link",
+    vs = lambda k: _vs_note(st[k], pst[k], pl, show)
+    meet_group = {"type": "group", "id": "csmmeet", "title": "“Meet your Client Success Manager” meetings", "filters": filters, "fold": "Show table",
+                  "summary": f"{st['n']:,} CSM meetings booked {_label(mpre, '')}; {st['done']:,} completed.",
+                  "blocks": [
+        {"type": "tiles", "tiles": [
+            {"label": "Meetings booked", "value": st["n"], "tone": "hero", "drill": M(), "note": " · ".join(x for x in (vs("n"), f"{st['link']:,} through the meeting link") if x),
              "help": "CSM meetings booked in the picked range: named “… Client Success Manager”, or booked through any CSM’s own meeting link (Meeting with your Client Success Manager)."},
-            {"label": "Completed", "value": st["done"], "tone": "ok", "drill": M(out="COMPLETED")},
-            {"label": "No show", "value": st["noshow"], "tone": "bad", "drill": M(out="NO_SHOW")},
-            {"label": "Canceled", "value": st["cancel"], "drill": M(out="CANCELED")},
+            {"label": "Completed", "value": st["done"], "tone": "ok", "drill": M(out="COMPLETED"), "note": vs("done")},
+            {"label": "No show", "value": st["noshow"], "tone": "bad", "drill": M(out="NO_SHOW"), "note": vs("noshow")},
+            {"label": "Canceled", "value": st["cancel"], "drill": M(out="CANCELED"), "note": vs("cancel")},
             {"label": "Still scheduled", "value": st["sched"], "drill": M(out="SCHEDULED"), "note": "No outcome yet, or rescheduled"},
             {"label": "Show rate", "value": st["show"], "fmt": "pct", "help": "Completed ÷ (Completed + No show)."}]},
-        *_csm_kickoff_blocks(raw, args, today, cfg),
-        *_csm_email_blocks(raw, args, today, cfg),
-        *_csm_seq_split_blocks(raw, rows, M, meta),
         {"type": "table", "title": "CSM meetings by CSM", "columns": cols, "rows": table,
-         "help_cols": {"Booked": "Meetings owned by this person.", "Show rate": "Completed ÷ (Completed + No show).", "Still scheduled": "No outcome yet, or rescheduled."}},
-    ]
+         "help_cols": {"Booked": "Meetings owned by this person.", "Show rate": "Completed ÷ (Completed + No show).", "Still scheduled": "No outcome yet, or rescheduled."}}]}
+    blocks = [meet_group,
+              *_csm_kickoff_blocks(raw, args, today, cfg),
+              *_csm_email_blocks(raw, args, today, cfg),
+              *_csm_seq_split_blocks(raw, args, today, cfg)]
     if not any(len(m) > 8 for m in (raw.get("meetings") or {}).values()) and raw.get("meetings"):
         blocks.insert(0, {"type": "message", "tone": "warn", "text": "Meeting names are read on the next pull. Until then this report is empty."})
     summary = [("n", st["n"]), ("t", " “Meet your Client Success Manager” meetings booked "), ("b", _label(mpre, "booked")), ("t", "; "),
                ("n", st["done"]), ("t", " completed.")]
-    return {"id": "cmeet", "title": "Meetings", "blocks": blocks}, filters, summary
+    return {"id": "cmeet", "title": "Meetings", "blocks": blocks}, [], summary
 
 
 def _kickoff_first(raw):
@@ -2793,12 +2828,16 @@ def csm_kickoff(raw, args, today, cfg, prev=False):
     return rows, mpre, filters
 
 
-def csm_email_split(raw, args, today, cfg):
-    """CSM accounts created in the period, and whether any of their contacts received a “CSM - <name>” kick-off email."""
+def csm_email_split(raw, args, today, cfg, prev=False):
+    """CSM accounts created in the period, and whether any of their contacts received a “CSM - <name>” kick-off email.
+    Its own filters: CSM record create date (cepre), CSM (ceown), CSM stage (cestg)."""
     meta = raw["meta"]
-    opts = date_options("Booked")
-    mpre = args.get("cmpre") if args.get("cmpre") in {o[0] for o in opts} else "this_month"
-    rng = period(args, "cmpre", mpre, today, cfg)
+    opts = date_options("Created")
+    mpre = args.get("cepre") if args.get("cepre") in {o[0] for o in opts} else "this_month"
+    rng = period(args, "cepre", mpre, today, cfg)
+    if prev:
+        rng = _prev_range(mpre, rng, today) if rng and mpre not in ("any", "custom") else False
+    own, stg = picked(args, "ceown"), picked(args, "cestg")
     kick = _kickoff_first(raw)
     links = raw.get("csm_contacts") or {}
     csm_owners = _csm_owner_ids(meta)
@@ -2811,7 +2850,9 @@ def csm_email_split(raw, args, today, cfg):
     opened = _kickoff_opened(raw)
     out = []
     for rid, r in (raw.get("csm") or {}).items():
-        if not in_range(r.get("created"), rng):
+        if rng is False or not in_range(r.get("created"), rng):
+            continue
+        if not _match(r.get("owner"), own) or (stg and _csm_stage_label(r.get("stage")) not in stg):
             continue
         cids = links.get(rid)
         days = sorted(d for c in (cids or []) for d in kick.get(c, []))
@@ -2868,7 +2909,16 @@ def _csm_email_blocks(raw, args, today, cfg):
     if not raw.get("csm_contacts"):
         return [{"type": "message", "tone": "warn", "text": "CSM accounts are linked to their contacts on the next pull; the kick-off email split appears after it."}]
     rows, mpre = csm_email_split(raw, args, today, cfg)
+    prows = csm_email_split(raw, args, today, cfg, prev=True)[0]
     E = lambda **kw: D(cmtg="1", ce="1", **kw)
+    owners = sorted({r.get("owner") for r in (raw.get("csm") or {}).values()}, key=lambda o: _owner_name(meta, o))
+    labels = sorted({_csm_stage_label(r.get("stage")) for r in (raw.get("csm") or {}).values()})
+    opts = date_options("Created")
+    efilters = [date_filter("cepre", "CSM record created", opts, mpre, args),
+                {"key": "ceown", "label": "CSM", "options": [_opt("", "Every CSM")] + [_opt(o or "__none__", _owner_name(meta, o)) for o in owners],
+                 "value": picked(args, "ceown"), "multi": True},
+                _stage_filter("cestg", labels, picked(args, "cestg"))]
+    pl, show = SQ_PREV.get(mpre, "the previous period"), mpre not in ("any", "custom")
     g = defaultdict(list)
     for r in rows:
         g[r["owner"]].append(r)
@@ -2878,29 +2928,31 @@ def _csm_email_blocks(raw, args, today, cfg):
         return {"n": n, "yes": e, "no": n - e, "pct": round(100 * e / n, 1) if n else None,
                 "booked": sum(1 for x in xs if x["booked"]), "booked_yes": sum(1 for x in xs if x["booked"] and x["emailed"])}
     table = sorted(({"label": _owner_name(meta, o), **st(xs), "drill": E(own=o or "__none__")} for o, xs in g.items()), key=lambda x: -x["n"])
-    t = st(rows)
+    t, pt = st(rows), st(prows)
+    vs = lambda k: _vs_note(t[k], pt[k], pl, show)
     if table:
         table.append({"label": "Total", "_total": True, **t})
-    return [
-        {"type": "tiles", "title": f"New CSM accounts: kick-off email received or not ({_label(mpre, '')})", "tiles": [
-            {"label": "New CSM accounts", "value": t["n"], "drill": E(), "help": "CSM records created in the period (Meeting booked filter above)."},
+    return [{"type": "group", "id": "csmkoe", "title": "New CSM accounts: kick-off email received or not", "filters": efilters, "fold": "Show table",
+             "summary": f"{t['n']:,} CSM accounts created {_label(mpre, '')}; {t['yes']:,} received the kick-off email, {t['no']:,} still to receive it.",
+             "blocks": [
+        {"type": "tiles", "tiles": [
+            {"label": "New CSM accounts", "value": t["n"], "tone": "hero", "drill": E(), "note": vs("n"), "help": "CSM records created in the picked period."},
             {"label": "Received kick-off email", "value": t["yes"], "tone": "ok", "drill": E(e="1"),
-             "note": f"{t['pct']}% of new accounts" if t["pct"] is not None else "",
+             "note": " · ".join(x for x in (f"{t['pct']}% of new accounts" if t["pct"] is not None else "", vs("yes")) if x),
              "help": "At least one contact on the CSM record got an email from a “CSM - <name>” kick-off sequence."},
             {"label": "No kick-off email yet", "value": t["no"], "tone": "warn" if t["no"] else None, "drill": E(e="0"),
              "note": "Still to receive it", "help": "No contact on the CSM record has received a kick-off sequence email. These are the ones left."},
-            {"label": "Booked a CSM meeting", "value": t["booked"], "drill": E(b="1"), "note": f"{t['booked_yes']:,} of them after the email",
+            {"label": "Booked a CSM meeting", "value": t["booked"], "drill": E(b="1"), "note": " · ".join(x for x in (f"{t['booked_yes']:,} of them after the email", vs("booked")) if x),
              "help": "A contact on the CSM record has a CSM meeting (name “… Client Success Manager”, or booked through a CSM’s meeting link)."}]},
         _csm_compare_block(rows, E),
-        _csm_email_mom(raw, E),
         {"type": "table", "title": "New CSM accounts by CSM: kick-off email received or not", "rows": table,
          "columns": [["label", "CSM (record owner)"], ["n", "New accounts", "n", {}], ["yes", "Received email", "n", {"e": "1"}],
                      ["no", "Not received (left)", "n", {"e": "0"}], ["pct", "% received", "pct"], ["booked", "Booked CSM meeting", "n", {"b": "1"}]],
-         "help": "CSM records created in the period, by owner, split by whether any of their contacts got the CSM kick-off sequence email."},
-    ]
+         "help": "CSM records created in the period, by owner, split by whether any of their contacts got the CSM kick-off sequence email."}]},
+        _csm_email_mom(raw, args, owners, labels)]
 
 
-def _csm_month_rows(raw):
+def _csm_month_rows(raw, own=None, stg=None):
     """Every CSM record with its created month and whether any contact got a kick-off email (all time)."""
     kick = _kickoff_first(raw)
     links = raw.get("csm_contacts") or {}
@@ -2914,15 +2966,20 @@ def _csm_month_rows(raw):
     for rid, r in (raw.get("csm") or {}).items():
         if not r.get("created"):
             continue
+        if not _match(r.get("owner"), own or []) or (stg and _csm_stage_label(r.get("stage")) not in stg):
+            continue
         cids = links.get(rid) or []
         out.append({"id": rid, "month": r["created"][:7], "owner": r.get("owner"), "emailed": any(kick.get(c) for c in cids),
                     "booked": any(c in booked for c in cids)})
     return out
 
 
-def _csm_email_mom(raw, E):
-    """Month over month: new CSM accounts each month, how many got the kick-off email and how many are left."""
-    rows = _csm_month_rows(raw)
+def _csm_email_mom(raw, args, owners, labels):
+    """Month over month: new CSM accounts each month, how many got the kick-off email and how many are left. Own filters: CSM, CSM stage."""
+    meta = raw["meta"]
+    own, stg = picked(args, "cmoown"), picked(args, "cmostg")
+    E = lambda **kw: D(cmtg="1", ce="1", mom="1", **kw)
+    rows = _csm_month_rows(raw, own, stg)
     months = sorted({r["month"] for r in rows})[-12:]
     table = []
     for mo in reversed(months):
@@ -2935,10 +2992,21 @@ def _csm_email_mom(raw, E):
         n, e = len(xs), sum(1 for x in xs if x["emailed"])
         table.append({"label": "Total", "_total": True, "n": n, "yes": e, "no": n - e, "pct": round(100 * e / n, 1) if n else None,
                       "booked": sum(1 for x in xs if x["booked"])})
-    return {"type": "table", "title": "Month over month: new CSM accounts with and without the kick-off email", "rows": table,
+    cur = table[0] if len(table) > 1 else None
+    last = table[1] if len(table) > 2 else None
+    tiles = [{"label": f"New CSM accounts, {cur['label']}" if cur else "New CSM accounts", "value": cur["n"] if cur else 0, "tone": "hero", "drill": cur["drill"] if cur else None,
+              "note": (_vs_note(cur["n"], last["n"], f"in {last['label']}", True) if cur and last else "")},
+             {"label": "Received email", "value": cur["yes"] if cur else 0, "tone": "ok", "drill": E(mo=months[-1], e="1") if cur else None,
+              "note": (f"{cur['pct']}% · " if cur and cur["pct"] is not None else "") + (f"{last['pct']}% in {last['label']}" if last and last["pct"] is not None else "")},
+             {"label": "Not received (left)", "value": cur["no"] if cur else 0, "tone": "warn" if cur and cur["no"] else None, "drill": E(mo=months[-1], e="0") if cur else None}]
+    filters = [{"key": "cmoown", "label": "CSM", "options": [_opt("", "Every CSM")] + [_opt(o or "__none__", _owner_name(meta, o)) for o in owners], "value": own, "multi": True},
+               _stage_filter("cmostg", labels, stg)]
+    return {"type": "group", "id": "csmmom", "title": "Month over month: new CSM accounts with and without the kick-off email", "filters": filters, "fold": "Show table",
+            "summary": (f"{cur['n']:,} CSM accounts created in {cur['label']}, {cur['yes']:,} with the kick-off email." if cur else "No CSM accounts yet."),
+            "blocks": [{"type": "tiles", "tiles": tiles}, {"type": "table", "title": "Month over month", "rows": table,
             "columns": [["label", "Month created"], ["n", "New CSM accounts", "n", {}], ["yes", "Received email", "n", {"e": "1"}],
                         ["no", "Not received (left)", "n", {"e": "0"}], ["pct", "% received", "pct"], ["booked", "Booked CSM meeting", "n", {"b": "1"}]],
-            "help": "Each row is the month the CSM records were created (last 12 months, newest first). Received email: at least one of the record’s contacts got a “CSM - <name>” kick-off sequence email, at any time since. Not received (left): none yet. This table ignores the date filter above."}
+            "help": "Each row is the month the CSM records were created (last 12 months, newest first). Received email: at least one of the record’s contacts got a “CSM - <name>” kick-off sequence email, at any time since. Not received (left): none yet. Months are fixed (last 12), so this report has no date filter."}]}
 
 
 def csm_email_drill(raw, args, spec, page, cfg):
@@ -2947,7 +3015,7 @@ def csm_email_drill(raw, args, spec, page, cfg):
     if spec.get("mo"):  # the month-over-month table: every record created that month
         kick = _kickoff_first(raw)
         links = raw.get("csm_contacts") or {}
-        base = {r["id"]: r for r in _csm_month_rows(raw) if r["month"] == spec["mo"]}
+        base = {r["id"]: r for r in _csm_month_rows(raw, picked(args, "cmoown"), picked(args, "cmostg")) if r["month"] == spec["mo"]}
         rows = []
         for rid, x in base.items():
             r = raw["csm"][rid]
@@ -2971,9 +3039,15 @@ def csm_email_drill(raw, args, spec, page, cfg):
             "columns": [["created", "Created"], ["owner", "CSM"], ["stage", "CSM stage"], ["email", "First kick-off email"], ["booked", "CSM meeting"]]}
 
 
-def _csm_seq_split_blocks(raw, rows, M, meta):
-    """CSM meetings booked in the period, split by whether the contact got a CSM kick-off sequence email first."""
+def _csm_seq_split_blocks(raw, args, today, cfg):
+    """CSM meetings booked in the period, split by whether the contact got a CSM kick-off sequence email first. Own filters (cs*)."""
+    meta = raw["meta"]
+    rows, filters, mpre = csm_meetings(raw, args, today, cfg, pk="cs")
+    prows = csm_meetings(raw, args, today, cfg, pk="cs", prev=True)[0]
+    M = lambda **kw: D(cmtg="1", pk="cs", **kw)
+    pl, show = SQ_PREV.get(mpre, "the previous period"), mpre not in ("any", "custom")
     w = [r for r in rows if r["seq"]]
+    pw = sum(1 for r in prows if r["seq"])
     g = defaultdict(list)
     for r in rows:
         g[r["owner"]].append(r)
@@ -2985,19 +3059,22 @@ def _csm_seq_split_blocks(raw, rows, M, meta):
     if table:
         table.append({"label": "Total", "_total": True, "n": len(rows), "with": len(w), "without": len(rows) - len(w),
                       "share": round(100 * len(w) / len(rows), 1) if rows else None})
-    return [
-        {"type": "tiles", "title": "CSM meetings: after a kick-off email vs without one", "tiles": [
+    return [{"type": "group", "id": "csmsplit", "title": "CSM meetings: after a kick-off email vs without one", "filters": filters, "fold": "Show table",
+             "summary": f"{len(rows):,} CSM meetings booked {_label(mpre, '')}; {len(w):,} came after a kick-off email.",
+             "blocks": [
+        {"type": "tiles", "tiles": [
+            {"label": "CSM meetings booked", "value": len(rows), "tone": "hero", "drill": M(), "note": _vs_note(len(rows), len(prows), pl, show)},
             {"label": "After a kick-off email", "value": len(w), "tone": "ok", "drill": M(seq="1"),
-             "note": f"{round(100 * len(w) / len(rows))}% of CSM meetings" if rows else "",
+             "note": " · ".join(x for x in (f"{round(100 * len(w) / len(rows))}% of CSM meetings" if rows else "", _vs_note(len(w), pw, pl, show)) if x),
              "help": "CSM meetings booked in the period where the contact had received a “CSM - <name>” kick-off sequence email on or before the booking day."},
             {"label": "Without a kick-off email", "value": len(rows) - len(w), "drill": M(seq="0"),
-             "note": f"{round(100 * (len(rows) - len(w)) / len(rows))}% of CSM meetings" if rows else "",
+             "note": " · ".join(x for x in (f"{round(100 * (len(rows) - len(w)) / len(rows))}% of CSM meetings" if rows else "",
+                                             _vs_note(len(rows) - len(w), len(prows) - pw, pl, show)) if x),
              "help": "CSM meetings booked in the period with no kick-off sequence email to the contact before the booking."}]},
         {"type": "table", "title": "CSM meetings with and without a kick-off email, by CSM", "rows": table,
          "columns": [["label", "CSM (meeting owner)"], ["n", "Meetings booked", "n", {}], ["with", "After kick-off email", "n", {"seq": "1"}],
                      ["without", "Without kick-off email", "n", {"seq": "0"}], ["share", "Share after email", "pct"]],
-         "help": "CSM meetings: named “… Client Success Manager”, or booked through a CSM’s own meeting link (Meeting with your Client Success Manager)."},
-    ]
+         "help": "CSM meetings: named “… Client Success Manager”, or booked through a CSM’s own meeting link (Meeting with your Client Success Manager)."}]}]
 
 
 def _csm_kickoff_blocks(raw, args, today, cfg):
@@ -3081,7 +3158,7 @@ def csm_meet_drill(raw, args, spec, page, cfg):
                 "note": "One row per enrolled contact, newest first.",
                 "columns": [["first", "First kick-off email"], ["csm", "CSM sequence"], ["stage", "CSM stage"], ["emails", "Emails"], ["opened", "Opened"], ["replied", "Replied"],
                             ["meet", "CSM meeting booked"], ["outcome", "Outcome"]]}
-    rows, _, _ = csm_meetings(raw, args, today, cfg)
+    rows, _, _ = csm_meetings(raw, args, today, cfg, pk=spec.get("pk") or "cm")
     if spec.get("seq") in ("0", "1"):
         rows = [r for r in rows if r["seq"] == (spec["seq"] == "1")]
     if "own" in spec:
