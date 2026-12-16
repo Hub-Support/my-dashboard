@@ -2642,11 +2642,11 @@ def filter_csm(raw, args, today, cfg):
         "churn": (_choices(Counter(r["churn"] for r in base), "All churn reasons", "No churn reason"), "Churn reason"),
     }
     for f in filters:  # the TPV and Auth & Transactions reports are about payments, not when the record was created or assigned
-        f["hide_tabs"] = ["tpv", "atx", "cmeet"]
+        f["hide_tabs"] = ["tpv", "atx", "cmeet", "mcc"]
     rows = base
     for key, (opts, label) in picks.items():
         val = picked(args, key)
-        filters.append({"key": key, "label": label, "options": opts, "value": val, "multi": True, "hide_tabs": ["tpv", "atx", "cmeet"]})
+        filters.append({"key": key, "label": label, "options": opts, "value": val, "multi": True, "hide_tabs": ["tpv", "atx", "cmeet", "mcc"]})
         rows = [r for r in rows if _match(r[key], val)]
     return rows, filters, cpre, apre
 
@@ -3326,6 +3326,7 @@ def compute_csm(raw, args, today, cfg):
             {"id": "tpv", "title": "TPV", "blocks": tpv_blocks},
             {"id": "atx", "title": "Auth & Transactions", "blocks": atx_blocks},
             cmeet_sec,
+            _csm_mcc_section(raw, args, today, cfg),
         ],
         "summary_by_tab": {"tpv": [("n", len(tpv_accounts)), ("t", " CSM accounts; "), ("n", round(tpv_last)), ("t", " SAR TPV last month.")],
                            "atx": [("n", len(tpv_accounts)), ("t", " CSM accounts; "), ("n", round(atx_last)), ("t", " transactions last month.")],
@@ -6751,3 +6752,209 @@ def compute(dash, raw, args, cfg):
     out["title"] = DASHBOARDS[dash]["title"]
     out["amounts"] = cfg["include_amounts"]
     return out
+
+
+# ---------------------------------------------------------------- CSM: MCC adoption
+MCC_GROUPS = [("marketing_advertising", "Marketing & Advertising"), ("software_digital_services", "Software & Digital Services"),
+              ("travel_lodging", "Travel & Lodging"), ("fuel", "Fuel"), ("government_services", "Government Services"),
+              ("office_business_supplies", "Office & Business Supplies"), ("insurance_professional_services", "Insurance & Professional Services")]
+MCC_LABEL = dict(MCC_GROUPS)
+MCC_STATUS = [("Successful", "st_ok", "ok"), ("Negotiation in Progress", "st_neg", None), ("Blocked by Client", "st_bc", "bad"),
+              ("Blocked by Darb", "st_bd", "bad"), ("No Adoption Potential", "st_np", None)]
+MCC_OPEN = {"Negotiation in Progress", "Blocked by Client", "Blocked by Darb"}
+
+
+def _mcc_pairs(raw, args, today, pk, groups=None):
+    """(CSM record id, record, MCC group, [status, blocker, comment, potential TPV, follow-up day]) for the records that pass the
+    report’s own filters (pk…: CSM, client tier, status, and on the overview the MCC group). A group with nothing filled in has status None."""
+    own, tier, st = picked(args, f"{pk}own"), picked(args, f"{pk}tier"), picked(args, f"{pk}st")
+    gs = [g for g in (groups or [g for g, _ in MCC_GROUPS]) if not picked(args, f"{pk}grp") or g in picked(args, f"{pk}grp")]
+    out = []
+    for rid, r in (raw.get("csm") or {}).items():
+        if not _match(r.get("owner"), own) or not _match(r.get("tier"), tier):
+            continue
+        m = r.get("mcc") or {}
+        for g in gs:
+            v = m.get(g) or [None, None, None, None, None]
+            if st and not _match(v[0], st):
+                continue
+            out.append((rid, r, g, v))
+    return out
+
+
+def _mcc_filters(raw, args, pk, with_group=False):
+    meta = raw["meta"]
+    recs = (raw.get("csm") or {}).values()
+    owners = sorted({r.get("owner") for r in recs}, key=lambda o: _owner_name(meta, o))
+    f = [{"key": f"{pk}own", "label": "CSM", "options": [_opt("", "Every CSM")] + [_opt(o or "__none__", _owner_name(meta, o)) for o in owners],
+          "value": picked(args, f"{pk}own"), "multi": True},
+         {"key": f"{pk}tier", "label": "Client tier", "options": [_opt("", "All tiers"), _opt("KA", "KA"), _opt("SMB", "SMB"), _opt("__none__", "No tier")],
+          "value": picked(args, f"{pk}tier"), "multi": True},
+         {"key": f"{pk}st", "label": "Adoption status", "options": [_opt("", "Every status")] + [_opt(s, s) for s, _, _ in MCC_STATUS] + [_opt("__none__", "Not filled in")],
+          "value": picked(args, f"{pk}st"), "multi": True}]
+    if with_group:
+        f.insert(0, {"key": f"{pk}grp", "label": "MCC group", "options": [_opt("", "Every MCC group")] + [_opt(g, l) for g, l in MCC_GROUPS],
+                     "value": picked(args, f"{pk}grp"), "multi": True})
+    return f
+
+
+def _mcc_stats(pairs, today):
+    t = today.isoformat()
+    wk = (today + timedelta(days=7)).isoformat()
+    c = Counter(v[0] for _, _, _, v in pairs)
+    filled = [p for p in pairs if p[3][0]]
+    return {"n": len(filled), "none": c[None], "all": len(pairs), **{k: c[s] for s, k, _ in MCC_STATUS},
+            "tpv": round(sum(v[3] or 0 for _, _, _, v in pairs)), "tpv_open": round(sum(v[3] or 0 for _, _, _, v in pairs if v[0] in MCC_OPEN)),
+            "tpv_ok": round(sum(v[3] or 0 for _, _, _, v in pairs if v[0] == "Successful")),
+            "over": sum(1 for _, _, _, v in pairs if v[4] and v[4] < t and v[0] in MCC_OPEN),
+            "soon": sum(1 for _, _, _, v in pairs if v[4] and t <= v[4] <= wk),
+            "rate": round(100 * c["Successful"] / len(filled), 1) if filled else None}
+
+
+def _mcc_status_cols(F, extra=None):
+    return ([["n", "Status filled in", "n", {"any": "1"}]] + [[k, s, "n", {"st": s}] for s, k, _ in MCC_STATUS]
+            + [["rate", "Success rate", "pct"], ["tpv_open", "Potential TPV (open)", "sar", {"open": "1"}], ["tpv_ok", "Potential TPV (successful)", "sar", {"st": "Successful"}],
+               ["over", "Follow-ups overdue", "n", {"fu": "over"}]] + (extra or []))
+
+
+MCC_HELP_COLS = {"Status filled in": "Accounts with an adoption status set for this MCC group.",
+                 "Success rate": "Successful ÷ status filled in.",
+                 "Potential TPV (open)": "Sum of Potential monthly TPV (SAR) where the status is Negotiation in Progress, Blocked by Client or Blocked by Darb.",
+                 "Potential TPV (successful)": "Sum of Potential monthly TPV (SAR) where the status is Successful.",
+                 "Follow-ups overdue": "Open (negotiation or blocked) with a Next follow-up date before today."}
+
+
+def _mcc_tiles(s, F):
+    tiles = [{"label": "Status filled in", "value": s["n"], "tone": "hero", "drill": F(any="1"),
+              "note": f"{s['none']:,} not filled in yet", "help": "Accounts (CSM records) with an adoption status set."}]
+    for st, k, tone in MCC_STATUS:
+        tiles.append({"label": st, "value": s[k], "drill": F(st=st), **({"tone": tone} if tone and s[k] else {}),
+                      "note": f"{round(100 * s[k] / s['n'])}% of filled in" if s["n"] else ""})
+    tiles += [{"label": "Potential monthly TPV (open)", "value": s["tpv_open"], "fmt": "sar", "drill": F(open="1"),
+               "help": "Potential monthly TPV (SAR) of the accounts still in negotiation or blocked.", "note": f"SAR {s['tpv_ok']:,} on successful ones"},
+              {"label": "Follow-ups overdue", "value": s["over"], "drill": F(fu="over"), **({"tone": "bad"} if s["over"] else {}),
+               "note": f"{s['soon']:,} due in the next 7 days", "help": "Open (negotiation or blocked) with a Next follow-up date before today."}]
+    return tiles
+
+
+def _mcc_blockers(pairs, F, by_group=False):
+    """Primary adoption blocker counts (open and no-potential accounts too: any filled-in blocker)."""
+    rows = []
+    if by_group:
+        per = defaultdict(Counter)
+        for _, _, g, v in pairs:
+            if v[1]:
+                per[v[1]][g] += 1
+        for b, c in sorted(per.items(), key=lambda kv: -sum(kv[1].values())):
+            rows.append({"label": b, **{f"g{i}": c[g] for i, (g, _) in enumerate(MCC_GROUPS)}, "total": sum(c.values()), "drill": F(bl=b)})
+        if rows:
+            tot = Counter()
+            for c in per.values():
+                tot.update(c)
+            rows.append({"label": "Total", "_total": True, **{f"g{i}": tot[g] for i, (g, _) in enumerate(MCC_GROUPS)}, "total": sum(tot.values())})
+        cols = [["label", "Primary blocker"]] + [[f"g{i}", l, "n", {"g": g}] for i, (g, l) in enumerate(MCC_GROUPS)] + [["total", "Total", "n", {}]]
+        return {"type": "table", "title": "Primary adoption blocker by MCC group", "rows": rows, "columns": cols, "compact": True,
+                "headline": f"Top blocker: {rows[0]['label']} ({rows[0]['total']:,} accounts)." if rows else "",
+                "help": "Accounts with a Primary adoption blocker set, by blocker and MCC group."}
+    c = Counter(v[1] for _, _, _, v in pairs if v[1])
+    return {"type": "bars", "title": "Primary adoption blockers", "headline": f"Top blocker: {c.most_common(1)[0][0]} ({c.most_common(1)[0][1]:,} accounts)." if c else "", "rows": [{"label": k, "value": n, "drill": F(bl=k)} for k, n in c.most_common()],
+            "help": "Accounts with a Primary adoption blocker set for this MCC group."}
+
+
+def _mcc_by_csm(raw, pairs, F):
+    meta = raw["meta"]
+    per = defaultdict(list)
+    for p in pairs:
+        per[p[1].get("owner")].append(p)
+    rows = []
+    for o, ps in per.items():
+        rows.append({"label": _owner_name(meta, o), **_mcc_stats(ps, _MCC_TODAY[0]), "drill": F(own=o or "__none__")})
+    rows = sorted((r for r in rows if r["n"]), key=lambda r: -r["n"])
+    if rows:
+        rows.append({"label": "Total", "_total": True, **_mcc_stats(pairs, _MCC_TODAY[0])})
+    best = max((r for r in rows if not r.get("_total")), key=lambda r: r["st_ok"], default=None)
+    return {"type": "table", "title": "By CSM", "rows": rows, "columns": [["label", "CSM"]] + _mcc_status_cols(F),
+            "headline": f"{best['label']} has the most successful adoptions ({best['st_ok']:,} of {best['n']:,} filled in)." if best else "", "help": "By CSM (record owner); only CSMs with a status filled in.",
+            "help_cols": MCC_HELP_COLS}
+
+
+_MCC_TODAY = [date.today()]
+
+
+def _csm_mcc_section(raw, args, today, cfg):
+    """The MCC Adoption tab: an overview, then one report per MCC group, each with its own filters."""
+    _MCC_TODAY[0] = today
+    blocks = []
+    if not any("mcc" in r for r in (raw.get("csm") or {}).values()):
+        blocks.append({"type": "message", "tone": "warn", "text": "The MCC adoption fields are read on the next pull (Pull changes now). Until then this tab is empty."})
+    # overview
+    pairs = _mcc_pairs(raw, args, today, "mco")
+    F = lambda **kw: D(mcc="1", pk="mco", **kw)
+    s = _mcc_stats(pairs, today)
+    grow = []
+    for i, (g, l) in enumerate(MCC_GROUPS):
+        ps = [p for p in pairs if p[2] == g]
+        if ps:
+            grow.append({"label": l, **_mcc_stats(ps, today), "drill": F(g=g)})
+    if grow:
+        grow.append({"label": "Total", "_total": True, **s})
+    blocks.append({"type": "group", "id": "mccov", "title": "MCC adoption: all groups",
+                   "summary": f"{len({p[0] for p in pairs if p[3][0]}):,} accounts have at least one MCC status ({s['n']:,} statuses in all): {s['st_ok']:,} successful, {s['st_neg']:,} in negotiation, "
+                              f"{s['st_bc'] + s['st_bd']:,} blocked. SAR {s['tpv_open']:,} potential monthly TPV still open.",
+                   "filters": _mcc_filters(raw, args, "mco", with_group=True), "fold": "Show table", "blocks": [
+                       {"type": "tiles", "tiles": _mcc_tiles(s, F)},
+                       {"type": "table", "title": "Adoption status by MCC group", "rows": grow,
+                        "headline": (lambda best: f"{best['label']} has the most successful adoptions ({best['st_ok']:,} of {best['n']:,} filled in)." if best else "")(
+                            max((r for r in grow if not r.get("_total")), key=lambda r: r["st_ok"], default=None)), "columns": [["label", "MCC group"]] + _mcc_status_cols(F),
+                        "help": "Each account counts once per MCC group it has a status for.", "help_cols": MCC_HELP_COLS},
+                       _mcc_blockers(pairs, F, by_group=True),
+                       _mcc_by_csm(raw, pairs, F)]})
+    # one report per MCC group
+    for i, (g, l) in enumerate(MCC_GROUPS):
+        pk = f"mc{i}"
+        ps = _mcc_pairs(raw, args, today, pk, [g])
+        G = (lambda pk_, g_: (lambda **kw: D(mcc="1", pk=pk_, g=g_, **kw)))(pk, g)
+        st = _mcc_stats(ps, today)
+        blocks.append({"type": "group", "id": f"mcc-{g}", "title": l,
+                       "summary": f"{st['n']:,} accounts with a status: {st['st_ok']:,} successful, {st['st_neg']:,} in negotiation, {st['st_bc'] + st['st_bd']:,} blocked"
+                                  + (f" ({st['over']:,} follow-ups overdue)." if st["over"] else "."),
+                       "filters": _mcc_filters(raw, args, pk), "fold": "Show table", "blocks": [
+                           {"type": "tiles", "tiles": _mcc_tiles(st, G)},
+                           _mcc_by_csm(raw, ps, G),
+                           _mcc_blockers(ps, G)]})
+    return {"id": "mcc", "title": "MCC Adoption", "blocks": blocks}
+
+
+def csm_mcc_drill(raw, args, spec, page, cfg):
+    """The CSM records behind an MCC adoption number: one row per account and MCC group."""
+    today = datetime.now(ZoneInfo(cfg["timezone"])).date()
+    meta = raw["meta"]
+    pk = spec.get("pk") or "mco"
+    g = spec.get("g")
+    groups = [g] if g in MCC_LABEL else ([MCC_GROUPS[int(pk[2:])][0]] if pk[2:].isdigit() and int(pk[2:]) < len(MCC_GROUPS) else None)
+    ps = _mcc_pairs(raw, args, today, pk, groups)
+    t, wk = today.isoformat(), (today + timedelta(days=7)).isoformat()
+    if "own" in spec:
+        ps = [p for p in ps if (p[1].get("owner") or "__none__") == spec["own"]]
+    if spec.get("st"):
+        ps = [p for p in ps if p[3][0] == spec["st"]]
+    elif spec.get("any") == "1":
+        ps = [p for p in ps if p[3][0]]
+    if spec.get("open") == "1":
+        ps = [p for p in ps if p[3][0] in MCC_OPEN]
+    if spec.get("bl"):
+        ps = [p for p in ps if p[3][1] == spec["bl"]]
+    if spec.get("fu") == "over":
+        ps = [p for p in ps if p[3][4] and p[3][4] < t and p[3][0] in MCC_OPEN]
+    elif spec.get("fu") == "soon":
+        ps = [p for p in ps if p[3][4] and t <= p[3][4] <= wk]
+    if not spec.get("st") and not spec.get("any") and not spec.get("bl") and not spec.get("open") and not spec.get("fu"):
+        ps = [p for p in ps if p[3][0]]
+    ps.sort(key=lambda p: (p[3][4] or "9999", -(p[3][3] or 0)))
+    items = [{"id": rid, "owner": _owner_name(meta, r.get("owner")), "grp": MCC_LABEL[gg], "st": v[0] or "—", "bl": v[1] or "—",
+              "tpv": round(v[3]) if v[3] is not None else None, "fu": v[4] or "—", "cm": v[2] or "—", "tier": r.get("tier") or "—"} for rid, r, gg, v in ps]
+    start = max(0, page) * PAGE
+    return {"total": len(items), "page": page, "pages": (len(items) + PAGE - 1) // PAGE, "items": items[start:start + PAGE], "sorted": True,
+            "note": "One row per account and MCC group; nearest follow-up first.",
+            "columns": [["owner", "CSM"], ["tier", "Tier"], ["grp", "MCC group"], ["st", "Status"], ["bl", "Primary blocker"], ["tpv", "Potential monthly TPV", "sar"],
+                        ["fu", "Next follow-up"], ["cm", "Comment"]]}

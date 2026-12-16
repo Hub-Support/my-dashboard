@@ -57,6 +57,12 @@ MEETING_PROPS = ["hs_createdate", "hs_meeting_start_time", "hs_meeting_outcome",
                  "hs_created_by_scheduling_page", "hs_meeting_title"]
 CSM_PROPS = ["hs_createdate", "hubspot_owner_assigneddate", "hubspot_owner_id", "csm_stage", "client_tier", "churn_reason", "monthly_tpv", "active_cards",
              "client_status", "first_transaction_date", "last_transaction_date", "capital_sar", "product_requests"]
+# MCC adoption: per MCC group, five CSM fields (status, primary blocker, comment, potential monthly TPV, next follow-up date)
+MCC_GROUPS = [("marketing_advertising", "Marketing & Advertising"), ("software_digital_services", "Software & Digital Services"),
+              ("travel_lodging", "Travel & Lodging"), ("fuel", "Fuel"), ("government_services", "Government Services"),
+              ("office_business_supplies", "Office & Business Supplies"), ("insurance_professional_services", "Insurance & Professional Services")]
+MCC_FIELDS = ["adoption_status", "primary_adoption_blocker", "adoption_comment", "potential_monthly_tpv_sar", "next_follow_up_date"]
+CSM_PROPS += [f"{g}_{f}" for g, _ in MCC_GROUPS for f in MCC_FIELDS]
 
 
 def data_scope(cfg):
@@ -458,11 +464,11 @@ class Store:
 
             if "csm" in want and todo("csm"):
                 self.set(message="Pulling CSM accounts")
-                again = data.get("csm_v") != 2  # Product Requests is new: read every CSM record once more
+                again = data.get("csm_v") != 3  # MCC adoption fields are new: read every CSM record once more
                 hs.search_each(cfg["csm_object"], [{"propertyName": "hubspot_team_id", "operator": "EQ", "value": team["csm"]}], CSM_PROPS,
                                "hs_createdate" if again else dates["csm"], day_ms(cfg["history_start"], tz) if again else since["csm"],
                                lambda page: self._csm(page, data, meta, tz, cfg))
-                data["csm_v"] = 2
+                data["csm_v"] = 3
                 try:  # each CSM record’s contacts (for the kick-off email breakdown); only records not linked yet, or all on a full pull
                     links = data.setdefault("csm_contacts", {})
                     need = [i for i in data["csm"] if full or i not in links]
@@ -976,7 +982,23 @@ class Store:
                 "last_tx": local_day(p.get("last_transaction_date"), tz),
                 "capital": num(p.get("capital_sar")) if p.get("capital_sar") not in (None, "") else None,
                 "requests": [x.strip() for x in (p.get("product_requests") or "").split(";") if x.strip()],
+                "mcc": self._mcc(p),
             }
+
+    @staticmethod
+    def _mcc(p):
+        """{MCC group: [status, blocker, comment, potential monthly TPV, next follow-up day]} for the groups with anything filled in."""
+        out = {}
+        for g, _ in MCC_GROUPS:
+            v = [p.get(f"{g}_{f}") for f in MCC_FIELDS]
+            if not any(x not in (None, "") for x in v):
+                continue
+            fu = str(v[4] or "")
+            if fu.isdigit():  # epoch ms
+                fu = datetime.fromtimestamp(int(fu) / 1000, timezone.utc).date().isoformat()
+            out[g] = [(v[0] or "").strip() or None, (v[1] or "").strip() or None, (v[2] or "").strip()[:300] or None,
+                      num(v[3]) if v[3] not in (None, "") else None, fu[:10] or None]
+        return out
 
 
 class Scheduler:

@@ -22,7 +22,7 @@ import cf_access
 import docs_store
 from hubspot_client import HubSpot, HubSpotError
 import cadence
-from dashboards import DASHBOARDS, PAGE, adm_drill, cad_drill, sgn_drill, hsh_drill, csm_tpv_drill, csm_atx_drill, sdr_meet_drill, csm_meet_drill, sdr_ov_drill, sdr_team_drill, sdr_company_drill, sdr_effort_drill, sdr_incentive_drill, bd_ov_drill, csm_email_drill, compute, date_range, drill, email_drill
+from dashboards import DASHBOARDS, PAGE, adm_drill, cad_drill, sgn_drill, hsh_drill, csm_tpv_drill, csm_atx_drill, sdr_meet_drill, csm_meet_drill, sdr_ov_drill, sdr_team_drill, sdr_company_drill, sdr_effort_drill, sdr_incentive_drill, bd_ov_drill, csm_email_drill, csm_mcc_drill, compute, date_range, drill, email_drill
 from settings import BASE, REFRESH_CHOICES, hubspot_token, load_config, save_schedule, secret_key
 from sync import Scheduler, Store
 
@@ -466,6 +466,13 @@ def create_app(start_sync=True):
                 i["name"] = names.get(i["id"]) or f"CSM {i['id']}"
                 i["url"] = record_url("csm", i["id"], raw["meta"], g.cfg)
             return out, None
+        if dash == "csm" and str(spec.get("mcc")) == "1":  # MCC adoption: CSM records
+            out = csm_mcc_drill(raw, args, {str(k): str(v) for k, v in spec.items()}, page, g.cfg)
+            names = record_names("csm", list({i["id"] for i in out["items"]}), raw["meta"], g.cfg)
+            for i in out["items"]:
+                i["name"] = names.get(i["id"]) or f"CSM {i['id']}"
+                i["url"] = record_url("csm", i["id"], raw["meta"], g.cfg)
+            return out, None
         if dash == "csm" and str(spec.get("cmtg")) == "1":
             out = csm_meet_drill(raw, args, {str(k): str(v) for k, v in spec.items()}, page, g.cfg)
             names = record_names("sdr", list({i["id"] for i in out["items"]}), raw["meta"], g.cfg)  # contacts
@@ -569,7 +576,8 @@ def create_app(start_sync=True):
                     return jsonify(error="Meeting lists can’t be opened as a HubSpot list."), 400
                 else:  # CSM: exactly the CSM records behind the number, as a static list (no names needed)
                     sp = {str(k): str(v) for k, v in spec.items()}
-                    out = (csm_tpv_drill(raw, args, sp, 0, g.cfg) if spec.get("tpv") else
+                    out = (csm_mcc_drill(raw, args, sp, 0, g.cfg) if sp.get("mcc") == "1" else
+                           csm_tpv_drill(raw, args, sp, 0, g.cfg) if spec.get("tpv") else
                            csm_atx_drill(raw, args, sp, 0, g.cfg) if spec.get("atx") else drill(dash, raw, args, sp, 0, g.cfg))
             finally:
                 dmod.PAGE = saved
