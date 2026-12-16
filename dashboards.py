@@ -368,6 +368,31 @@ SDR_DEMO_NAMES = {"partnership kickoff & product demo: darbpay", "demo: partners
 CSM_MEETING_NAMES = {"darb: meet your client success manager"}
 
 
+# Each BD’s own demo link (meetings.hubspot.com/<user>/<link>). A meeting booked through one counts as an SDR demo: the SDR books it for the client.
+BD_DEMO_LINKS = {"wejdan-alrumi/demo-partnership-kickoff": "Wejdan Alrumi", "rayan-alhasan/demo-partnership-kickoff": "Rayan Alhasan",
+                 "shahad-alanzi/demo-partnership-kickoff": "Shahad Alanzi", "mohammed-abuzahra/demo-partnership-kickoff": "Mohammed Abuzahra",
+                 "abdulaziz-alrebaish/demo-partnership-kickoff": "Abdulaziz Alrebaish", "abdulaziz-alsherebi/demo-partnership-kickoff": "Abdulaziz Alsherebi",
+                 "fahad-abduljawad/demo-partnership-kickoff": "Fahad Abduljawad", "fahad-aljurf/demo-partnership-kickoff": "Fahad AlJurf",
+                 "altaleb-y/demo-partnership-kickoff": "Yaqoub Al Talib", "ghazy/demo-partnership-kickoff": "Ahmed Ghazy",
+                 "rowaid/demo-partnership-kickoff": "Rowaid Sindi"}
+BD_DEMO_SLUG = "demo-partnership-kickoff"
+
+
+def _bd_demo_link(meta, m):
+    """The BD whose demo link the meeting was booked through, or None. HubSpot may give the link’s slug with or without the user part."""
+    lid = m[7] if len(m) > 7 else None
+    l = (meta.get("meeting_links") or {}).get(lid or "") if lid else None
+    if not l:
+        return None
+    slug = (l.get("slug") or "").strip("/").lower()
+    if slug in BD_DEMO_LINKS:
+        return BD_DEMO_LINKS[slug]
+    if slug.rsplit("/", 1)[-1] == BD_DEMO_SLUG:
+        owner = m[5] if len(m) > 5 else None
+        return _owner_name(meta, owner) if owner else "Unknown BD"
+    return None
+
+
 _TEAMS = {}  # the configured team ids, remembered from the last compute (meta["team_ids"] is preferred)
 
 
@@ -390,6 +415,9 @@ def _meeting_link(meta, m):
     label = (l and (l["name"] or l["slug"])) or title or (f"Link {lid}" if lid else "")
     if (l and l["slug"] in AI_DEMO_SLUGS) or "ai-powered" in name:
         return "ai", label
+    bd = _bd_demo_link(meta, m)
+    if bd:  # booked through a BD’s demo link: an SDR demo everywhere (overview, team, incentive)
+        return "sdr", f"{bd} demo link"
     if name in SDR_DEMO_NAMES:
         return "sdr", title
     if name in CSM_MEETING_NAMES:
@@ -469,6 +497,9 @@ def sdr_meetings(raw, args, today, cfg):
         dstage = _bd_step(stages, mine[2]) if mine else "none"
         how = MEET_HOW.get(m[4] or "", (m[4] or "Unknown").replace("_", " ").capitalize())
         kind, link_label = _meeting_link(meta, m)
+        bdl = _bd_demo_link(meta, m)
+        if bdl:  # booked through a BD’s demo link: an SDR demo (credited to the SDR, as above)
+            kind = "sdr"
         is_sdr = booker in sdrs
         # The SDR team’s demo meetings are picked by name; they count as SDR demos once a deal was created with them
         is_sdr = kind == "sdr"
@@ -476,7 +507,7 @@ def sdr_meetings(raw, args, today, cfg):
             booker = "__rr__"
         base.append({"id": m[3][0], "mid": mid, "day": m[0], "start": m[1], "outcome": m[2] or "SCHEDULED", "how": how, "owner": owner,
                      "booker": booker, "sdr": is_sdr, "before": first is None or m[0] <= first, "has_deal": first is not None,
-                     "link": link_label, "kind": kind,
+                     "link": link_label, "kind": kind, "bdl": bdl,
                      "led": mine is not None, "first_deal": first, "dstage": dstage,
                      "dstage_label": (stages.get(mine[2] or "", {}).get("label") or "No stage") if mine else "No deal"})
     by_opts = [_opt("", "Everyone"), _opt("sdr", "SDR team"), _opt("other", "Not SDR team")] + \
@@ -959,10 +990,37 @@ def _inc_meet_group(raw, args, today, cfg):
         f.pop("tabs", None)
         f.pop("hide_tabs", None)
     M = lambda **kw: D(mtg="1", **kw)
-    return {"type": "group", "id": "incmeet", "title": "Meetings", "summary": f"{len(rows):,} meetings booked {_label(mpre, '')}.", "filters": filters,
+    meta = raw["meta"]
+    bl = [r for r in rows if r.get("bdl")]
+    od = {k: l for k, l, _ in MEET_OUT}
+
+    def outc(xs):
+        c = Counter("SCHEDULED" if r["outcome"] == "RESCHEDULED" else r["outcome"] for r in xs)
+        shown = c["COMPLETED"] + c["NO_SHOW"]
+        return {"n": len(xs), "done": c["COMPLETED"], "noshow": c["NO_SHOW"], "cancel": c["CANCELED"], "sched": c["SCHEDULED"],
+                "show": round(100 * c["COMPLETED"] / shown, 1) if shown else None, "led": sum(1 for r in xs if r["led"])}
+    by_sdr = defaultdict(list)
+    for r in bl:
+        by_sdr[r["booker"]].append(r)
+    sdr_rows = sorted(({"label": _booker_name(meta, b), **outc(xs), "drill": M(bdl="1", bks=b or "__none__")} for b, xs in by_sdr.items()), key=lambda x: -x["n"])
+    if sdr_rows:
+        sdr_rows.append({"label": "Total", "_total": True, **outc(bl)})
+    sc = lambda extra: [["label", "SDR (credited)"], ["n", "Booked", "n", {**extra}], ["done", "Completed", "n", {**extra, "out": "COMPLETED"}],
+                        ["noshow", "No show", "n", {**extra, "out": "NO_SHOW"}], ["cancel", "Canceled", "n", {**extra, "out": "CANCELED"}],
+                        ["sched", "Still scheduled", "n", {**extra, "out": "SCHEDULED"}], ["show", "Show rate", "pct"], ["led", "Deal created", "n", {**extra, "led": "1"}]]
+    direct = [
+        {"type": "bars", "title": "Booked directly through a BD demo link", "rows": [{"label": k, "value": v, "drill": M(bdl=k)} for k, v in Counter(r["bdl"] for r in bl).most_common()],
+         "headline": f"{len(bl):,} meetings booked through BD demo links" + (f"; most through {Counter(r['bdl'] for r in bl).most_common(1)[0][0]}’s link." if bl else "."),
+         "help": "Meetings booked through a BD’s own demo link (meetings.hubspot.com/<BD>/demo-partnership-kickoff). The SDR books these for the client, so each counts as an SDR demo booked."},
+        {"type": "table", "title": "BD demo link bookings by SDR", "rows": sdr_rows, "columns": sc({"bdl": "1"}),
+         "help": "Who gets the credit: the SDR who logged the meeting, else the SDR who owns the contact, else the SDR in the deal’s Contact owner field.",
+         "help_cols": {"Booked": "Meetings booked through any BD demo link, credited to this SDR.", "Show rate": "Completed ÷ (Completed + No show).",
+                       "Deal created": "A deal was created on the contact on or after the meeting was booked."}}]
+    return {"type": "group", "id": "incmeet", "title": "Meetings", "summary": f"{len(rows):,} meetings booked {_label(mpre, '')}; {len(bl):,} directly through a BD demo link.", "filters": filters,
             "blocks": [{"type": "bars", "title": "How meetings were booked", "rows": [{"label": k, "value": v, "drill": M(how=k)} for k, v in Counter(r["how"] for r in rows).most_common()]},
                        {"type": "bars", "title": "Meeting outcomes", "rows": [{"label": l, "value": n, "tone": t, "drill": M(out=k)}
-                                                                              for k, l, t in MEET_OUT for n in [sum(r["outcome"] == k for r in rows)] if n]}]}
+                                                                              for k, l, t in MEET_OUT for n in [sum(r["outcome"] == k for r in rows)] if n]},
+                       *direct]}
 
 
 def _sdr_incentive_section(raw, args, today, cfg):
@@ -1294,9 +1352,14 @@ def sdr_meet_drill(raw, args, spec, page, cfg):
         rows = [r for r in rows if r["how"] == spec["how"]]
     if spec.get("ds"):
         rows = [r for r in rows if r["dstage"] == spec["ds"]]
+    if spec.get("bdl"):  # booked through a BD demo link ("1": any)
+        rows = [r for r in rows if r.get("bdl") and spec["bdl"] in ("1", r["bdl"])]
+    if spec.get("bks"):  # BD demo link bookings credited to this SDR
+        rows = [r for r in rows if (r["booker"] or "__none__") == spec["bks"]]
     rows.sort(key=lambda r: r["day"], reverse=True)
     outs = {k: l for k, l, _ in MEET_OUT}
-    items = [{"id": r["id"], "day": r["day"], "start": r["start"] or "—", "booker": _booker_name(meta, r["booker"]), "how": r["how"], "link": r["link"] or "—",
+    items = [{"id": r["id"], "day": r["day"], "start": r["start"] or "—", "booker": _booker_name(meta, r["booker"]), "how": r["how"],
+              "link": (f"{r['bdl']} demo link" if r.get("bdl") else r["link"]) or "—",
               "sdrc": "Yes" if r["sdr"] else "No",
               "outcome": outs.get(r["outcome"], r["outcome"].capitalize()), "before": "Yes" if r["before"] else "No",
               "deal": r["first_deal"] or "No deal", "dstage": r["dstage_label"]} for r in rows]
