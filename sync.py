@@ -370,8 +370,8 @@ class Store:
                     finished("dataset")
                 if todo("em_co"):  # companies from email marketing (company Lead source), with their own TPV fields
                     try:
-                        self._em_companies(hs, data, tz, cfg, full or data.get("em_co_v") != 1, since["sdr"])
-                        data["em_co_v"] = 1
+                        self._em_companies(hs, data, tz, cfg, full or data.get("em_co_v") != 2, since["sdr"])  # v2: Account created, client status, KYB approved
+                        data["em_co_v"] = 2
                         meta["em_co_error"] = None
                     except HubSpotError as e:
                         log.error("Email marketing companies: %s", e)
@@ -773,7 +773,8 @@ class Store:
     EM_CO_SOURCES = ["Email marketing", "Hub Marketing"]
     EM_CO_PROPS = ["name", "lead_source", "hubspot_owner_id", "client_tier", "darb_first_transaction_date", "createdate",
                    "all_time_tpv", "all_time_transactions", "this_month_tpv", "this_month_transactions", "last_30_days_tpv",
-                   "this_week_tpv", "this_week_transactions", "last_week_tpv", "last_week_transactions"]
+                   "this_week_tpv", "this_week_transactions", "last_week_tpv", "last_week_transactions",
+                   "account_created", "client_status", "kyb_approved"]
 
     def _em_companies(self, hs, data, tz, cfg, full, since_ms):
         """Companies whose Lead source is Email marketing or Hub Marketing: data["em_co"][id] = {name, src, owner (company owner),
@@ -796,6 +797,8 @@ class Store:
                             "mon_tx": n(p.get("this_month_transactions")), "d30": n(p.get("last_30_days_tpv")),
                             "wk": n(p.get("this_week_tpv")), "wk_tx": n(p.get("this_week_transactions")),
                             "lwk": n(p.get("last_week_tpv")), "lwk_tx": n(p.get("last_week_transactions")),
+                            "acct": local_day(p.get("account_created"), tz), "status": (p.get("client_status") or "").strip() or None,
+                            "kyb": local_day(p.get("kyb_approved"), tz),
                             "csm": (cos.get(cid) or {}).get("csm")}
                 changed.append(cid)
         # every company with one of the sources on a full read, the changed ones otherwise (a source taken away drops out at the daily full pull)

@@ -4736,6 +4736,68 @@ def _em_co_rows(raw, args, today, cfg, active_only=True):
     return out
 
 
+KYB_STATUS_ORDER = ["ACTIVE", "PENDING", "REJECTED", "SUSPENDED", "OFFBOARDED", "Unassigned"]
+
+
+def _em_kyb_rows(raw, args, today, cfg):
+    """Email marketing companies by their own filters: Account created (kyd) and KYB status (kys, multi)."""
+    opts = date_options("Account created", all_value="", all_label="Any account created date")
+    pre = args.get("kyd", "") if args.get("kyd", "") in {o[0] for o in opts} else ""
+    rng = period(args, "kyd", pre, today, cfg) if pre else None
+    st = picked(args, "kys")
+    allc = raw.get("em_co") or {}
+    stat = lambda c: c.get("status") or "Unassigned"
+    rows = [(cid, c) for cid, c in allc.items() if c.get("acct") and in_range(c["acct"], rng) and (not st or stat(c) in st)]
+    seen = sorted({stat(c) for c in allc.values()}, key=lambda x: (KYB_STATUS_ORDER.index(x) if x in KYB_STATUS_ORDER else 99, x))
+    filters = [date_filter("kyd", "Account created", opts, pre, args),
+               {"key": "kys", "label": "KYB status", "options": [_opt("", "Every KYB status")] + [_opt(x, x.capitalize() if x.isupper() else x) for x in seen], "value": st, "multi": True}]
+    return rows, filters, pre, stat
+
+
+def _email_kyb_group(raw, args, today, cfg):
+    """KYB active: email marketing companies by Account created and KYB status (company records only)."""
+    meta = raw["meta"]
+    if raw.get("em_co_v") != 2:
+        return [{"type": "message", "text": "KYB status and Account created are read on the next pull (Pull changes now)."}]
+    rows, filters, pre, stat = _em_kyb_rows(raw, args, today, cfg)
+    K = lambda **kw: D(em="kyb", tpv="1", **kw)
+    c = Counter(stat(x) for _, x in rows)
+    when = _label(pre, "") if pre else "at any time"
+    csm = raw.get("csm") or {}
+    tiles = [{"label": "Accounts created", "value": len(rows), "tone": "hero", "drill": K(), "note": f"Account created {when}",
+              "help": "Companies with Lead source Email marketing or Hub Marketing whose Account created date is in the picked range."}]
+    for s_ in KYB_STATUS_ORDER:
+        if c[s_] or s_ in ("ACTIVE", "PENDING", "REJECTED"):
+            tiles.append({"label": s_.capitalize() if s_.isupper() else s_, "value": c[s_], "drill": K(st=s_),
+                          "tone": "ok" if s_ == "ACTIVE" else "bad" if s_ in ("REJECTED", "SUSPENDED") else None,
+                          "note": f"{_pct2(c[s_], len(rows)) or 0:g}% of accounts" if rows else ""})
+    tiles.append({"label": "Transacting", "value": sum(1 for _, x in rows if x.get("ftx")), "drill": K(tx="1"), "note": "have a First Transaction Date"})
+    crow = [{"label": x.get("name") or f"Company {cid}", "acct": x.get("acct"), "status": stat(x), "kyb": x.get("kyb") or "—", "first_tx": x.get("ftx") or "—",
+             "all": round(x.get("all") or 0), "tier": x.get("tier") or "—",
+             "csm": _owner_name(meta, (csm.get(x.get("csm") or "") or {}).get("owner")) if csm.get(x.get("csm") or "") else "—",
+             "bd": _owner_name(meta, x.get("owner")) if x.get("owner") else "—", "drill": K(cid=cid)} for cid, x in rows]
+    crow.sort(key=lambda r: (r["acct"] or ""), reverse=True)
+    if crow:
+        crow.append({"label": f"Total ({len(crow):,} companies)", "_total": True, "all": sum(r["all"] for r in crow), "acct": "", "status": "", "kyb": "", "first_tx": "",
+                     "tier": "", "csm": "", "bd": "", "drill": K()})
+    srows = []
+    for s_ in sorted(c, key=lambda x: (KYB_STATUS_ORDER.index(x) if x in KYB_STATUS_ORDER else 99, x)):
+        xs = [x for _, x in rows if stat(x) == s_]
+        srows.append({"label": s_, "n": len(xs), "tx": sum(1 for x in xs if x.get("ftx")), "all": round(sum(x.get("all") or 0 for x in xs)), "drill": K(st=s_)})
+    return [{"type": "group", "id": "emkyb", "title": "KYB active", "fold": "Show more", "filters": filters,
+             "summary": f"{len(rows):,} email marketing companies created an account {when}; {c['ACTIVE']:,} are KYB active.",
+             "blocks": [
+        {"type": "tiles", "tiles": tiles},
+        {"type": "table", "title": "By KYB status", "compact": True, "rows": srows,
+         "help_cols": {"Transacting": "Companies with a First Transaction Date."},
+         "columns": [["label", "KYB status"], ["n", "Companies", "n", {}], ["tx", "Transacting", "n", {"tx": "1"}], ["all", "All-time TPV", "sar", {}]]},
+        {"type": "table", "title": "Companies", "rows": crow,
+         "headline": f"{len(rows):,} companies, newest account first." if rows else "No companies match.",
+         "help": "One row per company (company record). KYB status is the company’s KYB Status (Client Status). CSM: owner of the company’s CSM record. BD: the company owner.",
+         "columns": [["label", "Company"], ["acct", "Account created"], ["status", "KYB status"], ["kyb", "KYB approved"], ["first_tx", "First transaction"],
+                     ["all", "All-time TPV", "sar", {}], ["tier", "Client tier"], ["csm", "CSM"], ["bd", "BD"]]}]}]
+
+
 def _email_tpv_blocks(raw, enr, args, today, cfg):
     """TPV of the companies that came from email marketing, from the company records only. Own filter: First transaction date."""
     meta = raw["meta"]
@@ -4921,6 +4983,7 @@ def _email_blocks(raw, args, today, cfg):
     else:
         out.append(_em_empty("emds", "Performance by Data Set type", f))
     # 3. TPV and 4. Email performance (their own filters)
+    out += _email_kyb_group(raw, args, today, cfg)
     out += _email_tpv_blocks(raw, None, args, today, cfg)
     out.append(_email_perf_group(raw, args, today, cfg))
     # 5. Sending domains
@@ -5328,8 +5391,15 @@ def email_drill(raw, args, spec, page, cfg):
     meta, mkt = raw["meta"], raw.get("mkt", {})
     enr = _enrollments(raw, emails)
     em = spec.get("em", "enrolled")
-    if em == "tpv":  # the email marketing companies (company records) behind a TPV number
-        rows = _em_co_rows(raw, args, today, cfg)
+    if em in ("tpv", "kyb"):  # the email marketing companies (company records) behind a TPV or KYB number
+        if em == "kyb":
+            rows, _, _, stat = _em_kyb_rows(raw, args, today, cfg)
+            if spec.get("st"):
+                rows = [x for x in rows if stat(x[1]) == spec["st"]]
+            if spec.get("tx") == "1":
+                rows = [x for x in rows if x[1].get("ftx")]
+        else:
+            rows = _em_co_rows(raw, args, today, cfg)
         if spec.get("cid"):
             rows = [x for x in rows if x[0] == spec["cid"]]
         if spec.get("src"):
@@ -5342,13 +5412,14 @@ def email_drill(raw, args, spec, page, cfg):
                   "wk": sar(c.get("wk")), "wk_tx": f"{round(c.get('wk_tx') or 0):,}", "lwk": sar(c.get("lwk")), "lwk_tx": f"{round(c.get('lwk_tx') or 0):,}",
                   "all": sar(c.get("all")), "mon": sar(c.get("mon")), "first_tx": c.get("ftx") or "—", "tier": c.get("tier") or "—",
                   "csm": _owner_name(meta, (csm.get(c.get("csm") or "") or {}).get("owner")) if csm.get(c.get("csm") or "") else "—",
-                  "bd": _owner_name(meta, c.get("owner")) if c.get("owner") else "—", "src": c.get("src") or "—"} for cid, c in rows]
+                  "bd": _owner_name(meta, c.get("owner")) if c.get("owner") else "—", "src": c.get("src") or "—",
+                  "acct": c.get("acct") or "—", "status": c.get("status") or "Unassigned", "kyb": c.get("kyb") or "—"} for cid, c in rows]
         start = max(0, page) * PAGE
         return {"total": len(items), "page": page, "pages": (len(items) + PAGE - 1) // PAGE, "items": items[start:start + PAGE], "sorted": True,
                 "named": True, "co": True, "note": "One row per company, highest weekly TPV first.",
                 "columns": [["wk", "TPV this week"], ["wk_tx", "Transactions this week"], ["lwk", "TPV last week"], ["lwk_tx", "Transactions last week"],
                             ["all", "All-time TPV"], ["mon", "TPV this month"], ["first_tx", "First transaction"], ["tier", "Client tier"], ["csm", "CSM"], ["bd", "BD"],
-                            ["src", "Lead source"]]}
+                            ["src", "Lead source"]] + ([["acct", "Account created"], ["status", "KYB status"], ["kyb", "KYB approved"]] if em == "kyb" else [])}
     if spec.get("dst"):  # one Data Set type
         dsm = raw.get("dataset") or {}
         enr = {k: e for k, e in enr.items() if dsm.get(e["contact"] or "", "No Data Set type") == spec["dst"]}
