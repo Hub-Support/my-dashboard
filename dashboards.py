@@ -4734,13 +4734,16 @@ def _email_blocks(raw, emails, rng, sq, enr=None):
     enr = enr if enr is not None else _enrollments(raw, emails)
     sent_by_seq = Counter(v[1] for _, v in emails if v[2] == "SENT")
     t = _seq_stats(list(enr.values()), sum(sent_by_seq.values()))
-    insights = [{"label": "Total enrollments", "value": t["enrolled"], "note": f"{t['enrolled']:,} contacts", "tone": "hero", "drill": D(em="enrolled")},
-                {"label": "Reply rate", "value": t["reply_rate"], "fmt": "pct", "note": f"{t['replies']:,} replies", "tone": "ok", "drill": D(em="replied")},
-                {"label": "No response", "value": t["noresp_rate"], "fmt": "pct", "note": f"{t['noresp']:,} no response", "tone": "warn", "drill": D(em="noresp")}]
-    engagement = [{"label": "Open rate", "value": t["open_rate"], "fmt": "pct", "note": f"{t['opens']:,} opens", "drill": D(em="opened")},
-                  {"label": "Click rate", "value": t["click_rate"], "fmt": "pct", "note": f"{t['clicks']:,} clicks", "drill": D(em="clicked")},
-                  {"label": "Bounce rate", "value": t["bounce_rate"], "fmt": "pct", "note": f"{t['bounced']:,} bounced", "tone": "bad", "drill": D(em="bounced")},
-                  {"label": "Unsubscribe rate", "value": t["unsub_rate"], "fmt": "pct", "note": f"{t['unsubs']:,} unsubscribes", "tone": "warn", "drill": D(em="unsub")}]
+    of = lambda k: f"{t[k]:,}% of enrollments" if t[k] is not None else ""
+    insights = [{"label": "Total enrollments", "value": t["enrolled"], "note": f"{len({e['contact'] or w for (_, w), e in enr.items()}):,} different people · {t['sent']:,} emails sent",
+                 "tone": "hero", "drill": D(em="enrolled"), "help": "People put into the sequences; someone in two sequences counts twice."},
+                {"label": "Replied", "value": t["replies"], "note": of("reply_rate"), "tone": "ok", "drill": D(em="replied")},
+                {"label": "No response", "value": t["noresp"], "note": of("noresp_rate"), "tone": "warn", "drill": D(em="noresp"),
+                 "help": "No reply, no bounce and no unsubscribe (opening or clicking still counts as no response)."}]
+    engagement = [{"label": "Opened", "value": t["opens"], "note": of("open_rate"), "drill": D(em="opened"), "help": "Enrollments that opened at least one email."},
+                  {"label": "Clicked", "value": t["clicks"], "note": of("click_rate"), "drill": D(em="clicked"), "help": "Enrollments that clicked a link at least once."},
+                  {"label": "Bounced", "value": t["bounced"], "note": of("bounce_rate"), "tone": "bad", "drill": D(em="bounced"), "help": "Enrollments with at least one bounced email."},
+                  {"label": "Unsubscribed", "value": t["unsubs"], "note": of("unsub_rate"), "tone": "warn", "drill": D(em="unsub"), "help": "Enrollments whose contact opted out of email."}]
     by_seq = defaultdict(list)
     for (sid, _), e in enr.items():
         by_seq[sid].append(e)
