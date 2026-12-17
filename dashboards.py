@@ -4858,7 +4858,8 @@ def _email_blocks(raw, emails, rng, sq, enr=None, ctx=None):
     allv_ = [v for _, v in emails]
     step_agg = _agg(allv_, lambda v: (v[1], v[9] if len(v) > 9 else ""), optout=lambda c: raw.get("mkt", {}).get(c, {}).get("optout11"))
     tpl_rows = _template_rows(raw, emails, step_agg)
-    daily = _daily_blocks(raw, emails)
+    allv0 = [v for _, v in emails]
+    daily = ([_email_perf_group(raw, *ctx)] if ctx else []) + _domain_blocks(raw, allv0) + _user_blocks(raw, allv0)
     return warn + [
         {"type": "tiles", "title": "Insights", "tiles": insights},
         {"type": "tiles", "title": "Email engagement", "tiles": engagement},
@@ -4931,6 +4932,98 @@ def _merge(parts):
         for k in ("who", "open_who", "reply_who", "unsub", "days"):
             m[k] |= a[k]
     return m
+
+
+EP_VIEWS = [("", "Auto (by the date picked)"), ("day", "Day by day"), ("week", "Week over week"), ("month", "Month over month")]
+
+
+def _email_perf_group(raw, args, today, cfg):
+    """Email performance: the daily-performance tiles with the emails per day / week / month, with its own filters
+    (sent date, template, view). Auto view: a week or less shows each day, up to ~2 months shows weeks, longer shows months."""
+    allm = _marketing_emails(raw)
+    opts = date_options("Sent", all_value="", all_label="All time")
+    pre = args.get("epdate", "this_month") if args.get("epdate", "this_month") in {o[0] for o in opts} else "this_month"
+    rng = period(args, "epdate", pre, today, cfg) if pre else None
+    tpls = Counter(v[9] for v in allm.values() if len(v) > 9 and v[9])
+    tpl = picked(args, "eptpl")
+    view = args.get("epby") if args.get("epby") in dict(EP_VIEWS) else ""
+    vals = [v for v in allm.values() if in_range(v[0], rng) and (not tpl or (len(v) > 9 and v[9] in tpl))]
+    filters = [date_filter("epdate", "Sent date", opts, pre, args),
+               {"key": "eptpl", "label": "Template", "options": [_opt("", "All templates")] + sorted((_opt(t, _tpl_name(raw, t)) for t in tpls), key=lambda o: o[1].lower()),
+                "value": tpl, "multi": True},
+               {"key": "epby", "label": "View", "options": [list(x) for x in EP_VIEWS], "value": view}]
+    if vals:
+        first, last = (rng[0], min(rng[1] - timedelta(days=1), today)) if rng else (date.fromisoformat(min(v[0] for v in vals)), today)
+    else:
+        first = last = today
+    span = (last - first).days + 1
+    gran = view or ("day" if span <= 7 else "week" if span <= 62 else "month")
+    def bucket(day):
+        d0 = date.fromisoformat(day) if isinstance(day, str) else day
+        if gran == "day":
+            return d0.isoformat()
+        if gran == "week":
+            return (d0 - timedelta(days=(d0.weekday() + 1) % 7)).isoformat()  # weeks start Sunday
+        return d0.isoformat()[:7]
+    first_step = {}
+    for v in vals:  # the template that went out first in each sequence is its step 1
+        t = v[9] if len(v) > 9 else ""
+        if v[1] not in first_step or (v[0], t) < first_step[v[1]]:
+            first_step[v[1]] = (v[0], t)
+    step1 = {sid: t for sid, (_, t) in first_step.items()}
+    groups = _agg(vals, lambda v: bucket(v[0]), step1=step1)
+    keys, d = set(), first  # every period in the range, even with no emails
+    while d <= last and len(keys) < 800:
+        keys.add(bucket(d))
+        d += timedelta(days=1)
+    empty = {"att": 0, "sent": 0, "bounced": 0, "failed": 0, "opened": 0, "clicked": 0, "replied": 0, "new": 0,
+             "who": set(), "open_who": set(), "reply_who": set(), "unsub": set(), "days": set()}
+    total = _merge(groups.values()) if groups else empty
+    name = {"day": "Day", "week": "Week", "month": "Month"}[gran]
+
+    def lab(k):
+        if gran == "day":
+            return f"{date.fromisoformat(k).strftime('%a')} {k}"
+        if gran == "week":
+            return f"Week of {k}"
+        return date.fromisoformat(k + "-01").strftime("%b %Y")
+
+    def row(label, a):
+        n = a["sent"]
+        return {"label": label, "sent": n, "new": a["new"], "reached": len(a["who"]), "opened": a["opened"], "open_rate": _pct2(a["opened"], n),
+                "clicked": a["clicked"], "click_rate": _pct2(a["clicked"], n), "replied": a["replied"], "reply_rate": _pct2(a["replied"], n),
+                "bounced": a["bounced"], "bounce_rate": _pct2(a["bounced"], a["att"]), "drill": None}
+    rows = [row(lab(k), groups.get(k, empty)) for k in sorted(keys | set(groups), reverse=True)]
+    tot = row("Total", total)
+    per_day = Counter(v[0] for v in vals if v[2] == "SENT")
+    active = len(per_day)
+    avg = round(tot["sent"] / active) if active else 0
+    busiest_day, busiest_n = max(per_day.items(), key=lambda kv: kv[1]) if per_day else ("—", 0)
+    k = lambda x: round(1000 * x / tot["sent"], 1) if tot["sent"] else None
+    tiles = [{"label": "Emails sent", "value": tot["sent"], "tone": "hero", "note": f"{avg:,} a day on average over {active:,} sending days"},
+             {"label": "Busiest day", "value": busiest_n, "note": f"Emails sent on {busiest_day}"},
+             {"label": "Replies per 1,000 emails", "value": k(tot["replied"]), "note": f"{tot['replied']:,} emails replied to", "tone": "ok"},
+             {"label": "Opens per 1,000 emails", "value": k(tot["opened"]), "note": f"{tot['opened']:,} emails opened"},
+             {"label": "Clicks per 1,000 emails", "value": k(tot["clicked"]), "note": f"{tot['clicked']:,} emails clicked"},
+             {"label": "Bounces per 1,000 emails", "value": round(1000 * tot["bounced"] / max(1, tot["sent"] + tot["bounced"]), 1), "note": f"{tot['bounced']:,} bounced", "tone": "bad"}]
+    chart = [{"label": r["label"].replace("Week of ", "wk "), "parts": [r["sent"], r["bounced"]], "total": r["sent"] + r["bounced"], "drill": None} for r in reversed(rows)][-60:]
+    rows.append({**tot, "_total": True})
+    return {"type": "group", "id": "emperf", "title": "Email performance", "filters": filters, "fold": "Show more",
+            "summary": f"{tot['sent']:,} emails sent {_label(pre, '') if pre else 'in all'}: {tot['opened']:,} opened, {tot['clicked']:,} clicked, {tot['replied']:,} replied, {tot['bounced']:,} bounced. "
+                       f"Shown {name.lower()} by {name.lower()}.",
+            "blocks": [
+        {"type": "tiles", "tiles": tiles},
+        {"type": "stack", "title": f"Emails per {name.lower()}", "legend": [("SENT", "Sent", "ok"), ("BOUNCED", "Bounced", "bad")], "rows": chart},
+        {"type": "table", "title": f"Performance {name.lower()} by {name.lower()} (rates per email)", "compact": True,
+         "help_cols": {"Open rate": "Sent emails opened at least once ÷ sent emails (per email, not per person).",
+                       "Click rate": "Sent emails clicked at least once ÷ sent emails (per email).",
+                       "Reply rate": "Sent emails that got a reply ÷ sent emails (per email).",
+                       "Bounce rate": "Bounced emails ÷ emails attempted (per email).", "Opened": "Sent emails opened at least once.",
+                       "Clicked": "Sent emails clicked at least once.", "Replied": "Sent emails that got a reply.", "Bounced": "Emails that bounced.",
+                       name: "Riyadh time; weeks run Sunday to Saturday."},
+         "columns": [["label", name], ["sent", "Emails sent", "n"], ["new", "New enrollments (step 1)", "n"], ["reached", "People reached", "n"],
+                     ["opened", "Opened", "n"], ["open_rate", "Open rate", "pct"], ["clicked", "Clicked", "n"], ["click_rate", "Click rate", "pct"],
+                     ["replied", "Replied", "n"], ["reply_rate", "Reply rate", "pct"], ["bounced", "Bounced", "n"], ["bounce_rate", "Bounce rate", "pct"]], "rows": rows}]}
 
 
 def _daily_blocks(raw, emails):
