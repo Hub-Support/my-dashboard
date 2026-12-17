@@ -4828,7 +4828,7 @@ def _email_blocks(raw, emails, rng, sq, enr=None, ctx=None):
     enr = enr if enr is not None else _enrollments(raw, emails)
     sent_by_seq = Counter(v[1] for _, v in emails if v[2] == "SENT")
     t = _seq_stats(list(enr.values()), sum(sent_by_seq.values()))
-    of = lambda k: f"{t[k]:,}% of enrollments" if t[k] is not None else ""
+    of = lambda k: f"{t[k]:g}% of enrollments" if t[k] is not None else ""
     insights = [{"label": "Total enrollments", "value": t["enrolled"], "note": f"{len({e['contact'] or w for (_, w), e in enr.items()}):,} different people · {t['sent']:,} emails sent",
                  "tone": "hero", "drill": D(em="enrolled"), "help": "People put into the sequences; someone in two sequences counts twice."},
                 {"label": "Replied", "value": t["replies"], "note": of("reply_rate"), "tone": "ok", "drill": D(em="replied")},
@@ -4859,22 +4859,77 @@ def _email_blocks(raw, emails, rng, sq, enr=None, ctx=None):
     step_agg = _agg(allv_, lambda v: (v[1], v[9] if len(v) > 9 else ""), optout=lambda c: raw.get("mkt", {}).get(c, {}).get("optout11"))
     tpl_rows = _template_rows(raw, emails, step_agg)
     allv0 = [v for _, v in emails]
-    daily = ([_email_perf_group(raw, *ctx)] if ctx else []) + _domain_blocks(raw, allv0) + _user_blocks(raw, allv0)
-    return warn + [
-        {"type": "tiles", "title": "Insights", "tiles": insights},
-        {"type": "tiles", "title": "Email engagement", "tiles": engagement},
-    ] + _email_dataset_block(raw, enr) + _email_tpv_blocks(raw, enr, *(ctx or ({}, date.today(), {}))) + daily + [
-        {"type": "table", "title": "Insights by sequence", "compact": True, "columns": cols1, "rows": rows},
-        {"type": "table", "title": "Email engagement by sequence", "compact": True, "columns": cols2, "rows": rows},
-    ] + _template_summary(raw, emails, step_agg) + [
+    grp = lambda gid, title, summary, tl, blocks: {"type": "group", "id": gid, "title": title, "summary": summary, "fold": "Show more",
+                                                   "blocks": [{"type": "tiles", "tiles": tl}] + [b for b in blocks if b]}
+    out = [grp("emseq", "Sequence results",
+               f"{t['enrolled']:,} enrollments: {t['replies']:,} replied, {t['opens']:,} opened, {t['clicks']:,} clicked, {t['bounced']:,} bounced.",
+               insights + engagement,
+               [{"type": "table", "title": "Insights by sequence", "compact": True, "columns": cols1, "rows": rows},
+                {"type": "table", "title": "Email engagement by sequence", "compact": True, "columns": cols2, "rows": rows}])]
+    # Data Set type
+    dsb = _email_dataset_block(raw, enr)
+    if dsb and dsb[0]["type"] == "table":
+        drows = [r for r in dsb[0]["rows"] if not r.get("_total")]
+        typed = [r for r in drows if r["label"] != "No Data Set type"]
+        best = max((r for r in typed if r["n"] >= 50), key=lambda r: r["reply_rate"] or 0, default=None)
+        bdeal = max((r for r in typed if r["n"] >= 50), key=lambda r: r["deal_rate"] or 0, default=None)
+        n_typed = sum(r["n"] for r in typed)
+        out.append(grp("emds", "Performance by Data Set type",
+                       f"{n_typed:,} of {t['enrolled']:,} enrollments have a Data Set type, across {len(typed):,} types.",
+                       [{"label": "Enrollments with a Data Set type", "value": n_typed, "tone": "hero", "note": f"{len(typed):,} types"},
+                        {"label": "Best reply rate", "value": best["reply_rate"] if best else None, "fmt": "pct", "tone": "ok",
+                         "note": f"{best['label']} ({best['replied']:,} replied)" if best else "", "drill": best["drill"] | {"em": "replied"} if best else None},
+                        {"label": "Best deal rate", "value": bdeal["deal_rate"] if bdeal else None, "fmt": "pct",
+                         "note": f"{bdeal['label']} ({bdeal['deals']:,} deals)" if bdeal else "", "drill": bdeal["drill"] | {"em": "deal"} if bdeal else None},
+                        {"label": "Deals", "value": sum(r["deals"] for r in typed), "drill": D(em="deal"), "note": "from enrollments with a Data Set type"}],
+                       dsb))
+    else:
+        out += dsb
+    out += _email_tpv_blocks(raw, enr, *(ctx or ({}, date.today(), {})))
+    if ctx:
+        out.append(_email_perf_group(raw, *ctx))
+    # sending domains
+    dom = _domain_blocks(raw, allv0)
+    if dom:
+        drows = dom[-1]["rows"]
+        att, dl, bo = sum(r["sending"] for r in drows), sum(r["delivered"] for r in drows), sum(r["bounced"] for r in drows)
+        worst = max(drows, key=lambda r: r["bounce_rate"] or 0)
+        out.append(grp("emdom", "Sending domains", f"{len(drows):,} sending domains sent {att:,} emails; {_pct2(dl, att) or 0}% delivered.",
+                       [{"label": "Sending domains", "value": len(drows), "tone": "hero"}, {"label": "Emails attempted", "value": att},
+                        {"label": "Delivery rate", "value": _pct2(dl, att), "fmt": "pct", "tone": "ok", "note": f"{dl:,} delivered"},
+                        {"label": "Bounce rate", "value": _pct2(bo, att), "fmt": "pct", "tone": "bad", "note": f"Highest: {worst['label']} ({worst['bounce_rate']}%)"}],
+                       dom))
+    # users
+    usr = _user_blocks(raw, allv0)
+    if usr:
+        urows = usr[0]["rows"]
+        tot = next(r for r in urows if r.get("_total"))
+        top = next((r for r in urows if not r.get("_total")), None)
+        out.append(grp("emusr", "Performance by user", f"{len(urows) - 1:,} users sent {tot['sending']:,} emails to {tot['unique']:,} contacts.",
+                       [{"label": "Users sending", "value": len(urows) - 1, "tone": "hero", "note": f"Most: {top['label']}" if top else ""},
+                        {"label": "Unique contacts", "value": tot["unique"]}, {"label": "Open rate", "value": tot["open_rate"], "fmt": "pct"},
+                        {"label": "Reply rate", "value": tot["reply_rate"], "fmt": "pct", "tone": "ok"},
+                        {"label": "Unsubscribe rate", "value": tot["unsub_rate"], "fmt": "pct", "tone": "warn"}],
+                       usr))
+    # templates
+    tsum = _template_summary(raw, emails, step_agg)
+    trows = (tsum[-1]["rows"] if tsum else [])
+    big = [r for r in trows if r["sent"] >= 50] or trows
+    bo_ = max(big, key=lambda r: r["open_rate"] or 0, default=None)
+    br_ = max(big, key=lambda r: r["reply_rate"] or 0, default=None)
+    out.append(grp("emtpl", "Templates", f"{len(trows):,} templates used across {len(rows) - 1:,} sequences.",
+                   [{"label": "Templates used", "value": len(trows), "tone": "hero"},
+                    {"label": "Best open rate", "value": bo_["open_rate"] if bo_ else None, "fmt": "pct", "note": bo_["label"][:60] if bo_ else ""},
+                    {"label": "Best reply rate", "value": br_["reply_rate"] if br_ else None, "fmt": "pct", "tone": "ok", "note": br_["label"][:60] if br_ else ""}],
+                   tsum + [
         {"type": "table", "title": "By template (each sequence step)", "compact": True, "help_cols": {"Open rate": "Sent emails opened at least once ÷ sent emails (per email, not per person).",
                        "Click rate": "Sent emails clicked at least once ÷ sent emails (per email).",
                        "Reply rate": "Sent emails that got a reply ÷ sent emails (per email).",
                        "Bounce rate": "Bounced emails ÷ emails attempted (per email)."}, "columns": [
             ["label", "Sequence"], ["step", "Step", "n"], ["template", "Template (subject)"], ["sent", "Emails sent", "n"],
             ["open_rate", "Open rate", "pct"], ["click_rate", "Click rate", "pct"], ["reply_rate", "Reply rate", "pct"], ["bounce_rate", "Bounce rate", "pct"],
-            ["dropoff", "Drop-off from previous step", "pct"]], "rows": tpl_rows},
-    ]
+            ["dropoff", "Drop-off from previous step", "pct"]], "rows": tpl_rows}]))
+    return warn + out
 
 
 def _who(v):
