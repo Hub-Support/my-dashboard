@@ -4518,10 +4518,31 @@ def _seq_name(meta, sid):
     return meta.get("seq_names", {}).get(sid) or (f"Sequence {sid}" if sid else "No sequence")
 
 
+def _not_marketing_seqs(raw):
+    """Sequences that aren’t email marketing: CSM sequences (“CSM - …”), anything named “cadence”, and the activation cadences’ sequences."""
+    import cadence
+    meta = raw["meta"]
+    names = meta.get("seq_names") or {}
+    out = {sid for sid, n in names.items() if (n or "").strip().lower().startswith("csm") or "cadence" in (n or "").lower() or "candence" in (n or "").lower()}
+    try:
+        for ids in cadence.effective_sequences(cadence.load_settings(), names).values():
+            out |= {str(i) for i in ids}
+    except Exception:  # the cadence setup is optional
+        pass
+    return out
+
+
+def _marketing_emails(raw):
+    """The sequence emails that are email marketing: not CSM or cadence sequences, and not sent from the main domain (darbpay.com)."""
+    skip = _not_marketing_seqs(raw)
+    return {k: v for k, v in (raw.get("seq_emails") or {}).items()
+            if v[1] not in skip and not (len(v) > 10 and v[10] == MAIN_DOMAIN)}
+
+
 def filter_email(raw, args, today, cfg):
     """Sequence emails matching the Email filters (activity date, sequence, sender). Returns (emails, filters)."""
     meta = raw["meta"]
-    allm = raw.get("seq_emails", {})
+    allm = _marketing_emails(raw)
     date_opts = date_options("Sent", all_value="", all_label="All email dates (all time)")
     when = args.get("emdate", "") if args.get("emdate", "") in {o[0] for o in date_opts} else ""
     rng = period(args, "emdate", when, today, cfg)
@@ -4534,8 +4555,7 @@ def filter_email(raw, args, today, cfg):
     tpl_opts = [_opt("", "All templates")] + sorted((_opt(t, _tpl_name(raw, t)) for t in tpls), key=lambda o: o[1].lower())
     tpl = picked(args, "emtpl")
     doms = Counter(v[10] for v in allm.values() if len(v) > 10 and v[10])
-    dom_opts = [_opt("", "All sending domains"), _opt("__other__", f"Non-{MAIN_DOMAIN} domains only"), _opt(MAIN_DOMAIN, f"{MAIN_DOMAIN} only")] + \
-               [_opt(d, d) for d, _ in doms.most_common() if d != MAIN_DOMAIN]
+    dom_opts = [_opt("", "All sending domains")] + [_opt(d, d) for d, _ in doms.most_common() if d != MAIN_DOMAIN]
     dom = picked(args, "emdomain")
     filters = [date_filter("emdate", "Email activity date", date_opts, when, args, tabs=["email"]),
                {"key": "emseq", "label": "Sequence", "options": seq_opts, "value": sq, "multi": True, "tabs": ["email"]},
@@ -4813,7 +4833,7 @@ def _domain_blocks(raw, allv):
     rows = []
     for d, a in sorted(agg.items(), key=lambda kv: -kv[1]["att"]):
         uniq = len(a["who"])
-        rows.append({"label": d, "type": "Main domain" if d == MAIN_DOMAIN else ("—" if d == "Unknown domain" else "Secondary domain"),
+        rows.append({"label": d,
                      "sending": a["att"], "delivered": a["sent"], "delivery_rate": _pct2(a["sent"], a["att"]), "bounced": a["bounced"],
                      "bounce_rate": _pct2(a["bounced"], a["att"]), "failed": a["failed"], "unique": uniq, "open_rate": _pct2(len(a["open_who"]), uniq),
                      "reply_rate": _pct2(len(a["reply_who"]), uniq), "unsub_rate": _pct2(len(a["unsub"]), uniq), "drill": None})
@@ -4823,12 +4843,11 @@ def _domain_blocks(raw, allv):
         {"type": "bars", "title": "Bounce rate by domain", "fmt": "pct", "tone": "bad",
          "rows": [{"label": r["label"], "value": r["bounce_rate"] or 0, "drill": None} for r in sorted(rows, key=lambda r: -(r["bounce_rate"] or 0))]},
         {"type": "table", "title": "By sending domain", "compact": True,
-         "help_cols": {"Type": "Main domain (darbpay.com) or a secondary sending domain.",
-                       "Open rate": "Distinct contacts who opened an email from this domain ÷ unique contacts it emailed.",
+         "help_cols": {"Open rate": "Distinct contacts who opened an email from this domain ÷ unique contacts it emailed.",
                        "Reply rate": "Distinct contacts who replied ÷ unique contacts the domain emailed.",
                        "Unsubscribe rate": "Contacts now opted out of one-to-one email ÷ unique contacts the domain emailed.",
                        "Unique contacts": "Distinct recipients the domain emailed."}, "columns": [
-            ["label", "Sending domain"], ["type", "Type"], ["sending", "Sending", "n"], ["delivered", "Delivered", "n"], ["delivery_rate", "Delivery rate", "pct"],
+            ["label", "Sending domain"], ["sending", "Sending", "n"], ["delivered", "Delivered", "n"], ["delivery_rate", "Delivery rate", "pct"],
             ["bounced", "Bounced", "n"], ["bounce_rate", "Bounce rate", "pct"], ["failed", "Failed", "n"], ["unique", "Unique contacts", "n"],
             ["open_rate", "Open rate", "pct"], ["reply_rate", "Reply rate", "pct"], ["unsub_rate", "Unsubscribe rate", "pct"]], "rows": rows},
     ]
@@ -4872,7 +4891,7 @@ def _user_blocks(raw, allv):
             ["unique", "Unique contacts", "nbar"],
             ["open_rate", "Open rate", "pbar"], ["opens", "Opens", "n"],
             ["replies", "Replies", "nbar"], ["reply_rate", "Reply rate", "pct"],
-            ["unsubs", "Unsubscribes", "nbar"], ["unsub_rate", "Unsubscribe rate", "pct"], ["per_day", "Delivered per day", "n"]],
+            ["unsubs", "Unsubscribes", "nbar"], ["unsub_rate", "Unsubscribe rate", "pct"]],
          "rows": rows + [total_row]},
     ]
 
