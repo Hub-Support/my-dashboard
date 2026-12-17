@@ -4634,6 +4634,78 @@ def _enrollments(raw, emails):
     return out
 
 
+def _email_tpv_links(raw, enr):
+    """Email-marketing contacts that became CSM accounts: [(sequence, contact, CSM record id, record, TPV record, first email day)].
+    An account counts when its contact got the sequence’s first email on or before the account’s first transaction (or it hasn’t transacted yet)."""
+    acc_of = defaultdict(set)
+    for rid, cids in (raw.get("csm_contacts") or {}).items():
+        for c in cids or []:
+            acc_of[c].add(rid)
+    csm, tpvr = raw.get("csm") or {}, ((raw.get("tpv") or {}).get("records") or {})
+    out, seen = [], set()
+    for (sid, _), e in enr.items():
+        c = e["contact"]
+        for rid in acc_of.get(c or "", ()):
+            r = csm.get(rid)
+            if not r or (sid, rid) in seen:
+                continue
+            if r.get("first_tx") and e["first"] > r["first_tx"]:
+                continue  # already transacting before the email: not from email marketing
+            seen.add((sid, rid))
+            out.append((sid, c, rid, r, tpvr.get(rid) or {}, e["first"]))
+    return out
+
+
+def _email_tpv_blocks(raw, enr):
+    """TPV of the email-marketing leads that became active CSM accounts."""
+    meta = raw["meta"]
+    links = _email_tpv_links(raw, enr)
+    contacts = {e["contact"] for e in enr.values() if e["contact"]}
+
+    def stats(ls):
+        accs = {}
+        for sid, c, rid, r, t, _ in ls:
+            accs[rid] = (r, t)
+        active = {k: v for k, v in accs.items() if v[0].get("first_tx")}
+        return {"acc": len(accs), "active": len(active),
+                "all": round(sum((t.get("all") or 0) for _, t in active.values())),
+                "d30": round(sum((t.get("d30") or 0) for _, t in active.values())),
+                "mon": round(sum(((t.get("month") or {}).get("this") or 0) for _, t in active.values())),
+                "tx": round(sum((t.get("all_tx") or 0) for _, t in active.values()))}
+    t = stats(links)
+    T = lambda **kw: D(em="tpv", **kw)
+    by_seq = defaultdict(list)
+    for x in links:
+        by_seq[x[0]].append(x)
+    enr_by_seq = Counter(sid for (sid, _), e in enr.items() if e["contact"])
+    rows = []
+    for sid, ls in sorted(by_seq.items(), key=lambda kv: -stats(kv[1])["all"]):
+        st = stats(ls)
+        rows.append({"label": _seq_name(meta, sid), "enrolled": enr_by_seq[sid], **st,
+                     "conv": _pct2(st["active"], enr_by_seq[sid]), "drill": T(emseq_row=sid)})
+    if rows:
+        rows.append({"label": "All sequences", "_total": True, "enrolled": len(contacts), **t, "conv": _pct2(t["active"], len(contacts))})
+    if not raw.get("csm"):
+        return [{"type": "message", "text": "TPV needs the CSM dashboard’s data, which isn’t pulled yet."}]
+    return [
+        {"type": "tiles", "title": "TPV from email marketing leads", "tiles": [
+            {"label": "Became CSM accounts", "value": t["acc"], "drill": T(), "note": f"of {len(contacts):,} contacts emailed",
+             "help": "Contacts emailed by these marketing sequences whose CSM account exists, where the first sequence email came on or before the account’s first transaction."},
+            {"label": "Active (transacting)", "value": t["active"], "tone": "ok", "drill": T(act="1"), "note": f"{_pct2(t['active'], len(contacts)) or 0}% of contacts emailed",
+             "help": "Of those accounts, the ones with a First transaction date."},
+            {"label": "All-time TPV", "value": t["all"], "fmt": "sar", "tone": "hero", "drill": T(act="1"), "note": f"{t['tx']:,} transactions",
+             "help": "All Time TPV of the active accounts (from their CSM records)."},
+            {"label": "TPV this month", "value": t["mon"], "fmt": "sar", "drill": T(act="1"), "help": "This Month TPV of the active accounts."},
+            {"label": "TPV last 30 days", "value": t["d30"], "fmt": "sar", "drill": T(act="1"), "help": "Last 30 Days TPV of the active accounts."}]},
+        {"type": "table", "title": "TPV by sequence", "compact": True, "rows": rows,
+         "help": "An account reached by several sequences counts under each of them; the total counts it once.",
+         "help_cols": {"Contacts emailed": "Contacts enrolled in the sequence (with a contact record).", "Active": "Accounts with a First transaction date.",
+                       "Activation rate": "Active accounts ÷ contacts emailed."},
+         "columns": [["label", "Sequence"], ["enrolled", "Contacts emailed", "n"], ["acc", "Became CSM accounts", "n", {}], ["active", "Active", "n", {"act": "1"}],
+                     ["conv", "Activation rate", "pct"], ["all", "All-time TPV", "sar", {"act": "1"}], ["mon", "TPV this month", "sar", {"act": "1"}],
+                     ["d30", "TPV last 30 days", "sar", {"act": "1"}], ["tx", "Transactions", "n", {"act": "1"}]]}]
+
+
 def _pct2(part, whole):
     return round(100 * part / whole, 2) if whole else None
 
@@ -4693,7 +4765,7 @@ def _email_blocks(raw, emails, rng, sq, enr=None):
     return warn + [
         {"type": "tiles", "title": "Insights", "tiles": insights},
         {"type": "tiles", "title": "Email engagement", "tiles": engagement},
-    ] + daily + [
+    ] + _email_tpv_blocks(raw, enr) + daily + [
         {"type": "table", "title": "Insights by sequence", "compact": True, "columns": cols1, "rows": rows},
         {"type": "table", "title": "Email engagement by sequence", "compact": True, "columns": cols2, "rows": rows},
     ] + _template_summary(raw, emails, step_agg) + [
@@ -4964,6 +5036,24 @@ def email_drill(raw, args, spec, page, cfg):
     meta, mkt = raw["meta"], raw.get("mkt", {})
     enr = _enrollments(raw, emails)
     em = spec.get("em", "enrolled")
+    if em == "tpv":  # the CSM accounts (and their TPV) behind the email marketing leads
+        links = _email_tpv_links(raw, enr)
+        if spec.get("act") == "1":
+            links = [x for x in links if x[3].get("first_tx")]
+        best = {}
+        for sid, c, rid, r, t, first in links:
+            b = best.get(c)
+            if not b or (t.get("all") or 0) > (b[4].get("all") or 0):
+                best[c] = (sid, c, rid, r, t, first)
+        chosen = sorted(best.values(), key=lambda x: -(x[4].get("all") or 0))
+        items = [{"id": c, "created": first, "owner": _owner_name(meta, r.get("owner")), "kind": _seq_name(meta, sid),
+                  "source": r.get("first_tx") or "Not yet", "status": f"SAR {round(t.get('all') or 0):,}",
+                  "d30": f"SAR {round(t.get('d30') or 0):,}", "acct": (t.get("name") or f"CSM {rid}")} for sid, c, rid, r, t, first in chosen]
+        start = max(0, page) * PAGE
+        return {"total": len(items), "page": page, "pages": (len(items) + PAGE - 1) // PAGE, "items": items[start:start + PAGE], "sorted": True,
+                "note": "One row per contact (its account with the most TPV), highest TPV first.",
+                "columns": [["created", "First sequence email"], ["kind", "Sequence"], ["acct", "Account"], ["owner", "CSM"], ["source", "First transaction"],
+                            ["status", "All-time TPV"], ["d30", "TPV last 30 days"]]}
     key = {"enrolled": None, "replied": "replied", "noresp": "noresp", "opened": "opened", "clicked": "clicked", "bounced": "bounced", "unsub": "unsub"}.get(em)
     chosen = [((sid, who), e) for (sid, who), e in enr.items() if key is None or e[key]]
     chosen.sort(key=lambda kv: kv[1]["last"] or kv[1]["first"], reverse=True)
