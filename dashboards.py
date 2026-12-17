@@ -4767,11 +4767,11 @@ def _email_tpv_blocks(raw, enr, args, today, cfg):
         crow.append({"label": tp.get("name") or f"CSM {rid}", "wk": round(wk.get("this") or 0), "wk_tx": round(wk.get("this_tx") or 0),
                      "lwk": round(wk.get("last") or 0), "lwk_tx": round(wk.get("last_tx") or 0), "first_tx": r.get("first_tx"),
                      "tier": r.get("tier") or "—", "csm": _owner_name(meta, r.get("owner")), "bd": _owner_name(meta, bd.get(c)) if bd.get(c) else "—",
-                     "drill": T(rid=rid)})
+                     "drill": T(act="1", rid=rid)})
     crow.sort(key=lambda x: -(x["wk"] + x["lwk"]))
     if crow:
         crow.append({"label": f"Total ({len(crow):,} companies)", "_total": True, **{k: sum(x[k] for x in crow) for k in ("wk", "wk_tx", "lwk", "lwk_tx")},
-                     "first_tx": "", "tier": "", "csm": "", "bd": ""})
+                     "first_tx": "", "tier": "", "csm": "", "bd": "", "drill": T(act="1")})
     when = _label(pre, "") if pre else "at any time"
     return [{"type": "group", "id": "emtpv", "title": "TPV from email marketing leads", "fold": "Show more",
              "summary": f"{t['active']:,} email marketing leads became active accounts (first transaction {when}), with SAR {t['all']:,} all-time TPV.",
@@ -4789,8 +4789,8 @@ def _email_tpv_blocks(raw, enr, args, today, cfg):
         {"type": "table", "title": "Companies", "rows": crow,
          "headline": f"{len(acc):,} active companies from email marketing." if acc else "No active companies yet.",
          "help": "One row per active account (CSM record). Weeks run Sunday to Saturday. BD: owner of the contact’s newest BD deal.",
-         "columns": [["label", "Company"], ["wk", "TPV this week", "sar"], ["wk_tx", "Transactions this week", "n"], ["lwk", "TPV last week", "sar"],
-                     ["lwk_tx", "Transactions last week", "n"], ["first_tx", "First transaction"], ["tier", "Client tier"], ["csm", "CSM"], ["bd", "BD"]]},
+         "columns": [["label", "Company"], ["wk", "TPV this week", "sar", {}], ["wk_tx", "Transactions this week", "n", {}], ["lwk", "TPV last week", "sar", {}],
+                     ["lwk_tx", "Transactions last week", "n", {}], ["first_tx", "First transaction"], ["tier", "Client tier"], ["csm", "CSM"], ["bd", "BD"]]},
         {"type": "table", "title": "TPV by sequence", "compact": True, "rows": rows,
          "help": "An account reached by several sequences counts under each of them; the total counts it once.",
          "help_cols": {"Contacts emailed": "Contacts enrolled in the sequence (with a contact record).", "Active": "Accounts with a First transaction date in the picked range.",
@@ -5233,20 +5233,28 @@ def email_drill(raw, args, spec, page, cfg):
             links = [x for x in links if x[3].get("first_tx") and (trng is None or in_range(x[3]["first_tx"], trng))]
         if spec.get("rid"):
             links = [x for x in links if x[2] == spec["rid"]]
-        best = {}
+        bd = _email_bd_owner(raw)
+        acc = {}  # one row per account (CSM record), with its first sequence email
         for sid, c, rid, r, t, first in links:
-            b = best.get(c)
-            if not b or (t.get("all") or 0) > (b[4].get("all") or 0):
-                best[c] = (sid, c, rid, r, t, first)
-        chosen = sorted(best.values(), key=lambda x: -(x[4].get("all") or 0))
-        items = [{"id": c, "created": first, "owner": _owner_name(meta, r.get("owner")), "kind": _seq_name(meta, sid),
-                  "source": r.get("first_tx") or "Not yet", "status": f"SAR {round(t.get('all') or 0):,}",
-                  "d30": f"SAR {round(t.get('d30') or 0):,}", "acct": (t.get("name") or f"CSM {rid}")} for sid, c, rid, r, t, first in chosen]
+            a = acc.get(rid)
+            if not a or first < a[5]:
+                acc[rid] = (sid, c, rid, r, t, first)
+        chosen = sorted(acc.values(), key=lambda x: -(((x[4].get("week") or {}).get("this") or 0) + (x[4].get("all") or 0) / 1e9))
+        portal = meta.get("portal") or str(cfg.get("portal_id") or "")
+        ctype = meta.get("csm_type") or cfg.get("csm_type_id")
+        sar = lambda x: f"SAR {round(x or 0):,}"
+        items = [{"id": rid, "name": t.get("name") or f"CSM {rid}", "url": f"https://app.hubspot.com/contacts/{portal}/record/{ctype}/{rid}" if portal and ctype else None,
+                  "wk": sar((t.get("week") or {}).get("this")), "wk_tx": f"{round((t.get('week') or {}).get('this_tx') or 0):,}",
+                  "lwk": sar((t.get("week") or {}).get("last")), "lwk_tx": f"{round((t.get('week') or {}).get('last_tx') or 0):,}",
+                  "all": sar(t.get("all")), "first_tx": r.get("first_tx") or "Not yet", "tier": r.get("tier") or "—",
+                  "csm": _owner_name(meta, r.get("owner")), "bd": _owner_name(meta, bd.get(c)) if bd.get(c) else "—",
+                  "seq": _seq_name(meta, sid), "first": first} for sid, c, rid, r, t, first in chosen]
         start = max(0, page) * PAGE
         return {"total": len(items), "page": page, "pages": (len(items) + PAGE - 1) // PAGE, "items": items[start:start + PAGE], "sorted": True,
-                "note": "One row per contact (its account with the most TPV), highest TPV first.",
-                "columns": [["created", "First sequence email"], ["kind", "Sequence"], ["acct", "Account"], ["owner", "CSM"], ["source", "First transaction"],
-                            ["status", "All-time TPV"], ["d30", "TPV last 30 days"]]}
+                "named": True, "csm": True, "note": "One row per company (CSM record), highest TPV this week first.",
+                "columns": [["wk", "TPV this week"], ["wk_tx", "Transactions this week"], ["lwk", "TPV last week"], ["lwk_tx", "Transactions last week"],
+                            ["all", "All-time TPV"], ["first_tx", "First transaction"], ["tier", "Client tier"], ["csm", "CSM"], ["bd", "BD"],
+                            ["seq", "Sequence"], ["first", "First sequence email"]]}
     if spec.get("dst"):  # one Data Set type
         dsm = raw.get("dataset") or {}
         enr = {k: e for k, e in enr.items() if dsm.get(e["contact"] or "", "No Data Set type") == spec["dst"]}

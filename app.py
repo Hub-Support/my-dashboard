@@ -500,6 +500,8 @@ def create_app(start_sync=True):
             out = cad_drill(raw, args, {str(k): str(v) for k, v in spec.items()}, page, g.cfg)
         elif dash == "mkt" and args.get("_tab") == "email":
             out = email_drill(raw, args, {str(k): str(v) for k, v in spec.items()}, page, g.cfg)
+            if out.get("named"):  # companies (CSM records) with their own names and links
+                return out, None
         else:
             out = drill(dash, raw, args, {str(k): str(v) for k, v in spec.items()}, page, g.cfg)
         names = record_names(dash, [i["id"] for i in out["items"]], raw["meta"], g.cfg)
@@ -547,7 +549,7 @@ def create_app(start_sync=True):
         """Creates or refreshes the HubSpot list behind a HubSpot health or CSM number, and returns its link."""
         import dashboards as dmod
         import hs_lists
-        if dash not in ("hsh", "csm", "sdr", "bdm"):
+        if dash not in ("hsh", "csm", "sdr", "bdm", "mkt"):
             abort(404)
         if not auth.can_export(g.user):
             return jsonify(error="You don’t have permission to create HubSpot lists. Ask an admin for list access."), 403
@@ -559,7 +561,11 @@ def create_app(start_sync=True):
         with EXPORT_LOCK:
             saved, dmod.PAGE = dmod.PAGE, 10 ** 7
             try:
-                if dash == "hsh":
+                if dash == "mkt":  # Email sequences: the contacts, or the companies (CSM records) behind a TPV number
+                    if args.get("_tab") != "email":
+                        return jsonify(error="Only Email sequences lists can be opened in HubSpot here."), 400
+                    out = dmod.email_drill(raw, args, {str(k): str(v) for k, v in spec.items()}, 0, g.cfg)
+                elif dash == "hsh":
                     out = dmod.hsh_drill(raw, args, {str(k): str(v) for k, v in spec.items()}, 0, g.cfg)
                 elif dash == "sdr":  # SDR: the contacts (or companies) behind the number, as a static list
                     sp = {str(k): str(v) for k, v in spec.items()}
@@ -582,7 +588,17 @@ def create_app(start_sync=True):
             finally:
                 dmod.PAGE = saved
         ids = [i["id"] for i in out["items"]]
-        if dash == "bdm":
+        if dash == "mkt":
+            import re as _re
+            ids = list(dict.fromkeys(str(i) for i in ids if i))
+            label = _re.sub(r"\s+", " ", request.args.get("title", "") or "")[:150].strip() or "records"
+            if out.get("csm"):
+                type_id, title, filters = raw["meta"].get("csm_type") or g.cfg.get("csm_type_id"), f"Email marketing – {label}", None
+            else:
+                type_id, title, filters = "0-1", f"Email marketing – {label}", None
+            if not ids:
+                return jsonify(error="There are no records in this list."), 400
+        elif dash == "bdm":
             import re as _re
             ids = list(dict.fromkeys(str(i) for i in ids))
             label = _re.sub(r"\s+", " ", request.args.get("title", "") or "")[:150].strip() or "deals"
