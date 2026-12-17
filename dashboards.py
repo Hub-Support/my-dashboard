@@ -4656,6 +4656,53 @@ def _email_tpv_links(raw, enr):
     return out
 
 
+def _deal_days_by_contact(raw):
+    out = defaultdict(list)
+    for did, cids in (raw.get("deal_contacts") or {}).items():
+        d = (raw.get("bdm") or {}).get(did)
+        if d and d.get("created"):
+            for c in cids:
+                out[c].append(d["created"])
+    return out
+
+
+def _enr_deal(e, deals):
+    """A deal was created on the contact on or after the enrollment’s first email."""
+    return bool(e["contact"]) and any(day >= e["first"] for day in deals.get(e["contact"], ()))
+
+
+def _email_dataset_block(raw, enr):
+    """Open, click, reply and deal rates by the contact’s Data Set type."""
+    ds = raw.get("dataset") or {}
+    if not ds:
+        return [{"type": "message", "text": "Data Set type is read on the next pull (Pull changes now)."}] if raw.get("dataset_v") is None else []
+    deals = _deal_days_by_contact(raw)
+    g = defaultdict(list)
+    for e in enr.values():
+        g[ds.get(e["contact"] or "", "No Data Set type")].append(e)
+
+    def row(label, es, drill=True):
+        n = len(es)
+        o, c, r = sum(e["opened"] for e in es), sum(e["clicked"] for e in es), sum(e["replied"] for e in es)
+        d = sum(_enr_deal(e, deals) for e in es)
+        out = {"label": label, "n": n, "opened": o, "open_rate": _pct2(o, n), "clicked": c, "click_rate": _pct2(c, n),
+               "replied": r, "reply_rate": _pct2(r, n), "deals": d, "deal_rate": _pct2(d, n)}
+        if drill:
+            out["drill"] = D(em="enrolled", dst=label)
+        return out
+    rows = sorted((row(k, v) for k, v in g.items()), key=lambda x: (x["label"] == "No Data Set type", -x["n"]))
+    rows.append({**row("Total", list(enr.values()), False), "_total": True})
+    best = max((r for r in rows if not r.get("_total") and r["n"] >= 50 and r["label"] != "No Data Set type"), key=lambda r: r["reply_rate"] or 0, default=None)
+    return [{"type": "table", "title": "Performance by Data Set type", "compact": True, "rows": rows,
+             "headline": (f"Best reply rate: {best['label']} ({best['reply_rate']}% of {best['n']:,} enrollments)." if best else ""),
+             "help": "Each enrollment (a person in a sequence) by the contact’s Data Set type. Rates are out of enrollments.",
+             "help_cols": {"Deals": "Enrollments where a deal was created on the contact on or after the first sequence email.",
+                           "Opened": "Opened at least one email.", "Clicked": "Clicked a link at least once.", "Replied": "Replied at least once."},
+             "columns": [["label", "Data Set type"], ["n", "Enrollments", "n", {}], ["opened", "Opened", "n", {"em": "opened"}], ["open_rate", "Open rate", "pct"],
+                         ["clicked", "Clicked", "n", {"em": "clicked"}], ["click_rate", "Click rate", "pct"], ["replied", "Replied", "n", {"em": "replied"}],
+                         ["reply_rate", "Reply rate", "pct"], ["deals", "Deals", "n", {"em": "deal"}], ["deal_rate", "Deal rate", "pct"]]}]
+
+
 def _email_bd_owner(raw):
     """{contact: BD (owner of the contact’s newest BD-pipeline deal)}."""
     meta = raw["meta"]
@@ -4815,7 +4862,7 @@ def _email_blocks(raw, emails, rng, sq, enr=None, ctx=None):
     return warn + [
         {"type": "tiles", "title": "Insights", "tiles": insights},
         {"type": "tiles", "title": "Email engagement", "tiles": engagement},
-    ] + _email_tpv_blocks(raw, enr, *(ctx or ({}, date.today(), {}))) + daily + [
+    ] + _email_dataset_block(raw, enr) + _email_tpv_blocks(raw, enr, *(ctx or ({}, date.today(), {}))) + daily + [
         {"type": "table", "title": "Insights by sequence", "compact": True, "columns": cols1, "rows": rows},
         {"type": "table", "title": "Email engagement by sequence", "compact": True, "columns": cols2, "rows": rows},
     ] + _template_summary(raw, emails, step_agg) + [
@@ -5107,8 +5154,15 @@ def email_drill(raw, args, spec, page, cfg):
                 "note": "One row per contact (its account with the most TPV), highest TPV first.",
                 "columns": [["created", "First sequence email"], ["kind", "Sequence"], ["acct", "Account"], ["owner", "CSM"], ["source", "First transaction"],
                             ["status", "All-time TPV"], ["d30", "TPV last 30 days"]]}
+    if spec.get("dst"):  # one Data Set type
+        dsm = raw.get("dataset") or {}
+        enr = {k: e for k, e in enr.items() if dsm.get(e["contact"] or "", "No Data Set type") == spec["dst"]}
     key = {"enrolled": None, "replied": "replied", "noresp": "noresp", "opened": "opened", "clicked": "clicked", "bounced": "bounced", "unsub": "unsub"}.get(em)
-    chosen = [((sid, who), e) for (sid, who), e in enr.items() if key is None or e[key]]
+    if em == "deal":
+        dd = _deal_days_by_contact(raw)
+        chosen = [((sid, who), e) for (sid, who), e in enr.items() if _enr_deal(e, dd)]
+    else:
+        chosen = [((sid, who), e) for (sid, who), e in enr.items() if key is None or e[key]]
     chosen.sort(key=lambda kv: kv[1]["last"] or kv[1]["first"], reverse=True)
     unknown = sum(1 for _, e in chosen if not e["contact"])
     items_all = [{"id": e["contact"], "created": e["last"] or e["first"], "owner": _owner_name(meta, mkt.get(e["contact"], {}).get("owner")),

@@ -257,7 +257,7 @@ class Store:
                 since["bdm"] = since["csm"] = since["sdr"]
                 dates = {"sdr": "createdate", "bdm": "createdate", "csm": "hs_createdate"}
                 data = {"sdr": {}, "bdm": {}, "csm": {}, "mkt": {}, "company_tier": {}, "unknown_daily": {}, "seq_emails": {}, "meetings": {}, "deal_contacts": {}, "tpl_subject": {},
-                        "wa_threads": {}, "wa_groups": {}, "sdr_acts": {}, "sdr_co": {}, "csm_contacts": {}, "bd_acts": {}}
+                        "wa_threads": {}, "wa_groups": {}, "sdr_acts": {}, "sdr_co": {}, "csm_contacts": {}, "bd_acts": {}, "dataset": {}}
                 resumed = self._load_partial(scope)
                 if resumed:
                     data, prog, started = resumed["data"], resumed["prog"], resumed["started"]
@@ -266,7 +266,7 @@ class Store:
                 cutoff = self.synced_at() - 10 * 60_000
                 since = {"sdr": cutoff, "bdm": cutoff, "csm": cutoff}
                 dates = {"sdr": "lastmodifieddate", "bdm": "hs_lastmodifieddate", "csm": "hs_lastmodifieddate"}
-                data = {k: dict(self.raw.get(k, {})) for k in ("sdr", "bdm", "csm", "mkt", "company_tier", "unknown_daily", "seq_emails", "meetings", "deal_contacts", "tpl_subject", "wa_threads", "wa_groups", "adm", "signups", "hsh", "tpv", "sdr_acts", "sdr_co", "csm_contacts", "bd_acts")}
+                data = {k: dict(self.raw.get(k, {})) for k in ("sdr", "bdm", "csm", "mkt", "company_tier", "unknown_daily", "seq_emails", "meetings", "deal_contacts", "tpl_subject", "wa_threads", "wa_groups", "adm", "signups", "hsh", "tpv", "sdr_acts", "sdr_co", "csm_contacts", "bd_acts", "dataset")}
                 data["sdr_acts_v"] = self.raw.get("sdr_acts_v")
                 data["bd_acts_v"] = self.raw.get("bd_acts_v")
                 data["meetings_v"] = self.raw.get("meetings_v")
@@ -275,6 +275,7 @@ class Store:
                 data["sdr_co_v"] = self.raw.get("sdr_co_v")
                 data["lead_co_v"] = self.raw.get("lead_co_v")
                 data["csm_v"] = self.raw.get("csm_v")
+                data["dataset_v"] = self.raw.get("dataset_v")
 
             team = cfg["teams"]
             want = set(cfg["dashboards"])
@@ -345,6 +346,27 @@ class Store:
                         log.error("Sequence emails: %s", e)
                         meta["email_error"] = str(e)
                     finished("sequences")
+                if todo("dataset"):  # each contact’s Data Set type (only contacts that have one), for the email breakdown
+                    self.set(message="Reading contacts’ Data Set type")
+                    first = data.get("dataset_v") != 1
+                    if first:
+                        data["dataset"] = {}
+                    ds_opts = hs.property_options("contacts", "data_set_type")
+
+                    def ds_page(page):
+                        for c in page:
+                            v = (c.get("properties") or {}).get("data_set_type")
+                            if v:
+                                data["dataset"][str(c["id"])] = ds_opts.get(v, v)
+                            else:
+                                data["dataset"].pop(str(c["id"]), None)
+                    try:
+                        hs.search_each("contacts", [{"propertyName": "data_set_type", "operator": "HAS_PROPERTY"}], ["data_set_type"],
+                                       "createdate" if (full or first) else "lastmodifieddate", 0 if (full or first) else since["sdr"], ds_page)
+                        data["dataset_v"] = 1
+                    except HubSpotError as e:
+                        log.error("Data Set type: %s", e)
+                    finished("dataset")
                 if todo("mkt_unknown"):
                     self.set(message="Pulling contacts with no lead source")
                     wrap, after = resumable("mkt_unknown")
