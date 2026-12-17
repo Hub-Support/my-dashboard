@@ -4656,17 +4656,41 @@ def _email_tpv_links(raw, enr):
     return out
 
 
-def _email_tpv_blocks(raw, enr):
-    """TPV of the email-marketing leads that became active CSM accounts."""
+def _email_bd_owner(raw):
+    """{contact: BD (owner of the contact’s newest BD-pipeline deal)}."""
     meta = raw["meta"]
+    bd_pipe = next((p for p, l in (meta.get("pipelines") or {}).items() if (l or "").strip().lower() in ("bd", "bd pipeline")), "906548633")
+    best = {}
+    for did, cids in (raw.get("deal_contacts") or {}).items():
+        d = (raw.get("bdm") or {}).get(did)
+        if not d or not d.get("owner"):
+            continue
+        key = (d.get("pipe_id") == bd_pipe, d.get("created") or "")
+        for c in cids:
+            if c not in best or key > best[c][0]:
+                best[c] = (key, d["owner"])
+    return {c: o for c, (_, o) in best.items()}
+
+
+def _email_tx_range(args, today, cfg):
+    opts = date_options("First transaction", all_value="", all_label="Any first transaction date")
+    pre = args.get("emtx", "") if args.get("emtx", "") in {o[0] for o in opts} else ""
+    return opts, pre, (period(args, "emtx", pre, today, cfg) if pre else None)
+
+
+def _email_tpv_blocks(raw, enr, args, today, cfg):
+    """TPV of the email-marketing leads that became active CSM accounts. Own filter: First transaction date."""
+    meta = raw["meta"]
+    if not raw.get("csm"):
+        return [{"type": "message", "text": "TPV needs the CSM dashboard’s data, which isn’t pulled yet."}]
+    opts, pre, trng = _email_tx_range(args, today, cfg)
     links = _email_tpv_links(raw, enr)
     contacts = {e["contact"] for e in enr.values() if e["contact"]}
+    ok = lambda r: bool(r.get("first_tx")) and (trng is None or in_range(r["first_tx"], trng))
 
     def stats(ls):
-        accs = {}
-        for sid, c, rid, r, t, _ in ls:
-            accs[rid] = (r, t)
-        active = {k: v for k, v in accs.items() if v[0].get("first_tx")}
+        accs = {rid: (r, t) for sid, c, rid, r, t, _ in ls}
+        active = {k: v for k, v in accs.items() if ok(v[0])}
         return {"acc": len(accs), "active": len(active),
                 "all": round(sum((t.get("all") or 0) for _, t in active.values())),
                 "d30": round(sum((t.get("d30") or 0) for _, t in active.values())),
@@ -4681,29 +4705,52 @@ def _email_tpv_blocks(raw, enr):
     rows = []
     for sid, ls in sorted(by_seq.items(), key=lambda kv: -stats(kv[1])["all"]):
         st = stats(ls)
-        rows.append({"label": _seq_name(meta, sid), "enrolled": enr_by_seq[sid], **st,
-                     "conv": _pct2(st["active"], enr_by_seq[sid]), "drill": T(emseq_row=sid)})
+        rows.append({"label": _seq_name(meta, sid), "enrolled": enr_by_seq[sid], **st, "conv": _pct2(st["active"], enr_by_seq[sid]), "drill": T(emseq_row=sid)})
     if rows:
         rows.append({"label": "All sequences", "_total": True, "enrolled": len(contacts), **t, "conv": _pct2(t["active"], len(contacts))})
-    if not raw.get("csm"):
-        return [{"type": "message", "text": "TPV needs the CSM dashboard’s data, which isn’t pulled yet."}]
-    return [
-        {"type": "tiles", "title": "TPV from email marketing leads", "tiles": [
+    # the companies: one row per active account
+    bd = _email_bd_owner(raw)
+    acc = {}
+    for sid, c, rid, r, tp, _ in links:
+        if ok(r) and rid not in acc:
+            acc[rid] = (c, r, tp)
+    crow = []
+    for rid, (c, r, tp) in acc.items():
+        wk = tp.get("week") or {}
+        crow.append({"label": tp.get("name") or f"CSM {rid}", "wk": round(wk.get("this") or 0), "wk_tx": round(wk.get("this_tx") or 0),
+                     "lwk": round(wk.get("last") or 0), "lwk_tx": round(wk.get("last_tx") or 0), "first_tx": r.get("first_tx"),
+                     "tier": r.get("tier") or "—", "csm": _owner_name(meta, r.get("owner")), "bd": _owner_name(meta, bd.get(c)) if bd.get(c) else "—",
+                     "drill": T(rid=rid)})
+    crow.sort(key=lambda x: -(x["wk"] + x["lwk"]))
+    if crow:
+        crow.append({"label": f"Total ({len(crow):,} companies)", "_total": True, **{k: sum(x[k] for x in crow) for k in ("wk", "wk_tx", "lwk", "lwk_tx")},
+                     "first_tx": "", "tier": "", "csm": "", "bd": ""})
+    when = _label(pre, "") if pre else "at any time"
+    return [{"type": "group", "id": "emtpv", "title": "TPV from email marketing leads", "fold": "Show more",
+             "summary": f"{t['active']:,} email marketing leads became active accounts (first transaction {when}), with SAR {t['all']:,} all-time TPV.",
+             "filters": [date_filter("emtx", "First transaction date", opts, pre, args)],
+             "blocks": [
+        {"type": "tiles", "tiles": [
             {"label": "Became CSM accounts", "value": t["acc"], "drill": T(), "note": f"of {len(contacts):,} contacts emailed",
              "help": "Contacts emailed by these marketing sequences whose CSM account exists, where the first sequence email came on or before the account’s first transaction."},
             {"label": "Active (transacting)", "value": t["active"], "tone": "ok", "drill": T(act="1"), "note": f"{_pct2(t['active'], len(contacts)) or 0}% of contacts emailed",
-             "help": "Of those accounts, the ones with a First transaction date."},
+             "help": "Of those accounts, the ones whose First transaction date is in the picked range."},
             {"label": "All-time TPV", "value": t["all"], "fmt": "sar", "tone": "hero", "drill": T(act="1"), "note": f"{t['tx']:,} transactions",
              "help": "All Time TPV of the active accounts (from their CSM records)."},
             {"label": "TPV this month", "value": t["mon"], "fmt": "sar", "drill": T(act="1"), "help": "This Month TPV of the active accounts."},
             {"label": "TPV last 30 days", "value": t["d30"], "fmt": "sar", "drill": T(act="1"), "help": "Last 30 Days TPV of the active accounts."}]},
+        {"type": "table", "title": "Companies", "rows": crow,
+         "headline": f"{len(acc):,} active companies from email marketing." if acc else "No active companies yet.",
+         "help": "One row per active account (CSM record). Weeks run Sunday to Saturday. BD: owner of the contact’s newest BD deal.",
+         "columns": [["label", "Company"], ["wk", "TPV this week", "sar"], ["wk_tx", "Transactions this week", "n"], ["lwk", "TPV last week", "sar"],
+                     ["lwk_tx", "Transactions last week", "n"], ["first_tx", "First transaction"], ["tier", "Client tier"], ["csm", "CSM"], ["bd", "BD"]]},
         {"type": "table", "title": "TPV by sequence", "compact": True, "rows": rows,
          "help": "An account reached by several sequences counts under each of them; the total counts it once.",
-         "help_cols": {"Contacts emailed": "Contacts enrolled in the sequence (with a contact record).", "Active": "Accounts with a First transaction date.",
+         "help_cols": {"Contacts emailed": "Contacts enrolled in the sequence (with a contact record).", "Active": "Accounts with a First transaction date in the picked range.",
                        "Activation rate": "Active accounts ÷ contacts emailed."},
          "columns": [["label", "Sequence"], ["enrolled", "Contacts emailed", "n"], ["acc", "Became CSM accounts", "n", {}], ["active", "Active", "n", {"act": "1"}],
                      ["conv", "Activation rate", "pct"], ["all", "All-time TPV", "sar", {"act": "1"}], ["mon", "TPV this month", "sar", {"act": "1"}],
-                     ["d30", "TPV last 30 days", "sar", {"act": "1"}], ["tx", "Transactions", "n", {"act": "1"}]]}]
+                     ["d30", "TPV last 30 days", "sar", {"act": "1"}], ["tx", "Transactions", "n", {"act": "1"}]]}]}]
 
 
 def _pct2(part, whole):
@@ -4719,7 +4766,7 @@ def _seq_stats(items, emails_sent):
             "bounced": c("bounced"), "bounce_rate": _pct(c("bounced"), n), "unsubs": c("unsub"), "unsub_rate": _pct(c("unsub"), n)}
 
 
-def _email_blocks(raw, emails, rng, sq, enr=None):
+def _email_blocks(raw, emails, rng, sq, enr=None, ctx=None):
     meta = raw["meta"]
     warn = []
     if meta.get("email_error"):
@@ -4768,7 +4815,7 @@ def _email_blocks(raw, emails, rng, sq, enr=None):
     return warn + [
         {"type": "tiles", "title": "Insights", "tiles": insights},
         {"type": "tiles", "title": "Email engagement", "tiles": engagement},
-    ] + _email_tpv_blocks(raw, enr) + daily + [
+    ] + _email_tpv_blocks(raw, enr, *(ctx or ({}, date.today(), {}))) + daily + [
         {"type": "table", "title": "Insights by sequence", "compact": True, "columns": cols1, "rows": rows},
         {"type": "table", "title": "Email engagement by sequence", "compact": True, "columns": cols2, "rows": rows},
     ] + _template_summary(raw, emails, step_agg) + [
@@ -5041,8 +5088,11 @@ def email_drill(raw, args, spec, page, cfg):
     em = spec.get("em", "enrolled")
     if em == "tpv":  # the CSM accounts (and their TPV) behind the email marketing leads
         links = _email_tpv_links(raw, enr)
+        trng = _email_tx_range(args, today, cfg)[2]
         if spec.get("act") == "1":
-            links = [x for x in links if x[3].get("first_tx")]
+            links = [x for x in links if x[3].get("first_tx") and (trng is None or in_range(x[3]["first_tx"], trng))]
+        if spec.get("rid"):
+            links = [x for x in links if x[2] == spec["rid"]]
         best = {}
         for sid, c, rid, r, t, first in links:
             b = best.get(c)
@@ -5096,7 +5146,7 @@ def compute_mkt(raw, args, today, cfg):
     else:
         em_rows, filters, em_rng, em_seq = filter_email(raw, args, today, cfg)
         enr = _enrollments(raw, em_rows)
-        sections["email"] = {"id": "email", "title": "Email sequences", "blocks": _email_blocks(raw, em_rows, em_rng, em_seq, enr)}
+        sections["email"] = {"id": "email", "title": "Email sequences", "blocks": _email_blocks(raw, em_rows, em_rng, em_seq, enr, (args, today, cfg))}
         summary = [("n", len(enr)), ("t", " sequence enrollments and "), ("n", sum(1 for _, v in em_rows if v[2] == "SENT")),
                    ("t", " sent emails match these filters.")]
     mk = raw["meta"].get("mkt_kind", {})
