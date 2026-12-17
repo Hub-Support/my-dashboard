@@ -4725,79 +4725,63 @@ def _email_tx_range(args, today, cfg):
     return opts, pre, (period(args, "emtx", pre, today, cfg) if pre else None)
 
 
-def _email_tpv_blocks(raw, enr, args, today, cfg):
-    """TPV of the email-marketing leads that became active CSM accounts. Own filter: First transaction date."""
-    meta = raw["meta"]
-    if not raw.get("csm"):
-        return [{"type": "message", "text": "TPV needs the CSM dashboard’s data, which isn’t pulled yet."}]
-    opts, pre, trng = _email_tx_range(args, today, cfg)
-    links = _email_tpv_links(raw, enr)
-    contacts = {e["contact"] for e in enr.values() if e["contact"]}
-    ok = lambda r: bool(r.get("first_tx")) and (trng is None or in_range(r["first_tx"], trng))
+def _em_co_rows(raw, args, today, cfg, active_only=True):
+    """Email marketing companies (company Lead source Email marketing / Hub Marketing) whose First Transaction Date is in the picked range."""
+    trng = _email_tx_range(args, today, cfg)[2]
+    out = []
+    for cid, c in (raw.get("em_co") or {}).items():
+        if active_only and not (c.get("ftx") and (trng is None or in_range(c["ftx"], trng))):
+            continue
+        out.append((cid, c))
+    return out
 
-    def stats(ls):
-        accs = {rid: (r, t) for sid, c, rid, r, t, _ in ls}
-        active = {k: v for k, v in accs.items() if ok(v[0])}
-        return {"acc": len(accs), "active": len(active),
-                "all": round(sum((t.get("all") or 0) for _, t in active.values())),
-                "d30": round(sum((t.get("d30") or 0) for _, t in active.values())),
-                "mon": round(sum(((t.get("month") or {}).get("this") or 0) for _, t in active.values())),
-                "tx": round(sum((t.get("all_tx") or 0) for _, t in active.values()))}
-    t = stats(links)
-    T = lambda **kw: D(em="tpv", **kw)
-    by_seq = defaultdict(list)
-    for x in links:
-        by_seq[x[0]].append(x)
-    enr_by_seq = Counter(sid for (sid, _), e in enr.items() if e["contact"])
-    rows = []
-    for sid, ls in sorted(by_seq.items(), key=lambda kv: -stats(kv[1])["all"]):
-        st = stats(ls)
-        rows.append({"label": _seq_name(meta, sid), "enrolled": enr_by_seq[sid], **st, "conv": _pct2(st["active"], enr_by_seq[sid]), "drill": T(emseq_row=sid)})
-    if rows:
-        rows.append({"label": "All sequences", "_total": True, "enrolled": len(contacts), **t, "conv": _pct2(t["active"], len(contacts))})
-    # the companies: one row per active account
-    bd = _email_bd_owner(raw)
-    acc = {}
-    for sid, c, rid, r, tp, _ in links:
-        if ok(r) and rid not in acc:
-            acc[rid] = (c, r, tp)
-    crow = []
-    for rid, (c, r, tp) in acc.items():
-        wk = tp.get("week") or {}
-        crow.append({"label": tp.get("name") or f"CSM {rid}", "wk": round(wk.get("this") or 0), "wk_tx": round(wk.get("this_tx") or 0),
-                     "lwk": round(wk.get("last") or 0), "lwk_tx": round(wk.get("last_tx") or 0), "first_tx": r.get("first_tx"),
-                     "tier": r.get("tier") or "—", "csm": _owner_name(meta, r.get("owner")), "bd": _owner_name(meta, bd.get(c)) if bd.get(c) else "—",
-                     "drill": T(act="1", rid=rid)})
-    crow.sort(key=lambda x: -(x["wk"] + x["lwk"]))
+
+def _email_tpv_blocks(raw, enr, args, today, cfg):
+    """TPV of the companies that came from email marketing, from the company records only. Own filter: First transaction date."""
+    meta = raw["meta"]
+    if raw.get("em_co_v") is None:
+        return [{"type": "message", "text": "Email marketing companies are read on the next pull (Pull changes now)."}]
+    opts, pre, trng = _email_tx_range(args, today, cfg)
+    allc = raw.get("em_co") or {}
+    act = _em_co_rows(raw, args, today, cfg)
+    T = lambda **kw: D(em="tpv", tpv="1", **kw)  # tpv: amounts open the companies too
+    sm = lambda k, xs: round(sum((c.get(k) or 0) for _, c in xs))
+    csm_owner = lambda c: _owner_name(meta, ((raw.get("csm") or {}).get(c.get("csm") or "") or {}).get("owner")) if c.get("csm") and (raw.get("csm") or {}).get(c["csm"]) else "—"
+    crow = [{"label": c.get("name") or f"Company {cid}", "wk": round(c.get("wk") or 0), "wk_tx": round(c.get("wk_tx") or 0),
+             "lwk": round(c.get("lwk") or 0), "lwk_tx": round(c.get("lwk_tx") or 0), "first_tx": c.get("ftx"), "tier": c.get("tier") or "—",
+             "csm": csm_owner(c), "bd": _owner_name(meta, c.get("owner")) if c.get("owner") else "—", "drill": T(cid=cid)} for cid, c in act]
+    crow.sort(key=lambda x: (-(x["wk"] + x["lwk"]), x["label"]))
     if crow:
         crow.append({"label": f"Total ({len(crow):,} companies)", "_total": True, **{k: sum(x[k] for x in crow) for k in ("wk", "wk_tx", "lwk", "lwk_tx")},
-                     "first_tx": "", "tier": "", "csm": "", "bd": "", "drill": T(act="1")})
+                     "first_tx": "", "tier": "", "csm": "", "bd": "", "drill": T()})
+    src = defaultdict(list)
+    for cid, c in act:
+        src[c.get("src") or "—"].append((cid, c))
+    srows = [{"label": k, "n": sum(1 for c in allc.values() if (c.get("src") or "—") == k), "active": len(v), "all": sm("all", v), "mon": sm("mon", v),
+              "d30": sm("d30", v), "tx": sm("all_tx", v), "drill": T(src=k)} for k, v in sorted(src.items(), key=lambda kv: -len(kv[1]))]
     when = _label(pre, "") if pre else "at any time"
-    return [{"type": "group", "id": "emtpv", "title": "TPV from email marketing leads", "fold": "Show more",
-             "summary": f"{t['active']:,} email marketing leads became active accounts (first transaction {when}), with SAR {t['all']:,} all-time TPV.",
+    return [{"type": "group", "id": "emtpv", "title": "TPV from email marketing companies", "fold": "Show more",
+             "summary": f"{len(act):,} companies with Lead source Email marketing or Hub Marketing had their first transaction {when}, with SAR {sm('all', act):,} all-time TPV.",
              "filters": [date_filter("emtx", "First transaction date", opts, pre, args)],
              "blocks": [
         {"type": "tiles", "tiles": [
-            {"label": "Became CSM accounts", "value": t["acc"], "drill": T(), "note": f"of {len(contacts):,} contacts emailed",
-             "help": "Contacts emailed by these marketing sequences whose CSM account exists, where the first sequence email came on or before the account’s first transaction."},
-            {"label": "Active (transacting)", "value": t["active"], "tone": "ok", "drill": T(act="1"), "note": f"{_pct2(t['active'], len(contacts)) or 0}% of contacts emailed",
-             "help": "Of those accounts, the ones whose First transaction date is in the picked range."},
-            {"label": "All-time TPV", "value": t["all"], "fmt": "sar", "tone": "hero", "drill": T(act="1"), "note": f"{t['tx']:,} transactions",
-             "help": "All Time TPV of the active accounts (from their CSM records)."},
-            {"label": "TPV this month", "value": t["mon"], "fmt": "sar", "drill": T(act="1"), "help": "This Month TPV of the active accounts."},
-            {"label": "TPV last 30 days", "value": t["d30"], "fmt": "sar", "drill": T(act="1"), "help": "Last 30 Days TPV of the active accounts."}]},
+            {"label": "Email marketing companies", "value": len(allc), "note": f"{sum(1 for c in allc.values() if c.get('ftx')):,} have transacted",
+             "help": "Companies whose Lead source (on the company) is Email marketing or Hub Marketing."},
+            {"label": "Active (first transaction)", "value": len(act), "tone": "ok", "drill": T(), "note": f"First transaction {when}",
+             "help": "Of those, the companies whose First Transaction Date (on the company) is in the picked range."},
+            {"label": "All-time TPV", "value": sm("all", act), "fmt": "sar", "tone": "hero", "drill": T(), "note": f"{sm('all_tx', act):,} transactions",
+             "help": "All Time TPV of those companies (company record)."},
+            {"label": "TPV this month", "value": sm("mon", act), "fmt": "sar", "drill": T(), "note": f"{sm('mon_tx', act):,} transactions", "help": "This Month TPV (company record)."},
+            {"label": "TPV last 30 days", "value": sm("d30", act), "fmt": "sar", "drill": T(), "help": "Last 30 Days TPV (company record)."}]},
         {"type": "table", "title": "Companies", "rows": crow,
-         "headline": f"{len(acc):,} active companies from email marketing." if acc else "No active companies yet.",
-         "help": "One row per active account (CSM record). Weeks run Sunday to Saturday. BD: owner of the contact’s newest BD deal.",
+         "headline": f"{len(act):,} active companies from email marketing." if act else "No companies match.",
+         "help": "One row per company. Weeks run Sunday to Saturday. CSM: owner of the company’s CSM record. BD: the company owner.",
          "columns": [["label", "Company"], ["wk", "TPV this week", "sar", {}], ["wk_tx", "Transactions this week", "n", {}], ["lwk", "TPV last week", "sar", {}],
                      ["lwk_tx", "Transactions last week", "n", {}], ["first_tx", "First transaction"], ["tier", "Client tier"], ["csm", "CSM"], ["bd", "BD"]]},
-        {"type": "table", "title": "TPV by sequence", "compact": True, "rows": rows,
-         "help": "An account reached by several sequences counts under each of them; the total counts it once.",
-         "help_cols": {"Contacts emailed": "Contacts enrolled in the sequence (with a contact record).", "Active": "Accounts with a First transaction date in the picked range.",
-                       "Activation rate": "Active accounts ÷ contacts emailed."},
-         "columns": [["label", "Sequence"], ["enrolled", "Contacts emailed", "n"], ["acc", "Became CSM accounts", "n", {}], ["active", "Active", "n", {"act": "1"}],
-                     ["conv", "Activation rate", "pct"], ["all", "All-time TPV", "sar", {"act": "1"}], ["mon", "TPV this month", "sar", {"act": "1"}],
-                     ["d30", "TPV last 30 days", "sar", {"act": "1"}], ["tx", "Transactions", "n", {"act": "1"}]]}]}]
+        {"type": "table", "title": "By lead source", "compact": True, "rows": srows,
+         "help_cols": {"Companies": "Companies with this Lead source (any first transaction date).", "Active": "First Transaction Date in the picked range."},
+         "columns": [["label", "Lead source"], ["n", "Companies", "n"], ["active", "Active", "n", {}], ["all", "All-time TPV", "sar", {}],
+                     ["mon", "TPV this month", "sar", {}], ["d30", "TPV last 30 days", "sar", {}], ["tx", "Transactions", "n", {}]]}]}]
 
 
 def _pct2(part, whole):
@@ -5281,35 +5265,27 @@ def email_drill(raw, args, spec, page, cfg):
     meta, mkt = raw["meta"], raw.get("mkt", {})
     enr = _enrollments(raw, emails)
     em = spec.get("em", "enrolled")
-    if em == "tpv":  # the CSM accounts (and their TPV) behind the email marketing leads
-        links = _email_tpv_links(raw, enr)
-        trng = _email_tx_range(args, today, cfg)[2]
-        if spec.get("act") == "1":
-            links = [x for x in links if x[3].get("first_tx") and (trng is None or in_range(x[3]["first_tx"], trng))]
-        if spec.get("rid"):
-            links = [x for x in links if x[2] == spec["rid"]]
-        bd = _email_bd_owner(raw)
-        acc = {}  # one row per account (CSM record), with its first sequence email
-        for sid, c, rid, r, t, first in links:
-            a = acc.get(rid)
-            if not a or first < a[5]:
-                acc[rid] = (sid, c, rid, r, t, first)
-        chosen = sorted(acc.values(), key=lambda x: -(((x[4].get("week") or {}).get("this") or 0) + (x[4].get("all") or 0) / 1e9))
+    if em == "tpv":  # the email marketing companies (company records) behind a TPV number
+        rows = _em_co_rows(raw, args, today, cfg)
+        if spec.get("cid"):
+            rows = [x for x in rows if x[0] == spec["cid"]]
+        if spec.get("src"):
+            rows = [x for x in rows if (x[1].get("src") or "—") == spec["src"]]
+        rows.sort(key=lambda x: (-((x[1].get("wk") or 0) + (x[1].get("lwk") or 0)), -(x[1].get("all") or 0)))
         portal = meta.get("portal") or str(cfg.get("portal_id") or "")
-        ctype = meta.get("csm_type") or cfg.get("csm_type_id")
+        csm = raw.get("csm") or {}
         sar = lambda x: f"SAR {round(x or 0):,}"
-        items = [{"id": rid, "name": t.get("name") or f"CSM {rid}", "url": f"https://app.hubspot.com/contacts/{portal}/record/{ctype}/{rid}" if portal and ctype else None,
-                  "wk": sar((t.get("week") or {}).get("this")), "wk_tx": f"{round((t.get('week') or {}).get('this_tx') or 0):,}",
-                  "lwk": sar((t.get("week") or {}).get("last")), "lwk_tx": f"{round((t.get('week') or {}).get('last_tx') or 0):,}",
-                  "all": sar(t.get("all")), "first_tx": r.get("first_tx") or "Not yet", "tier": r.get("tier") or "—",
-                  "csm": _owner_name(meta, r.get("owner")), "bd": _owner_name(meta, bd.get(c)) if bd.get(c) else "—",
-                  "seq": _seq_name(meta, sid), "first": first} for sid, c, rid, r, t, first in chosen]
+        items = [{"id": cid, "name": c.get("name") or f"Company {cid}", "url": f"https://app.hubspot.com/contacts/{portal}/record/0-2/{cid}" if portal else None,
+                  "wk": sar(c.get("wk")), "wk_tx": f"{round(c.get('wk_tx') or 0):,}", "lwk": sar(c.get("lwk")), "lwk_tx": f"{round(c.get('lwk_tx') or 0):,}",
+                  "all": sar(c.get("all")), "mon": sar(c.get("mon")), "first_tx": c.get("ftx") or "—", "tier": c.get("tier") or "—",
+                  "csm": _owner_name(meta, (csm.get(c.get("csm") or "") or {}).get("owner")) if csm.get(c.get("csm") or "") else "—",
+                  "bd": _owner_name(meta, c.get("owner")) if c.get("owner") else "—", "src": c.get("src") or "—"} for cid, c in rows]
         start = max(0, page) * PAGE
         return {"total": len(items), "page": page, "pages": (len(items) + PAGE - 1) // PAGE, "items": items[start:start + PAGE], "sorted": True,
-                "named": True, "csm": True, "note": "One row per company (CSM record), highest TPV this week first.",
+                "named": True, "co": True, "note": "One row per company, highest weekly TPV first.",
                 "columns": [["wk", "TPV this week"], ["wk_tx", "Transactions this week"], ["lwk", "TPV last week"], ["lwk_tx", "Transactions last week"],
-                            ["all", "All-time TPV"], ["first_tx", "First transaction"], ["tier", "Client tier"], ["csm", "CSM"], ["bd", "BD"],
-                            ["seq", "Sequence"], ["first", "First sequence email"]]}
+                            ["all", "All-time TPV"], ["mon", "TPV this month"], ["first_tx", "First transaction"], ["tier", "Client tier"], ["csm", "CSM"], ["bd", "BD"],
+                            ["src", "Lead source"]]}
     if spec.get("dst"):  # one Data Set type
         dsm = raw.get("dataset") or {}
         enr = {k: e for k, e in enr.items() if dsm.get(e["contact"] or "", "No Data Set type") == spec["dst"]}

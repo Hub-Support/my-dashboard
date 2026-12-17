@@ -592,7 +592,9 @@ def create_app(start_sync=True):
             import re as _re
             ids = list(dict.fromkeys(str(i) for i in ids if i))
             label = _re.sub(r"\s+", " ", request.args.get("title", "") or "")[:150].strip() or "records"
-            if out.get("csm"):
+            if out.get("co"):
+                type_id, title, filters = "0-2", f"Email marketing – {label}", None
+            elif out.get("csm"):
                 type_id, title, filters = raw["meta"].get("csm_type") or g.cfg.get("csm_type_id"), f"Email marketing – {label}", None
             else:
                 type_id, title, filters = "0-1", f"Email marketing – {label}", None

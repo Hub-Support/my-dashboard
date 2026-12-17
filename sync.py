@@ -257,7 +257,7 @@ class Store:
                 since["bdm"] = since["csm"] = since["sdr"]
                 dates = {"sdr": "createdate", "bdm": "createdate", "csm": "hs_createdate"}
                 data = {"sdr": {}, "bdm": {}, "csm": {}, "mkt": {}, "company_tier": {}, "unknown_daily": {}, "seq_emails": {}, "meetings": {}, "deal_contacts": {}, "tpl_subject": {},
-                        "wa_threads": {}, "wa_groups": {}, "sdr_acts": {}, "sdr_co": {}, "csm_contacts": {}, "bd_acts": {}, "dataset": {}}
+                        "wa_threads": {}, "wa_groups": {}, "sdr_acts": {}, "sdr_co": {}, "csm_contacts": {}, "bd_acts": {}, "dataset": {}, "em_co": {}}
                 resumed = self._load_partial(scope)
                 if resumed:
                     data, prog, started = resumed["data"], resumed["prog"], resumed["started"]
@@ -266,7 +266,7 @@ class Store:
                 cutoff = self.synced_at() - 10 * 60_000
                 since = {"sdr": cutoff, "bdm": cutoff, "csm": cutoff}
                 dates = {"sdr": "lastmodifieddate", "bdm": "hs_lastmodifieddate", "csm": "hs_lastmodifieddate"}
-                data = {k: dict(self.raw.get(k, {})) for k in ("sdr", "bdm", "csm", "mkt", "company_tier", "unknown_daily", "seq_emails", "meetings", "deal_contacts", "tpl_subject", "wa_threads", "wa_groups", "adm", "signups", "hsh", "tpv", "sdr_acts", "sdr_co", "csm_contacts", "bd_acts", "dataset")}
+                data = {k: dict(self.raw.get(k, {})) for k in ("sdr", "bdm", "csm", "mkt", "company_tier", "unknown_daily", "seq_emails", "meetings", "deal_contacts", "tpl_subject", "wa_threads", "wa_groups", "adm", "signups", "hsh", "tpv", "sdr_acts", "sdr_co", "csm_contacts", "bd_acts", "dataset", "em_co")}
                 data["sdr_acts_v"] = self.raw.get("sdr_acts_v")
                 data["bd_acts_v"] = self.raw.get("bd_acts_v")
                 data["meetings_v"] = self.raw.get("meetings_v")
@@ -276,6 +276,7 @@ class Store:
                 data["lead_co_v"] = self.raw.get("lead_co_v")
                 data["csm_v"] = self.raw.get("csm_v")
                 data["dataset_v"] = self.raw.get("dataset_v")
+                data["em_co_v"] = self.raw.get("em_co_v")
 
             team = cfg["teams"]
             want = set(cfg["dashboards"])
@@ -367,6 +368,15 @@ class Store:
                     except HubSpotError as e:
                         log.error("Data Set type: %s", e)
                     finished("dataset")
+                if todo("em_co"):  # companies from email marketing (company Lead source), with their own TPV fields
+                    try:
+                        self._em_companies(hs, data, tz, cfg, full or data.get("em_co_v") != 1, since["sdr"])
+                        data["em_co_v"] = 1
+                        meta["em_co_error"] = None
+                    except HubSpotError as e:
+                        log.error("Email marketing companies: %s", e)
+                        meta["em_co_error"] = str(e)
+                    finished("em_co")
                 if todo("mkt_unknown"):
                     self.set(message="Pulling contacts with no lead source")
                     wrap, after = resumable("mkt_unknown")
@@ -759,6 +769,46 @@ class Store:
         except HubSpotError as e:
             log.error("Meeting links: %s", e)
             meta["meeting_links_error"] = str(e)
+
+    EM_CO_SOURCES = ["Email marketing", "Hub Marketing"]
+    EM_CO_PROPS = ["name", "lead_source", "hubspot_owner_id", "client_tier", "darb_first_transaction_date", "createdate",
+                   "all_time_tpv", "all_time_transactions", "this_month_tpv", "this_month_transactions", "last_30_days_tpv",
+                   "this_week_tpv", "this_week_transactions", "last_week_tpv", "last_week_transactions"]
+
+    def _em_companies(self, hs, data, tz, cfg, full, since_ms):
+        """Companies whose Lead source is Email marketing or Hub Marketing: data["em_co"][id] = {name, src, owner (company owner),
+        tier, ftx (First Transaction Date), tpv fields, csm (the linked CSM record)}."""
+        self.set(message="Pulling email marketing companies")
+        cos = {} if full else dict(data.get("em_co") or {})
+        changed = []
+        n = lambda v: num(v) if v not in (None, "") else None
+
+        def handle(page):
+            for c in page:
+                p = c.get("properties") or {}
+                cid = str(c["id"])
+                if p.get("lead_source") not in self.EM_CO_SOURCES:
+                    cos.pop(cid, None)
+                    continue
+                cos[cid] = {"name": p.get("name"), "src": p.get("lead_source"), "owner": p.get("hubspot_owner_id") or None, "tier": p.get("client_tier") or None,
+                            "ftx": local_day(p.get("darb_first_transaction_date"), tz), "created": local_day(p.get("createdate"), tz),
+                            "all": n(p.get("all_time_tpv")), "all_tx": n(p.get("all_time_transactions")), "mon": n(p.get("this_month_tpv")),
+                            "mon_tx": n(p.get("this_month_transactions")), "d30": n(p.get("last_30_days_tpv")),
+                            "wk": n(p.get("this_week_tpv")), "wk_tx": n(p.get("this_week_transactions")),
+                            "lwk": n(p.get("last_week_tpv")), "lwk_tx": n(p.get("last_week_transactions")),
+                            "csm": (cos.get(cid) or {}).get("csm")}
+                changed.append(cid)
+        # every company with one of the sources on a full read, the changed ones otherwise (a source taken away drops out at the daily full pull)
+        hs.search_each("companies", [{"propertyName": "lead_source", "operator": "IN", "values": self.EM_CO_SOURCES}],
+                       self.EM_CO_PROPS, "hs_lastmodifieddate", 0 if full else since_ms, handle)
+        if changed and cfg.get("csm_object"):
+            try:  # each company’s CSM record, for the CSM name
+                links = hs.associations("companies", cfg["csm_object"], changed)
+                for cid in changed:
+                    cos[cid]["csm"] = (links.get(cid) or [None])[0]
+            except HubSpotError as e:
+                log.error("Email marketing companies → CSM: %s", e)
+        data["em_co"] = cos
 
     def _sdr_links(self, hs, tz, cfg):
         """Contacts who signed up through an SDR's personal signup link (…/client/signup?utm_source=<SDR>), read from
