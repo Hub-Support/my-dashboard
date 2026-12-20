@@ -850,9 +850,10 @@ def _inc_co_data(raw, args, today, cfg, g):
             cts = ctx["cts"].get(cid, [])
             fd = c.get("fdc")  # the company's First Deal Created Date
             cut = fd or day
-            acts = [a for x in cts for a in ctx["acts"].get(x, []) if a[0] in dict(INC_ACTS) and a[1] <= cut]
+            pre_n = c.get("sacts_pre")  # the company's own SDR Total Activities when its first deal was created (None: not known)
             out.append({"id": cid, "name": c.get("name") or f"Company {cid}", "owner": c.get("owner"), "day": day, "io": c.get("io") or "No type",
-                        "deal": fd, "acts": Counter(a[0] for a in acts), "source": c.get("src") or "No source",  # the company's own Lead source
+                        "deal": fd, "pre": pre_n or 0, "pre_known": pre_n is not None, "all_acts": c.get("sacts") or 0, "slast": c.get("slast"),
+                        "source": c.get("src") or "No source",  # the company's own Lead source
                         "stage": ((meta.get("stages") or {}).get(c.get("dstage") or "", {}).get("label") or "Unknown stage").strip() if c.get("dstage") else "No deal",
                         "meet_before": any(m <= fd for x in cts for m in ctx["meets"].get(x, [])) if fd else False})
         return out
@@ -875,38 +876,40 @@ def _inc_co_group(raw, args, today, cfg, g):
             t["help"] = help_
         return t
     io = lambda xs, k: sum(1 for x in xs if x["io"] == k)
-    tot = lambda xs: sum(sum(x["acts"].values()) for x in xs)
+    tot = lambda xs: sum(x["pre"] for x in xs)
+    nowork = lambda xs: sum(1 for x in xs if x["pre_known"] and not x["pre"])
     tiles = [tile("Companies", len(cur), len(prev), C(), "hero", f"SDR-team companies whose {d['dlabel']} date is in the period"
                   + (", with no First Demo schedule and no First Demo Delivered." if g == "kn" else ".")),
              tile("Inbound", io(cur, "Inbound"), io(prev, "Inbound"), C(io="Inbound")),
              tile("Outbound", io(cur, "Outbound"), io(prev, "Outbound"), C(io="Outbound")),
-             tile("SDR activity before the deal", tot(cur), tot(prev), C(),
-                  help_="Calls, one-to-one emails, notes, WhatsApp and SMS by the SDR team on the company’s SDR leads, up to the company’s First Deal Created Date (or the report’s date if there’s no deal).")]
+             tile("SDR activities before the deal", tot(cur), tot(prev), C(),
+                  help_="The company’s SDR Total Activities (calls, notes, emails and WhatsApp by SDRs) when its first deal was created; all of them if there’s no deal."),
+             tile("No SDR activity before the deal", nowork(cur), nowork(prev), C(nw="1"), "warn",
+                  "Companies whose SDR Total Activities was 0 when the first deal was created.")]
     if g == "kn":
         tiles.append(tile("No SDR meeting before the deal", sum(1 for x in cur if not x["meet_before"]), sum(1 for x in prev if not x["meet_before"]), C(nm="1"),
                           help_="No SDR demo meeting was booked on the company’s leads before its first deal was created."))
+
+    def stats(xs):
+        return {"cos": len(xs), "deal": sum(1 for x in xs if x["deal"]), "worked": sum(1 for x in xs if x["pre"]), "none": nowork(xs),
+                "all": tot(xs), "avg": round(tot(xs) / len(xs), 1) if xs else None, "ever": sum(x["all_acts"] for x in xs)}
 
     def rows_by(key, label_of, dk):
         gr = defaultdict(list)
         for x in cur:
             gr[x[key]].append(x)
-        rows = []
-        for k, xs in sorted(gr.items(), key=lambda kv: -len(kv[1])):
-            c = Counter()
-            for x in xs:
-                c.update(x["acts"])
-            rows.append({"label": label_of(k), "cos": len(xs), "deal": sum(1 for x in xs if x["deal"]), **{t: c[t] for t, _ in INC_ACTS}, "all": sum(c.values()),
-                         "drill": C(**{dk: k or "__none__"})})
+        rows = [{"label": label_of(k), **stats(xs), "drill": C(**{dk: k or "__none__"})} for k, xs in sorted(gr.items(), key=lambda kv: -len(kv[1]))]
         if rows:
-            c = Counter()
-            for x in cur:
-                c.update(x["acts"])
-            rows.append({"label": "Total", "_total": True, "cos": len(cur), "deal": sum(1 for x in cur if x["deal"]), **{t: c[t] for t, _ in INC_ACTS}, "all": sum(c.values())})
+            rows.append({"label": "Total", "_total": True, **stats(cur)})
         return rows
-    cols = lambda first: [["label", first], ["cos", "Companies", "n", {}], ["deal", "With a deal", "n", {"hd": "1"}]] + [[t, l, "n"] for t, l in INC_ACTS] + \
-        [["all", "Total SDR activity before the deal", "n"]]
+    cols = lambda first: [["label", first], ["cos", "Companies", "n", {}], ["deal", "With a deal", "n", {"hd": "1"}],
+                          ["worked", "Worked before the deal", "n", {"wk": "1"}], ["none", "No SDR activity before the deal", "n", {"nw": "1"}],
+                          ["all", "SDR activities before the deal", "n"], ["avg", "Per company"], ["ever", "SDR activities (all time)", "n"]]
     hc = {"With a deal": "Companies with a First Deal Created Date.",
-          "Total SDR activity before the deal": "Calls, one-to-one emails, notes, WhatsApp and SMS by the SDR team on the company’s SDR leads, up to the day its first deal was created."}
+          "Worked before the deal": "SDR Total Activities was above 0 when the first deal was created.",
+          "No SDR activity before the deal": "SDR Total Activities was 0 when the first deal was created.",
+          "SDR activities before the deal": "The company’s SDR Total Activities (calls, notes, emails and WhatsApp by SDRs) when its first deal was created.",
+          "SDR activities (all time)": "The company’s SDR Total Activities now, including activity after the deal."}
     stg = [k for k, _ in Counter(x["stage"] for x in cur if x["stage"] != "No deal").most_common()] + ["No deal"]
 
     def stage_rows(key, label_of, dk):
@@ -924,7 +927,7 @@ def _inc_co_group(raw, args, today, cfg, g):
     scols = lambda first: [["label", first], ["cos", "Companies", "n", {}]] + [[f"s{i}", st, "n", {"stg": st}] for i, st in enumerate(stg)]
     stage_help = "The company’s Deal Stage property (synced from its deal). No deal = the property is empty."
     tables = [{"type": "table", "title": "By SDR, with activity before the deal", "rows": rows_by("owner", lambda o: _owner_name(meta, o), "own"), "columns": cols("SDR (company owner)"),
-               "help_cols": hc, "help": "Companies by company owner, with the SDR team’s activity on their SDR leads before the first deal was created."},
+               "help_cols": hc, "help": "Companies by company owner, with the company’s own SDR activity count before the first deal was created."},
               {"type": "table", "title": "By lead source", "rows": rows_by("source", lambda v: v, "src"), "columns": cols("Lead source"), "help_cols": hc,
                "help": "The same companies by the company’s Lead source."},
               {"type": "table", "title": "SDR vs deal stage", "rows": stage_rows("owner", lambda o: _owner_name(meta, o), "own"), "columns": scols("SDR (company owner)"),
@@ -1067,19 +1070,7 @@ def _sdr_incentive_section(raw, args, today, cfg):
                  "KYB approved (any date)": "The signed-up company has a KYB Approved date.", "KYB approved in the period": "The company’s KYB Approved date is in the period."}
     inc_rows = [{"label": x["name"], "sdr": _owner_name(meta, x["owner"]), "source": x["source"], "io": x["io"], "dd": x["dd"], "kyb": x["kyb"]}
                 for x in sorted(inc, key=lambda x: x["kyb"], reverse=True)]
-    blocks = [_inc_day_group(raw, args, today, cfg)] + [_inc_co_group(raw, args, today, cfg, g) for g in ("ds", "dd", "kn")] + [
-        {"type": "group", "id": "inc1", "title": "Deals after an SDR demo meeting",
-         "summary": f"{len(dm):,} deals created {p} after an SDR demo meeting booked before the deal, with the SDR team’s activity on their contacts.",
-         "blocks": [{"type": "table", "title": "By SDR", "rows": meet_rows("sdr", lambda v: v, "sk"), "columns": meet_cols("SDR"), "help_cols": meet_help,
-                     "help": "Deals created in the period after an SDR demo meeting, credited to the meeting’s SDR, with the SDR activity on the deal’s contacts before the deal."},
-                    {"type": "table", "title": "By lead source", "rows": meet_rows("source", lambda v: v, "src"), "columns": meet_cols("Lead source"), "help_cols": meet_help,
-                     "help": "The same deals by the Lead source of the deal’s company."}]},
-        {"type": "group", "id": "inc2", "title": "Deals after an SDR signup link",
-         "summary": f"{len(dl):,} deals created {p} after someone signed up through an SDR’s signup link; {sum(1 for x in dl if x['kyb']):,} of their companies are KYB approved.",
-         "blocks": [{"type": "table", "title": "By SDR (link)", "rows": link_rows("lsdr", lambda v: v, "sk"), "columns": link_cols("SDR (link)"), "help_cols": link_help,
-                     "help": "Deals created in the period after a sign-up through the SDR’s personal signup link. Click a number to see each deal’s created, sign-up and KYB approved dates."},
-                    {"type": "table", "title": "By lead source", "rows": link_rows("source", lambda v: v, "src"), "columns": link_cols("Lead source"), "help_cols": link_help,
-                     "help": "The same deals by the Lead source of the signed-up company."}]},
+    blocks = [_inc_day_group(raw, args, today, cfg)] + [_inc_co_group(raw, args, today, cfg, g) for g in ("ds", "dd")] + [
         {"type": "group", "id": "inc3", "title": "Incentive deals",
          "summary": f"{len(inc):,} SDR companies KYB approved {p} after their first demo was delivered.",
          "blocks": [{"type": "tiles", "tiles": [{"label": "Incentive deals", "value": len(inc), "tone": "hero", "drill": I(r="inc"),
@@ -1089,8 +1080,7 @@ def _sdr_incentive_section(raw, args, today, cfg):
                      "help": "Each incentive company with its Lead source (from the company)."}]},
     ]
     blocks.append(_inc_meet_group(raw, args, today, cfg))
-    summary = [("n", len(dm)), ("t", " deals after an SDR demo meeting, "), ("n", len(dl)), ("t", " after an SDR signup link and "), ("n", len(inc)),
-               ("t", " incentive deals "), ("b", p), ("t", ".")]
+    summary = [("n", len(inc)), ("t", " incentive deals "), ("b", p), ("t", ".")]
     return {"id": "incentive", "title": "SDR Incentive", "blocks": blocks}, d["filters"], summary
 
 
@@ -1122,11 +1112,13 @@ def sdr_incentive_drill(raw, args, spec, page, cfg):
         cd = _inc_co_data(raw, args, today, cfg, g)
         xs = [x for x in cd["cur"] if (not spec.get("own") or (x["owner"] or "__none__") == spec["own"]) and (not spec.get("src") or x["source"] == spec["src"])
               and (not spec.get("io") or x["io"] == spec["io"]) and (spec.get("nm") != "1" or not x["meet_before"]) and (spec.get("hd") != "1" or x["deal"])
-              and (not spec.get("stg") or x["stage"] == spec["stg"])]
+              and (not spec.get("stg") or x["stage"] == spec["stg"]) and (spec.get("nw") != "1" or (x["pre_known"] and not x["pre"]))
+              and (spec.get("wk") != "1" or x["pre"])]
         items = [{"id": x["id"], "kind": "company", "name": x["name"], "sdr": _owner_name(meta, x["owner"]), "day": x["day"], "deal": x["deal"] or "—", "stage": x["stage"],
-                  "source": x["source"], "io": x["io"], "acts": sum(x["acts"].values())} for x in sorted(xs, key=lambda x: x["day"] or "", reverse=True)]
+                  "source": x["source"], "io": x["io"], "acts": x["pre"] if x["pre_known"] else "Not known", "ever": x["all_acts"], "slast": x["slast"] or "—"}
+                 for x in sorted(xs, key=lambda x: x["day"] or "", reverse=True)]
         cols = [["day", cd["dlabel"]], ["sdr", "SDR (company owner)"], ["deal", "First deal created"], ["stage", "Deal stage now"], ["source", "Lead source"], ["io", "Lead source type"],
-                ["acts", "SDR activity before the deal"]]
+                ["acts", "SDR activities before the deal"], ["ever", "SDR activities (all time)"], ["slast", "Last SDR activity"]]
         start = max(0, page) * PAGE
         return {"total": len(items), "page": page, "pages": (len(items) + PAGE - 1) // PAGE, "items": items[start:start + PAGE], "sorted": True,
                 "note": "Companies, newest first.", "columns": cols}
