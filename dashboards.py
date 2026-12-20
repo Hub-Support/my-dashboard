@@ -922,8 +922,8 @@ def _inc_co_group(raw, args, today, cfg, g):
         cnt = Counter(x[key] for x in cur if not (key == "source" and x[key] == "No source"))
         if cnt:
             k, n = cnt.most_common(1)[0]
-            tiles.append({"label": lab, "value": n, "drill": C(**{dk: k or "__none__"}),
-                          "note": f"{name(k)} · {round(100 * n / len(cur))}% of companies",
+            tiles.insert(1 + (key == "source"), {"label": lab, "value": name(k), "drill": C(**{dk: k or "__none__"}),
+                          "note": f"{n:,} companies · {round(100 * n / len(cur))}% of the report",
                           "help": f"The {'SDR (company owner)' if key == 'owner' else 'Lead source'} with the most companies in this report."})
     if g == "kn":
         tiles.append(tile("No SDR meeting before the deal", sum(1 for x in cur if not x["meet_before"]), sum(1 for x in prev if not x["meet_before"]), C(nm="1"),
@@ -1060,7 +1060,13 @@ def _inc_meet_group(raw, args, today, cfg):
          "help_cols": {"Booked": "Meetings booked through any BD demo link, credited to this SDR.", "Show rate": "Completed ÷ (Completed + No show).",
                        "Deal created": "A deal was created on the contact on or after the meeting was booked."}}]
     return {"type": "group", "id": "incmeet", "title": "Meetings", "summary": f"{len(rows):,} meetings booked {_label(mpre, '')}; {len(bl):,} directly through a BD demo link.", "filters": filters,
-            "blocks": [{"type": "bars", "title": "How meetings were booked", "rows": [{"label": k, "value": v, "drill": M(how=k)} for k, v in Counter(r["how"] for r in rows).most_common()]},
+            "blocks": [{"type": "tiles", "tiles": [{"label": "Meetings booked", "value": len(rows), "tone": "hero", "drill": M()}]
+                        + [{"label": "Top SDR", "value": _booker_name(meta, k), "drill": M(bks=k or "__none__"),
+                            "note": f"{n:,} SDR meetings · {round(100 * n / max(1, sum(1 for r in rows if r['kind'] == 'sdr')))}% of SDR meetings"}
+                           for k, n in Counter(r["booker"] for r in rows if r["kind"] == "sdr" and r["booker"] and r["booker"] != "__rr__").most_common(1)]
+                        + [{"label": "Top BD demo link", "value": k, "drill": M(bdl=k), "note": f"{n:,} meetings booked through it"}
+                           for k, n in Counter(r["bdl"] for r in bl).most_common(1)]},
+                       {"type": "bars", "title": "How meetings were booked", "rows": [{"label": k, "value": v, "drill": M(how=k)} for k, v in Counter(r["how"] for r in rows).most_common()]},
                        {"type": "bars", "title": "Meeting outcomes", "rows": [{"label": l, "value": n, "tone": t, "drill": M(out=k)}
                                                                               for k, l, t in MEET_OUT for n in [sum(r["outcome"] == k for r in rows)] if n]},
                        *direct]}
@@ -1114,7 +1120,10 @@ def _sdr_incentive_section(raw, args, today, cfg):
         {"type": "group", "id": "inc3", "title": "Incentive deals",
          "summary": f"{len(inc):,} SDR companies KYB approved {p} after their first demo was delivered.",
          "blocks": [{"type": "tiles", "tiles": [{"label": "Incentive deals", "value": len(inc), "tone": "hero", "drill": I(r="inc"),
-                                                 "help": "SDR-team companies whose KYB Approved date is in the period and whose First Demo Delivered date is on or before it."}]},
+                                                 "help": "SDR-team companies whose KYB Approved date is in the period and whose First Demo Delivered date is on or before it."}]
+                     + [{"label": lab, "value": nm(k), "note": f"{n:,} incentive deals · {round(100 * n / len(inc))}%"}
+                        for lab, key, nm in (("Top SDR", "owner", lambda o: _owner_name(meta, o)), ("Top lead source", "source", lambda v: v))
+                        for k, n in Counter(x[key] for x in inc if x.get(key) and x[key] != "No source").most_common(1)]},
                     {"type": "table", "title": "Incentive companies", "rows": inc_rows, "fold": "Show companies", "fold_key": "inc-cos",
                      "columns": [["label", "Company"], ["sdr", "SDR (company owner)"], ["source", "Lead source"], ["io", "Lead source type"], ["dd", "First demo delivered"], ["kyb", "KYB approved"]],
                      "help": "Each incentive company with its Lead source (from the company)."}]},
