@@ -918,6 +918,13 @@ def _inc_co_group(raw, args, today, cfg, g):
              tile("Outbound", io(cur, "Outbound"), io(prev, "Outbound"), C(io="Outbound")),
              tile(f"SDR activities {by}", tot(cur), tot(prev), C(),
                   help_="The company’s SDR Total Activities (calls, notes, emails and WhatsApp by SDRs) when its first deal was created; all of them if there’s no deal.")]
+    for key, lab, dk, name in (("owner", "Top SDR", "own", lambda o: _owner_name(meta, o)), ("source", "Top lead source", "src", lambda v: v)):
+        cnt = Counter(x[key] for x in cur if not (key == "source" and x[key] == "No source"))
+        if cnt:
+            k, n = cnt.most_common(1)[0]
+            tiles.append({"label": lab, "value": n, "drill": C(**{dk: k or "__none__"}),
+                          "note": f"{name(k)} · {round(100 * n / len(cur))}% of companies",
+                          "help": f"The {'SDR (company owner)' if key == 'owner' else 'Lead source'} with the most companies in this report."})
     if g == "kn":
         tiles.append(tile("No SDR meeting before the deal", sum(1 for x in cur if not x["meet_before"]), sum(1 for x in prev if not x["meet_before"]), C(nm="1"),
                           help_="No SDR demo meeting was booked on the company’s leads before its first deal was created."))
