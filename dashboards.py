@@ -779,7 +779,10 @@ def _inc_data(raw, args, today, cfg):
 
 INC_CO = {"ds": ("Companies by first demo scheduled", "First demo scheduled", "ds"),
           "dd": ("Companies by first demo delivered", "First demo delivered", "dd"),
-          "kn": ("KYB approved with no demo", "KYB approved", "kyb")}
+          "kn": ("KYB approved with no demo", "KYB approved", "kyb"),
+          # incentive reports: the SDR worked the company before its first deal, and
+          "sd": ("Demo delivered through an SDR", "First demo delivered", "dd"),   # ... an SDR demo meeting was booked on it by the demo date
+          "do": ("Direct onboarding", "KYB approved", "kyb")}                       # ... KYB approved with no demo date at all
 _CO_CTX = {}
 
 
@@ -824,7 +827,7 @@ def _inc_co_data(raw, args, today, cfg, g):
     meta = raw["meta"]
     title, dlabel, field = INC_CO[g]
     cos = raw.get("sdr_co") or {}
-    verb = {"ds": "Scheduled", "dd": "Delivered", "kn": "KYB approved"}[g]
+    verb = {"ds": "Scheduled", "dd": "Delivered", "kn": "KYB approved", "sd": "Delivered", "do": "KYB approved"}[g]
     opts = [[k, l] for k, l in date_options(verb) if k != "any"]
     pk = f"i{g}pre"
     pre = args.get(pk) if args.get(pk) in {o[0] for o in opts} else "this_month"
@@ -845,7 +848,9 @@ def _inc_co_data(raw, args, today, cfg, g):
             day = (c.get("dd") or c.get("pdd")) if field == "dd" else c.get(field)
             if not in_range(day, r):
                 continue
-            if g == "kn" and (c.get("ds") or c.get("dd")):
+            if g in ("kn", "do") and (c.get("ds") or c.get("dd")):
+                continue
+            if g in ("sd", "do") and not c.get("sacts_pre"):  # no SDR activity before the first deal (or not known)
                 continue
             cts = ctx["cts"].get(cid, [])
             fd = c.get("fdc")  # the company's First Deal Created Date
@@ -855,7 +860,10 @@ def _inc_co_data(raw, args, today, cfg, g):
                         "deal": fd, "pre": pre_n or 0, "pre_known": pre_n is not None, "all_acts": c.get("sacts") or 0, "slast": c.get("slast"),
                         "source": c.get("src") or "No source",  # the company's own Lead source
                         "stage": ((meta.get("stages") or {}).get(c.get("dstage") or "", {}).get("label") or "Unknown stage").strip() if c.get("dstage") else "No deal",
-                        "meet_before": any(m <= fd for x in cts for m in ctx["meets"].get(x, [])) if fd else False})
+                        "meet_before": any(m <= fd for x in cts for m in ctx["meets"].get(x, [])) if fd else False,
+                        "meet_day": min((m for x in cts for m in ctx["meets"].get(x, []) if m <= day), default=None)})
+            if g == "sd" and not out[-1]["meet_day"]:  # no SDR demo meeting booked by the demo date
+                out.pop()
         return out
     return {"title": title, "dlabel": dlabel, "pre": pre, "rng": rng, "filters": filters, "cur": pick(rng), "prev": pick(prng),
             "plabel": SQ_PREV.get(pre, "the previous period")}
@@ -879,13 +887,17 @@ def _inc_co_group(raw, args, today, cfg, g):
     tot = lambda xs: sum(x["pre"] for x in xs)
     nowork = lambda xs: sum(1 for x in xs if x["pre_known"] and not x["pre"])
     tiles = [tile("Companies", len(cur), len(prev), C(), "hero", f"SDR-team companies whose {d['dlabel']} date is in the period"
-                  + (", with no First Demo schedule and no First Demo Delivered." if g == "kn" else ".")),
+                  + {"kn": ", with no First Demo schedule and no First Demo Delivered.",
+                     "sd": ", with SDR activity before the first deal and an SDR demo meeting (round robin, an SDR or BD demo link) booked by the demo date.",
+                     "do": ", with no demo date and with SDR activity before the first deal."}.get(g, ".")),
              tile("Inbound", io(cur, "Inbound"), io(prev, "Inbound"), C(io="Inbound")),
              tile("Outbound", io(cur, "Outbound"), io(prev, "Outbound"), C(io="Outbound")),
              tile("SDR activities before the deal", tot(cur), tot(prev), C(),
                   help_="The company’s SDR Total Activities (calls, notes, emails and WhatsApp by SDRs) when its first deal was created; all of them if there’s no deal."),
              tile("No SDR activity before the deal", nowork(cur), nowork(prev), C(nw="1"), "warn",
                   "Companies whose SDR Total Activities was 0 when the first deal was created.")]
+    if g in ("sd", "do"):  # these reports only hold companies the SDRs worked, so the "no activity" tile would always be 0
+        tiles = [t for t in tiles if t["label"] != "No SDR activity before the deal"]
     if g == "kn":
         tiles.append(tile("No SDR meeting before the deal", sum(1 for x in cur if not x["meet_before"]), sum(1 for x in prev if not x["meet_before"]), C(nm="1"),
                           help_="No SDR demo meeting was booked on the company’s leads before its first deal was created."))
@@ -935,7 +947,9 @@ def _inc_co_group(raw, args, today, cfg, g):
               {"type": "table", "title": "Lead source vs deal stage", "rows": stage_rows("source", lambda v: v, "src"), "columns": scols("Lead source"),
                "help": stage_help}]
     summ = f"{len(cur):,} companies with {d['dlabel']} {_label(d['pre'], '')}"
-    summ += "; no First Demo schedule and no First Demo Delivered." if g == "kn" else "."
+    summ += {"kn": "; no First Demo schedule and no First Demo Delivered.",
+             "sd": "; each had SDR activity before its first deal and an SDR demo meeting by the demo date.",
+             "do": "; no demo date, and SDR activity before the first deal."}.get(g, ".")
     return {"type": "group", "id": f"inc{g}", "title": d["title"], "summary": summ, "filters": d["filters"], "blocks": [{"type": "tiles", "tiles": tiles}] + tables,
             "fold": "Show more"}
 
@@ -1070,7 +1084,7 @@ def _sdr_incentive_section(raw, args, today, cfg):
                  "KYB approved (any date)": "The signed-up company has a KYB Approved date.", "KYB approved in the period": "The company’s KYB Approved date is in the period."}
     inc_rows = [{"label": x["name"], "sdr": _owner_name(meta, x["owner"]), "source": x["source"], "io": x["io"], "dd": x["dd"], "kyb": x["kyb"]}
                 for x in sorted(inc, key=lambda x: x["kyb"], reverse=True)]
-    blocks = [_inc_day_group(raw, args, today, cfg)] + [_inc_co_group(raw, args, today, cfg, g) for g in ("ds", "dd")] + [
+    blocks = [_inc_day_group(raw, args, today, cfg)] + [_inc_co_group(raw, args, today, cfg, g) for g in ("ds", "dd", "sd", "do")] + [
         {"type": "group", "id": "inc3", "title": "Incentive deals",
          "summary": f"{len(inc):,} SDR companies KYB approved {p} after their first demo was delivered.",
          "blocks": [{"type": "tiles", "tiles": [{"label": "Incentive deals", "value": len(inc), "tone": "hero", "drill": I(r="inc"),
