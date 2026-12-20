@@ -398,8 +398,8 @@ class Store:
 
             if "sdr" in want and todo("sdr_co"):  # SDR companies: first demo delivered, KYB approved, inbound/outbound
                 try:
-                    self._sdr_companies(hs, data, meta, tz, cfg, full or data.get("sdr_co_v") != 5, since["sdr"])  # v3 Company type, v4 First Deal Created Date, v5 Deal Stage + Lead source
-                    data["sdr_co_v"] = 5
+                    self._sdr_companies(hs, data, meta, tz, cfg, full or data.get("sdr_co_v") != 7, since["sdr"])  # v3 Company type, v4 First Deal Created Date, v5 Deal Stage + Lead source
+                    data["sdr_co_v"] = 7  # v7: with the history of SDR Total Activities; v6: the company's SDR Total Activities / SDR Last Activity Date
                     meta["sdr_co_error"] = None
                 except HubSpotError as e:
                     log.error("SDR companies: %s", e)
@@ -869,7 +869,7 @@ class Store:
                       if (st.get("label") or "").strip().lower().startswith("demo delivered") and "partner" in (st.get("pipeline") or "").lower()]
         partner_dd = partner_dd or ["1445446832"]
         props = ["name", "hubspot_owner_id", "first_demo_schedule", "first_demo_no_show", "first_demo_delivered", "kyb_approved", "lead_source_type", "hubspot_team_id",
-                 "first_deal_created_date", "deal_stage", "lead_source"]
+                 "first_deal_created_date", "deal_stage", "lead_source", "sdr_total_activities", "sdr_last_activity_date"]
         changed = []
         self.set(message="Pulling SDR companies")
 
@@ -884,10 +884,35 @@ class Store:
                             "dns": local_day(p.get("first_demo_no_show"), tz), "dd": local_day(p.get("first_demo_delivered"), tz),
                             "kyb": local_day(p.get("kyb_approved"), tz), "io": p.get("lead_source_type") or None, "pdd": (cos.get(cid) or {}).get("pdd"),
                             "fdc": local_day(p.get("first_deal_created_date"), tz),
-                            "dstage": p.get("deal_stage") or None, "src": p.get("lead_source") or None}
+                            "dstage": p.get("deal_stage") or None, "src": p.get("lead_source") or None,
+                            # the company's own SDR activity fields: all-time count, the latest one, and (below) the count when the first deal was created
+                            "sacts": int(num(p.get("sdr_total_activities"))), "slast": local_day(p.get("sdr_last_activity_date"), tz),
+                            "slast_ms": epoch_ms(p.get("sdr_last_activity_date")), "fdc_ms": epoch_ms(p.get("first_deal_created_date"))}
+                cos[cid]["sacts_pre"] = self._acts_pre(cos[cid], None)
                 changed.append(cid)
         hs.search_each("companies", [{"propertyName": "hubspot_team_id", "operator": "EQ", "value": team}], props,
                        "hs_lastmodifieddate", 0 if full else since_ms, handle)
+        # the history of SDR Total Activities ([[day, count]]), so a report can tell the count on any day (before the deal, the demo, KYB approval)
+        need = [c for c in changed if cos[c]["sacts"]]
+        for i in range(0, len(need), 50):
+            self.set(message=f"Reading SDR activity history: {i:,} of {len(need):,} companies")
+            try:
+                j = hs.call("POST", "/crm/v3/objects/companies/batch/read",
+                            body={"inputs": [{"id": x} for x in need[i:i + 50]], "properties": [], "propertiesWithHistory": ["sdr_total_activities"]})
+            except HubSpotError as e:
+                log.error("SDR activity history: %s", e)
+                break
+            for r in j.get("results", []):
+                cid = str(r["id"])
+                if cid in cos:
+                    hist = (r.get("propertiesWithHistory") or {}).get("sdr_total_activities") or []
+                    cos[cid]["sacts_pre"] = self._acts_pre(cos[cid], hist)
+                    days = {}
+                    for h in sorted(hist, key=lambda h: epoch_ms(h.get("timestamp")) or 0):  # oldest first: the day's last value wins
+                        d = local_day(h.get("timestamp"), tz)
+                        if d:
+                            days[d] = int(num(h.get("value")))
+                    cos[cid]["sh"] = sorted([d, v] for d, v in days.items())
         if changed:  # the OR in the report: an associated deal entered Demo Delivered (Partners)
             links = hs.associations("companies", "deals", changed)
             deal_ids = sorted({d for ds in links.values() for d in ds})
@@ -902,6 +927,20 @@ class Store:
                 days = [entered[d] for d in links.get(cid, []) if d in entered]
                 cos[cid]["pdd"] = min(days) if days else None
         data["sdr_co"] = cos
+
+    @staticmethod
+    def _acts_pre(c, hist):
+        """The company's SDR Total Activities when its first deal was created. Without a deal, or when the latest SDR activity came
+        before the deal, that's the count now. Otherwise it's read from the field's history (None: not known)."""
+        if not c.get("fdc_ms") or not c.get("slast_ms") or c["slast_ms"] <= c["fdc_ms"]:
+            return c.get("sacts") or 0
+        if hist is None:
+            return None
+        before = [h for h in hist if (epoch_ms(h.get("timestamp")) or 0) <= c["fdc_ms"]]
+        if before:
+            return int(num(max(before, key=lambda h: epoch_ms(h.get("timestamp")) or 0).get("value")))
+        oldest = min(hist, key=lambda h: epoch_ms(h.get("timestamp")) or 0) if hist else None
+        return 0 if not oldest or int(num(oldest.get("value"))) <= 1 else None  # the history starts after the deal: 0 only if it starts at the first activity
 
     ACT_OBJECTS = (("calls", "c"), ("emails", "e"), ("notes", "n"), ("communications", "w"))
 

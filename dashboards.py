@@ -786,6 +786,24 @@ INC_CO = {"ds": ("Companies by first demo scheduled", "First demo scheduled", "d
 _CO_CTX = {}
 
 
+def _acts_at(c, day):
+    """A company's SDR Total Activities at the end of a day, from the field's history (None: not known)."""
+    n = c.get("sacts") or 0
+    if not n:
+        return 0 if "sacts" in c else None
+    if not day:
+        return n
+    if c.get("slast") and c["slast"] <= day:
+        return n
+    sh = c.get("sh")
+    if sh is None:
+        return None
+    before = [v for dd, v in sh if dd <= day]
+    if before:
+        return before[-1]
+    return 0 if sh and sh[0][1] <= 1 else None  # the history starts after that day: 0 only if it starts at the first activity
+
+
 def _co_ctx(raw, cfg):
     """Per SDR company: its SDR leads, the first deal's create day, SDR activity on its leads, SDR demo meetings on them, and lead source."""
     key = (id(raw), raw.get("synced_at"))
@@ -850,12 +868,14 @@ def _inc_co_data(raw, args, today, cfg, g):
                 continue
             if g in ("kn", "do") and (c.get("ds") or c.get("dd")):
                 continue
-            if g in ("sd", "do") and not c.get("sacts_pre"):  # no SDR activity before the first deal (or not known)
+            if g in ("sd", "do") and not _acts_at(c, day):  # no SDR activity by the demo / KYB approved date (or not known)
                 continue
             cts = ctx["cts"].get(cid, [])
             fd = c.get("fdc")  # the company's First Deal Created Date
             cut = fd or day
-            pre_n = c.get("sacts_pre")  # the company's own SDR Total Activities when its first deal was created (None: not known)
+            # the company's own SDR Total Activities when its first deal was created (None: not known);
+            # in the SDR-worked reports, by the report's date (demo delivered / KYB approved) instead
+            pre_n = _acts_at(c, day) if g in ("sd", "do") else c.get("sacts_pre")
             out.append({"id": cid, "name": c.get("name") or f"Company {cid}", "owner": c.get("owner"), "day": day, "io": c.get("io") or "No type",
                         "deal": fd, "pre": pre_n or 0, "pre_known": pre_n is not None, "all_acts": c.get("sacts") or 0, "slast": c.get("slast"),
                         "source": c.get("src") or "No source",  # the company's own Lead source
@@ -884,15 +904,19 @@ def _inc_co_group(raw, args, today, cfg, g):
             t["help"] = help_
         return t
     io = lambda xs, k: sum(1 for x in xs if x["io"] == k)
+    if not any("sacts" in c for c in (raw.get("sdr_co") or {}).values()):
+        return {"type": "group", "id": f"inc{g}", "title": d["title"], "summary": "The companies’ SDR activity fields are read on the next pull (Pull changes now).",
+                "filters": d["filters"], "blocks": []}
+    by = "by the demo" if g == "sd" else "by KYB approval" if g == "do" else "before the deal"
     tot = lambda xs: sum(x["pre"] for x in xs)
     nowork = lambda xs: sum(1 for x in xs if x["pre_known"] and not x["pre"])
     tiles = [tile("Companies", len(cur), len(prev), C(), "hero", f"SDR-team companies whose {d['dlabel']} date is in the period"
                   + {"kn": ", with no First Demo schedule and no First Demo Delivered.",
-                     "sd": ", with SDR activity before the first deal and an SDR demo meeting (round robin, an SDR or BD demo link) booked by the demo date.",
-                     "do": ", with no demo date and with SDR activity before the first deal."}.get(g, ".")),
+                     "sd": ", with SDR activity and an SDR demo meeting (round robin, an SDR or BD demo link) booked by the demo date.",
+                     "do": ", with no demo date and with SDR activity on the company by the KYB approved date."}.get(g, ".")),
              tile("Inbound", io(cur, "Inbound"), io(prev, "Inbound"), C(io="Inbound")),
              tile("Outbound", io(cur, "Outbound"), io(prev, "Outbound"), C(io="Outbound")),
-             tile("SDR activities before the deal", tot(cur), tot(prev), C(),
+             tile(f"SDR activities {by}", tot(cur), tot(prev), C(),
                   help_="The company’s SDR Total Activities (calls, notes, emails and WhatsApp by SDRs) when its first deal was created; all of them if there’s no deal."),
              tile("No SDR activity before the deal", nowork(cur), nowork(prev), C(nw="1"), "warn",
                   "Companies whose SDR Total Activities was 0 when the first deal was created.")]
@@ -916,11 +940,11 @@ def _inc_co_group(raw, args, today, cfg, g):
         return rows
     cols = lambda first: [["label", first], ["cos", "Companies", "n", {}], ["deal", "With a deal", "n", {"hd": "1"}],
                           ["worked", "Worked before the deal", "n", {"wk": "1"}], ["none", "No SDR activity before the deal", "n", {"nw": "1"}],
-                          ["all", "SDR activities before the deal", "n"], ["avg", "Per company"], ["ever", "SDR activities (all time)", "n"]]
+                          ["all", f"SDR activities {by}", "n"], ["avg", "Per company"], ["ever", "SDR activities (all time)", "n"]]
     hc = {"With a deal": "Companies with a First Deal Created Date.",
           "Worked before the deal": "SDR Total Activities was above 0 when the first deal was created.",
           "No SDR activity before the deal": "SDR Total Activities was 0 when the first deal was created.",
-          "SDR activities before the deal": "The company’s SDR Total Activities (calls, notes, emails and WhatsApp by SDRs) when its first deal was created.",
+          f"SDR activities {by}": "The company’s SDR Total Activities (calls, notes, emails and WhatsApp by SDRs) " + ("on the report’s date." if g in ("sd", "do") else "when its first deal was created."),
           "SDR activities (all time)": "The company’s SDR Total Activities now, including activity after the deal."}
     stg = [k for k, _ in Counter(x["stage"] for x in cur if x["stage"] != "No deal").most_common()] + ["No deal"]
 
@@ -948,8 +972,8 @@ def _inc_co_group(raw, args, today, cfg, g):
                "help": stage_help}]
     summ = f"{len(cur):,} companies with {d['dlabel']} {_label(d['pre'], '')}"
     summ += {"kn": "; no First Demo schedule and no First Demo Delivered.",
-             "sd": "; each had SDR activity before its first deal and an SDR demo meeting by the demo date.",
-             "do": "; no demo date, and SDR activity before the first deal."}.get(g, ".")
+             "sd": "; each had SDR activity and an SDR demo meeting by the demo date.",
+             "do": "; no demo date, and SDR activity on the company by the KYB approved date."}.get(g, ".")
     return {"type": "group", "id": f"inc{g}", "title": d["title"], "summary": summ, "filters": d["filters"], "blocks": [{"type": "tiles", "tiles": tiles}] + tables,
             "fold": "Show more"}
 
