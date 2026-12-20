@@ -917,11 +917,7 @@ def _inc_co_group(raw, args, today, cfg, g):
              tile("Inbound", io(cur, "Inbound"), io(prev, "Inbound"), C(io="Inbound")),
              tile("Outbound", io(cur, "Outbound"), io(prev, "Outbound"), C(io="Outbound")),
              tile(f"SDR activities {by}", tot(cur), tot(prev), C(),
-                  help_="The company’s SDR Total Activities (calls, notes, emails and WhatsApp by SDRs) when its first deal was created; all of them if there’s no deal."),
-             tile("No SDR activity before the deal", nowork(cur), nowork(prev), C(nw="1"), "warn",
-                  "Companies whose SDR Total Activities was 0 when the first deal was created.")]
-    if g in ("sd", "do"):  # these reports only hold companies the SDRs worked, so the "no activity" tile would always be 0
-        tiles = [t for t in tiles if t["label"] != "No SDR activity before the deal"]
+                  help_="The company’s SDR Total Activities (calls, notes, emails and WhatsApp by SDRs) when its first deal was created; all of them if there’s no deal.")]
     if g == "kn":
         tiles.append(tile("No SDR meeting before the deal", sum(1 for x in cur if not x["meet_before"]), sum(1 for x in prev if not x["meet_before"]), C(nm="1"),
                           help_="No SDR demo meeting was booked on the company’s leads before its first deal was created."))
@@ -939,11 +935,10 @@ def _inc_co_group(raw, args, today, cfg, g):
             rows.append({"label": "Total", "_total": True, **stats(cur)})
         return rows
     cols = lambda first: [["label", first], ["cos", "Companies", "n", {}], ["deal", "With a deal", "n", {"hd": "1"}],
-                          ["worked", "Worked before the deal", "n", {"wk": "1"}], ["none", "No SDR activity before the deal", "n", {"nw": "1"}],
+                          ["worked", "Worked before the deal", "n", {"wk": "1"}],
                           ["all", f"SDR activities {by}", "n"], ["avg", "Per company"], ["ever", "SDR activities (all time)", "n"]]
     hc = {"With a deal": "Companies with a First Deal Created Date.",
           "Worked before the deal": "SDR Total Activities was above 0 when the first deal was created.",
-          "No SDR activity before the deal": "SDR Total Activities was 0 when the first deal was created.",
           f"SDR activities {by}": "The company’s SDR Total Activities (calls, notes, emails and WhatsApp by SDRs) " + ("on the report’s date." if g in ("sd", "do") else "when its first deal was created."),
           "SDR activities (all time)": "The company’s SDR Total Activities now, including activity after the deal."}
     stg = [k for k, _ in Counter(x["stage"] for x in cur if x["stage"] != "No deal").most_common()] + ["No deal"]
