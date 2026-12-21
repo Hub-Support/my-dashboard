@@ -18,7 +18,9 @@ CSM_PROPS = ["verified_company_name", "client", "company_name", "client_id", "cr
              "all_time_transactions", "last_30_days_transactions",
              # rolling 15 days, written by the payment sync
              "last_15_days_tpv", "previous_15_days_tpv", "last_15_days_transactions", "previous_15_days_transactions",
-             "last_15_days_auth_rate", "previous_15_days_auth_rate"] + \
+             "last_15_days_auth_rate", "previous_15_days_auth_rate",
+             # rolling 7 days (TPV only)
+             "last_7_days_tpv", "previous_7_days_tpv"] + \
             [f.format(p=p) for m in METRICS.values() for f in m for p in PERIODS]
 SOURCE = "csm-v2"  # where the saved history came from; history saved from another source is dropped
 DAILY_DAYS = 45      # how many days of daily All Time TPV / transactions to keep (rolling 15 days over the 15 before need 30)
@@ -138,6 +140,7 @@ def pull(hs, csm_obj, csm_ids, old, full, tz, week_starts_on, progress=None):
         rec = {"name": p.get("verified_company_name") or p.get("client") or p.get("company_name"), "client_id": _id(p.get("client_id")),
                "crn": _id(p.get("crn__commercial_registration_number")), "all": _num(p.get("all_time_tpv")), "d30": _num(p.get("last_30_days_tpv")),
                "all_tx": _num(p.get("all_time_transactions")), "d30_tx": _num(p.get("last_30_days_transactions")),
+               "d7": {"t": _num(p.get("last_7_days_tpv")), "p": _num(p.get("previous_7_days_tpv"))},
                "d15": {"t": _num(p.get("last_15_days_tpv")), "p": _num(p.get("previous_15_days_tpv")), "tx": _num(p.get("last_15_days_transactions")),
                        "px": _num(p.get("previous_15_days_transactions")), "auth": _num(p.get("last_15_days_auth_rate")),
                        "pauth": _num(p.get("previous_15_days_auth_rate"))}}

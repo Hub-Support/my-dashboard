@@ -3740,6 +3740,47 @@ def _r15_group(raw, today, accounts):
                         "help": "Rolling 15 days by CSM (record owner), from the Last / Previous 15 Days fields."}]}
 
 
+def _r7_group(raw, today, accounts):
+    """Rolling 7 days, from the CSM records’ Last / Previous 7 days TPV fields (TPV only: there are no 7-day transaction or auth fields)."""
+    meta = raw["meta"]
+    if not any((a.get("d7") or {}).get("t") is not None for a in accounts):
+        return {"type": "message", "text": "Last 7 days TPV is read from the CSM records at the next pull (Pull changes now)."}
+    g = lambda a, k: (a.get("d7") or {}).get(k)
+    t, p = sum(g(a, "t") or 0 for a in accounts), sum(g(a, "p") or 0 for a in accounts)
+    ch = _chg(t, p)
+    R = lambda **kw: D(tpv="r7", **kw)
+    tone = {"tone": "ok" if ch >= 0 else "bad"} if ch is not None else {}
+    act, pact = sum(1 for a in accounts if (g(a, "t") or 0) > 0), sum(1 for a in accounts if (g(a, "p") or 0) > 0)
+    grow = sum(1 for a in accounts if (g(a, "t") or 0) > (g(a, "p") or 0) and (g(a, "p") or 0) > 0)
+    drop = sum(1 for a in accounts if (g(a, "p") or 0) > 0 and (g(a, "t") or 0) < (g(a, "p") or 0))
+    tiles = [{"label": "TPV, last 7 days", "value": round(t), "fmt": "sar", "tone": "hero", "drill": R(), "help": "Sum of the CSM records’ Last 7 days TPV: a rolling 7 days, not a calendar week."},
+             {"label": "TPV, previous 7 days", "value": round(p), "fmt": "sar", "drill": R(w="prev"), "help": "Sum of Previous 7 days TPV: the 7 days before those."},
+             {"label": "TPV change", "value": ch, "fmt": "pct", "note": "Last 7 days vs the previous 7", **tone},
+             {"label": "Accounts with TPV, last 7 days", "value": act, "drill": R(act="1"), "note": f"vs {pact:,} the previous 7 days"},
+             {"label": "Accounts growing", "value": grow, "tone": "ok", "drill": R(mv="up"), "note": "more TPV than the previous 7 days"},
+             {"label": "Accounts declining", "value": drop, "tone": "bad" if drop else None, "drill": R(mv="down"), "note": "less TPV than the previous 7 days"}]
+    per = defaultdict(list)
+    for a in accounts:
+        per[a["owner"]].append(a)
+    rows = []
+    for o, xs in per.items():
+        st, sp = sum(g(a, "t") or 0 for a in xs), sum(g(a, "p") or 0 for a in xs)
+        if not (st or sp):
+            continue
+        rows.append({"label": _owner_name(meta, o), "t": round(st), "p": round(sp), "ch": _chg(st, sp),
+                     "act": sum(1 for a in xs if (g(a, "t") or 0) > 0), "drill": R(owner=o or "__none__")})
+    rows.sort(key=lambda r: -r["t"])
+    if rows:
+        rows.append({"label": "Total", "_total": True, "t": round(t), "p": round(p), "ch": ch, "act": act})
+    return {"type": "group", "id": "r7", "title": "Last 7 days TPV (rolling)", "fold": "Show more",
+            "summary": f"SAR {round(t):,} in the last 7 days against SAR {round(p):,} in the previous 7" + (f" ({'+' if ch >= 0 else ''}{ch}%)." if ch is not None else "."),
+            "blocks": [{"type": "tiles", "tiles": tiles},
+                       {"type": "table", "title": "Last 7 days by CSM", "rows": rows,
+                        "columns": [["label", "CSM"], ["t", "TPV, last 7 days", "sar", {}], ["p", "TPV, previous 7 days", "sar", {"w": "prev"}], ["ch", "TPV change", "pct"],
+                                    ["act", "Accounts with TPV", "n", {"act": "1"}]],
+                        "help": "Rolling 7 days by CSM (record owner), from the Last / Previous 7 days TPV fields."}]}
+
+
 def _csm_tpv_blocks(raw, args, today, cfg, accounts):
     """The TPV report: an overview of every period, then a block for each (weekly, monthly, quarterly, yearly)."""
     import tpv as T
@@ -3753,7 +3794,7 @@ def _csm_tpv_blocks(raw, args, today, cfg, accounts):
     if accounts and not any(a[p]["this"] is not None or a[p]["last"] is not None for a in accounts for p in T.PERIODS):
         blocks.append({"type": "message", "tone": "error", "text": "The CSM records’ TPV fields (This/Last Week, Month, Quarter and Year TPV) are empty in HubSpot, so everything here shows 0. "
                        "They fill in once the payment-system sync writes them; this report updates at the next pull after that."})
-    blocks.append(_r15_group(raw, today, accounts) if _has15(accounts) else _r14_group(raw, today, accounts))
+    rolling = [_r7_group(raw, today, accounts), _r15_group(raw, today, accounts) if _has15(accounts) else _r14_group(raw, today, accounts)]
     facts = {per: _tpv_period_facts(raw, accounts, per, today, cfg) for per, _ in TPV_PERIODS}
     overview = []
     for per, adj in TPV_PERIODS:
@@ -3766,6 +3807,7 @@ def _csm_tpv_blocks(raw, args, today, cfg, accounts):
          "help": f"HubSpot’s This {TPV_WORD[per].capitalize()} % change, for all accounts together: (this {TPV_WORD[per]} so far − last {TPV_WORD[per]}) ÷ last {TPV_WORD[per]}. Early in a {TPV_WORD[per]} it reads low because the {TPV_WORD[per]} isn’t finished."} for per, adj in TPV_PERIODS] + [
         {"label": "All-time TPV", "value": round(sum(a.get("all") or 0 for a in accounts)), "fmt": "sar", "tone": "hero", "note": f"{len(accounts):,} accounts",
          "help": "Sum of the CSM records’ All Time TPV: every qualifying payment, with no date limit."}]})
+    blocks += rolling  # the overview on top, then the rolling 7 days, then the rolling 15 days
     blocks.append({"type": "table", "title": "Every period at a glance", "compact": True, "no_total": True,
                    "help_cols": {"Period": "Weekly, monthly, quarterly or yearly TPV.", "Current": "The period in progress.", "This period so far": "TPV of the period in progress, to date.",
                                  "Last period": "TPV of the whole previous period.",
@@ -3801,6 +3843,28 @@ def csm_tpv_drill(raw, args, spec, page, cfg):
     if spec.get("loc"):  # a number inside a period block: that block’s CSM, stage and tier filters apply
         accounts, _ = _tpv_local(raw, args, accounts, per)
     meta = raw["meta"]
+    if spec.get("tpv") == "r7":  # the rolling 7 days, from the CSM records’ own fields
+        g = lambda a, k: (a.get("d7") or {}).get(k)
+        xs = [a for a in accounts if "owner" not in spec or (a["owner"] or "__none__") == spec["owner"]]
+        if spec.get("act") == "1":
+            xs = [a for a in xs if (g(a, "t") or 0) > 0]
+        if spec.get("mv") == "up":
+            xs = [a for a in xs if (g(a, "t") or 0) > (g(a, "p") or 0) and (g(a, "p") or 0) > 0]
+        elif spec.get("mv") == "down":
+            xs = [a for a in xs if (g(a, "p") or 0) > 0 and (g(a, "t") or 0) < (g(a, "p") or 0)]
+        k = "p" if spec.get("w") == "prev" else "t"
+        xs = [a for a in xs if g(a, "t") or g(a, "p")]
+        xs.sort(key=lambda a: -(g(a, k) or 0))
+        portal = meta.get("portal") or str(cfg.get("portal_id") or "")
+        type_id = meta.get("csm_type") or cfg.get("csm_type_id")
+        items = [{"id": a["csm"], "name": a["name"] or f"Account {a['csm']}",
+                  "url": f"https://app.hubspot.com/contacts/{portal}/record/{type_id}/{a['csm']}" if portal and type_id else None,
+                  "owner": _owner_name(meta, a["owner"]), "cid": a["client_id"] or "—", "t": round(g(a, "t") or 0), "p": round(g(a, "p") or 0),
+                  "ch": _chg(g(a, "t") or 0, g(a, "p") or 0)} for a in xs]
+        start = max(0, page) * PAGE
+        return {"total": len(items), "page": page, "pages": (len(items) + PAGE - 1) // PAGE, "items": items[start:start + PAGE], "named": True, "sorted": True,
+                "note": "Largest first.", "columns": [["owner", "CSM"], ["cid", "Client ID"], ["t", "TPV, last 7 days", "sar"], ["p", "TPV, previous 7 days", "sar"],
+                                                      ["ch", "Change", "pct"]]}
     if spec.get("tpv") == "r15":  # the rolling 15 days, from the CSM records’ own fields
         g = lambda a, k: (a.get("d15") or {}).get(k)
         xs = [a for a in accounts if "owner" not in spec or (a["owner"] or "__none__") == spec["owner"]]
