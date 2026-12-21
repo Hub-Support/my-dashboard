@@ -3753,12 +3753,17 @@ def _r7_group(raw, today, accounts):
     act, pact = sum(1 for a in accounts if (g(a, "t") or 0) > 0), sum(1 for a in accounts if (g(a, "p") or 0) > 0)
     grow = sum(1 for a in accounts if (g(a, "t") or 0) > (g(a, "p") or 0) and (g(a, "p") or 0) > 0)
     drop = sum(1 for a in accounts if (g(a, "p") or 0) > 0 and (g(a, "t") or 0) < (g(a, "p") or 0))
+    coll = lambda a: (g(a, "p") or 0) > 0 and (g(a, "t") or 0) <= 0.6 * (g(a, "p") or 0)  # spending collapsed: down 40% or more
+    ncoll = sum(1 for a in accounts if coll(a))
     tiles = [{"label": "TPV, last 7 days", "value": round(t), "fmt": "sar", "tone": "hero", "drill": R(), "help": "Sum of the CSM records’ Last 7 days TPV: a rolling 7 days, not a calendar week."},
              {"label": "TPV, previous 7 days", "value": round(p), "fmt": "sar", "drill": R(w="prev"), "help": "Sum of Previous 7 days TPV: the 7 days before those."},
              {"label": "TPV change", "value": ch, "fmt": "pct", "note": "Last 7 days vs the previous 7", **tone},
              {"label": "Accounts with TPV, last 7 days", "value": act, "drill": R(act="1"), "note": f"vs {pact:,} the previous 7 days"},
              {"label": "Accounts growing", "value": grow, "tone": "ok", "drill": R(mv="up"), "note": "more TPV than the previous 7 days"},
-             {"label": "Accounts declining", "value": drop, "tone": "bad" if drop else None, "drill": R(mv="down"), "note": "less TPV than the previous 7 days"}]
+             {"label": "Accounts declining", "value": drop, "tone": "bad" if drop else None, "drill": R(mv="down"), "note": "less TPV than the previous 7 days"},
+             {"label": "Spending collapsed", "value": ncoll, "tone": "bad" if ncoll else None, "drill": R(mv="collapse"),
+              "note": f"TPV down 40%+ · {round(100 * ncoll / max(1, pact))}% of accounts with TPV before",
+              "help": "Accounts whose Last 7 days TPV is at least 40% below their Previous 7 days TPV (they had TPV in the previous 7 days)."}]
     per = defaultdict(list)
     for a in accounts:
         per[a["owner"]].append(a)
@@ -3768,17 +3773,23 @@ def _r7_group(raw, today, accounts):
         if not (st or sp):
             continue
         rows.append({"label": _owner_name(meta, o), "t": round(st), "p": round(sp), "ch": _chg(st, sp),
-                     "act": sum(1 for a in xs if (g(a, "t") or 0) > 0), "drill": R(owner=o or "__none__")})
+                     "act": sum(1 for a in xs if (g(a, "t") or 0) > 0), "coll": sum(1 for a in xs if coll(a)), "drill": R(owner=o or "__none__")})
     rows.sort(key=lambda r: -r["t"])
     if rows:
-        rows.append({"label": "Total", "_total": True, "t": round(t), "p": round(p), "ch": ch, "act": act})
+        rows.append({"label": "Total", "_total": True, "t": round(t), "p": round(p), "ch": ch, "act": act, "coll": ncoll, "drill": R()})
+    crows = sorted(({"label": a["name"] or f"Account {a['csm']}", "csm": _owner_name(meta, a["owner"]), "t": round(g(a, "t") or 0), "p": round(g(a, "p") or 0),
+                     "ch": _chg(g(a, "t") or 0, g(a, "p") or 0), "drill": R(mv="collapse", acc=a["csm"])} for a in accounts if coll(a)), key=lambda r: -(r["p"] - r["t"]))
     return {"type": "group", "id": "r7", "title": "Last 7 days TPV (rolling)", "fold": "Show more",
             "summary": f"SAR {round(t):,} in the last 7 days against SAR {round(p):,} in the previous 7" + (f" ({'+' if ch >= 0 else ''}{ch}%)." if ch is not None else "."),
             "blocks": [{"type": "tiles", "tiles": tiles},
                        {"type": "table", "title": "Last 7 days by CSM", "rows": rows,
                         "columns": [["label", "CSM"], ["t", "TPV, last 7 days", "sar", {}], ["p", "TPV, previous 7 days", "sar", {"w": "prev"}], ["ch", "TPV change", "pct"],
-                                    ["act", "Accounts with TPV", "n", {"act": "1"}]],
-                        "help": "Rolling 7 days by CSM (record owner), from the Last / Previous 7 days TPV fields."}]}
+                                    ["act", "Accounts with TPV", "n", {"act": "1"}], ["coll", "Spending collapsed", "n", {"mv": "collapse"}]],
+                        "help": "Rolling 7 days by CSM (record owner), from the Last / Previous 7 days TPV fields."},
+                       {"type": "table", "title": "Spending collapsed accounts", "rows": crows,
+                        "headline": f"{ncoll:,} accounts spent at least 40% less in the last 7 days than in the 7 days before." if ncoll else "No account’s spending collapsed.",
+                        "help": "Accounts whose Last 7 days TPV is at least 40% below their Previous 7 days TPV, biggest drop first.",
+                        "columns": [["label", "Account"], ["csm", "CSM"], ["p", "TPV, previous 7 days", "sar", {}], ["t", "TPV, last 7 days", "sar", {}], ["ch", "Change", "pct"]]}]}
 
 
 def _csm_tpv_blocks(raw, args, today, cfg, accounts):
@@ -3852,6 +3863,10 @@ def csm_tpv_drill(raw, args, spec, page, cfg):
             xs = [a for a in xs if (g(a, "t") or 0) > (g(a, "p") or 0) and (g(a, "p") or 0) > 0]
         elif spec.get("mv") == "down":
             xs = [a for a in xs if (g(a, "p") or 0) > 0 and (g(a, "t") or 0) < (g(a, "p") or 0)]
+        elif spec.get("mv") == "collapse":
+            xs = [a for a in xs if (g(a, "p") or 0) > 0 and (g(a, "t") or 0) <= 0.6 * (g(a, "p") or 0)]
+        if spec.get("acc"):
+            xs = [a for a in xs if a["csm"] == spec["acc"]]
         k = "p" if spec.get("w") == "prev" else "t"
         xs = [a for a in xs if g(a, "t") or g(a, "p")]
         xs.sort(key=lambda a: -(g(a, k) or 0))
