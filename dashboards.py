@@ -7660,7 +7660,7 @@ def _card_rows(raw, args, pk="cp"):
         if t.get("client_id"):
             by_client[str(t["client_id"])] = rid
     csm = raw.get("csm") or {}
-    own, tier, st, typ, form = (picked(args, f"{pk}{k}") for k in ("own", "tier", "st", "typ", "form"))
+    own, tier, st, typ, form, cli = (picked(args, f"{pk}{k}") for k in ("own", "tier", "st", "typ", "form", "cli"))
     out = []
     for cid, c in (raw.get("cards") or {}).items():
         cl = c.get("client")
@@ -7670,6 +7670,8 @@ def _card_rows(raw, args, pk="cp"):
         acc = {"rid": rid, "client": cl, "name": (recs.get(rid) or {}).get("name") or (f"Client {cl}" if cl else "No client"),
                "owner": r.get("owner"), "tier": r.get("tier")}
         if not _match(acc["owner"], own) or not _match(acc["tier"], tier):
+            continue
+        if cli and (cl or "__none__") not in cli:
             continue
         if st and (c.get("status") or "No status") not in st:
             continue
@@ -7694,7 +7696,13 @@ def _csm_cards_section(raw, args, today, cfg):
     csm = raw.get("csm") or {}
     owners = sorted({r.get("owner") for r in csm.values()}, key=lambda o: _owner_name(meta, o))
     vals = lambda k, none: sorted({c.get(k) or none for c in allc.values()})
-    filters = [{"key": "cpown", "label": "CSM", "options": [_opt("", "Every CSM")] + [_opt(o or "__none__", _owner_name(meta, o)) for o in owners], "value": picked(args, "cpown"), "multi": True},
+    recs = ((raw.get("tpv") or {}).get("records") or {})
+    cname = {str(t["client_id"]): t.get("name") for t in recs.values() if t.get("client_id")}
+    cids = sorted({(str(int(c["client"])) if isinstance(c.get("client"), float) else str(c["client"])) for c in allc.values() if c.get("client")},
+                  key=lambda x: (len(x), x))
+    filters = [{"key": "cpcli", "label": "Client ID", "options": [_opt("", "Every client ID")] + [_opt(x, f"{x} · {cname[x]}" if cname.get(x) else x) for x in cids],
+                "value": picked(args, "cpcli"), "multi": True},
+               {"key": "cpown", "label": "CSM", "options": [_opt("", "Every CSM")] + [_opt(o or "__none__", _owner_name(meta, o)) for o in owners], "value": picked(args, "cpown"), "multi": True},
                {"key": "cptier", "label": "Client tier", "options": [_opt("", "All tiers"), _opt("KA", "KA"), _opt("SMB", "SMB"), _opt("__none__", "No tier")], "value": picked(args, "cptier"), "multi": True},
                {"key": "cpst", "label": "Card status", "options": [_opt("", "Every status")] + [_opt(v, v) for v in vals("status", "No status")], "value": picked(args, "cpst"), "multi": True},
                {"key": "cptyp", "label": "Card type", "options": [_opt("", "Every card type")] + [_opt(v, v) for v in vals("type", "No type")], "value": picked(args, "cptyp"), "multi": True},
