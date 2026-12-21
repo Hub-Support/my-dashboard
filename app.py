@@ -22,7 +22,7 @@ import cf_access
 import docs_store
 from hubspot_client import HubSpot, HubSpotError
 import cadence
-from dashboards import DASHBOARDS, PAGE, adm_drill, cad_drill, sgn_drill, hsh_drill, csm_tpv_drill, csm_atx_drill, sdr_meet_drill, csm_meet_drill, sdr_ov_drill, sdr_team_drill, sdr_company_drill, sdr_effort_drill, sdr_incentive_drill, bd_ov_drill, csm_email_drill, csm_mcc_drill, compute, date_range, drill, email_drill
+from dashboards import DASHBOARDS, PAGE, adm_drill, cad_drill, sgn_drill, hsh_drill, csm_tpv_drill, csm_atx_drill, sdr_meet_drill, csm_meet_drill, sdr_ov_drill, sdr_team_drill, sdr_company_drill, sdr_effort_drill, sdr_incentive_drill, bd_ov_drill, csm_email_drill, csm_mcc_drill, csm_cards_drill, compute, date_range, drill, email_drill
 from settings import BASE, REFRESH_CHOICES, hubspot_token, load_config, save_schedule, secret_key
 from sync import Scheduler, Store
 
@@ -466,6 +466,8 @@ def create_app(start_sync=True):
                 i["name"] = names.get(i["id"]) or f"CSM {i['id']}"
                 i["url"] = record_url("csm", i["id"], raw["meta"], g.cfg)
             return out, None
+        if dash == "csm" and str(spec.get("cards")) == "1":  # Card policy: cards, with their own names and links
+            return csm_cards_drill(raw, args, {str(k): str(v) for k, v in spec.items()}, page, g.cfg), None
         if dash == "csm" and str(spec.get("mcc")) == "1":  # MCC adoption: CSM records
             out = csm_mcc_drill(raw, args, {str(k): str(v) for k, v in spec.items()}, page, g.cfg)
             names = record_names("csm", list({i["id"] for i in out["items"]}), raw["meta"], g.cfg)
@@ -582,7 +584,8 @@ def create_app(start_sync=True):
                     return jsonify(error="Meeting lists can’t be opened as a HubSpot list."), 400
                 else:  # CSM: exactly the CSM records behind the number, as a static list (no names needed)
                     sp = {str(k): str(v) for k, v in spec.items()}
-                    out = (csm_mcc_drill(raw, args, sp, 0, g.cfg) if sp.get("mcc") == "1" else
+                    out = (csm_cards_drill(raw, args, sp, 0, g.cfg) if sp.get("cards") == "1" else
+                           csm_mcc_drill(raw, args, sp, 0, g.cfg) if sp.get("mcc") == "1" else
                            csm_tpv_drill(raw, args, sp, 0, g.cfg) if spec.get("tpv") else
                            csm_atx_drill(raw, args, sp, 0, g.cfg) if spec.get("atx") else drill(dash, raw, args, sp, 0, g.cfg))
             finally:
@@ -626,7 +629,8 @@ def create_app(start_sync=True):
         else:
             import re as _re
             label = _re.sub(r"\s+", " ", request.args.get("title", "") or "")[:150].strip() or "records"
-            type_id, title, filters = raw["meta"].get("csm_type") or g.cfg.get("csm_type_id"), f"CSM {({'tpv': 'TPV', 'atx': 'Auth & Transactions'}.get(args.get('_tab')) or (args.get('_tab') or '').capitalize())} – {label}".replace("  ", " "), None
+            type_id = str(g.cfg.get("cards_object") or "2-75283519") if str(spec.get("cards")) == "1" else None
+            type_id, title, filters = type_id or raw["meta"].get("csm_type") or g.cfg.get("csm_type_id"), f"CSM {({'tpv': 'TPV', 'atx': 'Auth & Transactions'}.get(args.get('_tab')) or (args.get('_tab') or '').capitalize())} – {label}".replace("  ", " "), None
             if not ids:
                 return jsonify(error="There are no records in this list."), 400
         if filters is None and len(ids) > 100_000:

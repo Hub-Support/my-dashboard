@@ -257,7 +257,7 @@ class Store:
                 since["bdm"] = since["csm"] = since["sdr"]
                 dates = {"sdr": "createdate", "bdm": "createdate", "csm": "hs_createdate"}
                 data = {"sdr": {}, "bdm": {}, "csm": {}, "mkt": {}, "company_tier": {}, "unknown_daily": {}, "seq_emails": {}, "meetings": {}, "deal_contacts": {}, "tpl_subject": {},
-                        "wa_threads": {}, "wa_groups": {}, "sdr_acts": {}, "sdr_co": {}, "csm_contacts": {}, "bd_acts": {}, "dataset": {}, "em_co": {}}
+                        "wa_threads": {}, "wa_groups": {}, "sdr_acts": {}, "sdr_co": {}, "csm_contacts": {}, "bd_acts": {}, "dataset": {}, "em_co": {}, "cards": {}}
                 resumed = self._load_partial(scope)
                 if resumed:
                     data, prog, started = resumed["data"], resumed["prog"], resumed["started"]
@@ -266,7 +266,7 @@ class Store:
                 cutoff = self.synced_at() - 10 * 60_000
                 since = {"sdr": cutoff, "bdm": cutoff, "csm": cutoff}
                 dates = {"sdr": "lastmodifieddate", "bdm": "hs_lastmodifieddate", "csm": "hs_lastmodifieddate"}
-                data = {k: dict(self.raw.get(k, {})) for k in ("sdr", "bdm", "csm", "mkt", "company_tier", "unknown_daily", "seq_emails", "meetings", "deal_contacts", "tpl_subject", "wa_threads", "wa_groups", "adm", "signups", "hsh", "tpv", "sdr_acts", "sdr_co", "csm_contacts", "bd_acts", "dataset", "em_co")}
+                data = {k: dict(self.raw.get(k, {})) for k in ("sdr", "bdm", "csm", "mkt", "company_tier", "unknown_daily", "seq_emails", "meetings", "deal_contacts", "tpl_subject", "wa_threads", "wa_groups", "adm", "signups", "hsh", "tpv", "sdr_acts", "sdr_co", "csm_contacts", "bd_acts", "dataset", "em_co", "cards")}
                 data["sdr_acts_v"] = self.raw.get("sdr_acts_v")
                 data["bd_acts_v"] = self.raw.get("bd_acts_v")
                 data["meetings_v"] = self.raw.get("meetings_v")
@@ -512,6 +512,16 @@ class Store:
                 except HubSpotError as e:
                     log.error("CSM contacts: %s", e)
                 finished("csm")
+
+            if "csm" in want and todo("cards"):  # every card and its policy, from the Cards object
+                try:
+                    data["cards"] = self._cards(hs, cfg)
+                    meta["cards_error"] = None
+                except HubSpotError as e:
+                    log.error("Cards: %s", e)
+                    data["cards"] = (self.raw or {}).get("cards") or {}
+                    meta["cards_error"] = str(e)
+                finished("cards")
 
             if "csm" in want and todo("tpv"):  # TPV of the CSM accounts, from their companies
                 old_tpv = (self.raw or {}).get("tpv") or data.get("tpv") or {}
@@ -769,6 +779,47 @@ class Store:
         except HubSpotError as e:
             log.error("Meeting links: %s", e)
             meta["meeting_links_error"] = str(e)
+
+    # Cards object: our short key -> the field's label in HubSpot (the internal names are looked up by label at every pull)
+    CARD_FIELDS = {"label": "card", "last4": "last 4", "holder": "cardholder", "name": "card name", "client": "client id", "type": "card type",
+                   "form": "form factor", "status": "status", "frozen": "card frozen", "atm": "atm withdrawals", "foreign": "foreign transactions",
+                   "online": "online transactions", "pos": "point of sale transactions", "limit": "spending limit", "period": "limit period",
+                   "used": "limit used", "used_pct": "limit used %", "ptx": "per-transaction limit", "cats": "allowed categories", "wallet": "wallet",
+                   "created": "card created", "card_id": "card id"}
+
+    def _cards(self, hs, cfg):
+        """Every card on the Cards object, read whole at each pull: {card record id: {short key: value (picklists as labels)}}."""
+        obj = str(cfg.get("cards_object") or "2-75283519")
+        self.set(message="Reading the Cards object")
+        props = hs.call("GET", f"/crm/v3/properties/{obj}").get("results") or []
+        by_label = {}
+        for p in props:
+            by_label.setdefault((p.get("label") or "").strip().lower(), p)
+        names = {k: by_label[v]["name"] for k, v in self.CARD_FIELDS.items() if v in by_label}
+        opts = {k: {o.get("value"): o.get("label") for o in (by_label[self.CARD_FIELDS[k]].get("options") or [])} for k in names}
+        nums = {k for k in names if by_label[self.CARD_FIELDS[k]].get("type") == "number"}
+        out = {}
+
+        def handle(page):
+            for r in page:
+                p = r.get("properties") or {}
+                c = {}
+                for k, n in names.items():
+                    v = p.get(n)
+                    if v in (None, ""):
+                        continue
+                    if k in nums:
+                        v = num(v)
+                    elif k == "created":
+                        v = str(v)[:10]
+                    else:
+                        v = opts[k].get(v, v) if opts.get(k) else str(v)[:120]
+                    c[k] = v
+                out[str(r["id"])] = c
+            if len(out) % 2000 < 200:
+                self.set(message=f"Reading the Cards object: {len(out):,} cards")
+        hs.search_each(obj, [], sorted(set(names.values())), "hs_createdate", 0, handle)
+        return out
 
     EM_CO_SOURCES = ["Email marketing", "Hub Marketing"]
     EM_CO_PROPS = ["name", "lead_source", "hubspot_owner_id", "client_tier", "darb_first_transaction_date", "createdate",

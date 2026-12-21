@@ -2746,11 +2746,11 @@ def filter_csm(raw, args, today, cfg):
         "churn": (_choices(Counter(r["churn"] for r in base), "All churn reasons", "No churn reason"), "Churn reason"),
     }
     for f in filters:  # the TPV and Auth & Transactions reports are about payments, not when the record was created or assigned
-        f["hide_tabs"] = ["tpv", "atx", "cmeet", "mcc"]
+        f["hide_tabs"] = ["tpv", "atx", "cmeet", "mcc", "cards"]
     rows = base
     for key, (opts, label) in picks.items():
         val = picked(args, key)
-        filters.append({"key": key, "label": label, "options": opts, "value": val, "multi": True, "hide_tabs": ["tpv", "atx", "cmeet", "mcc"]})
+        filters.append({"key": key, "label": label, "options": opts, "value": val, "multi": True, "hide_tabs": ["tpv", "atx", "cmeet", "mcc", "cards"]})
         rows = [r for r in rows if _match(r[key], val)]
     return rows, filters, cpre, apre
 
@@ -3431,6 +3431,7 @@ def compute_csm(raw, args, today, cfg):
             {"id": "atx", "title": "Auth & Transactions", "blocks": atx_blocks},
             cmeet_sec,
             _csm_mcc_section(raw, args, today, cfg),
+            _csm_cards_section(raw, args, today, cfg),
         ],
         "summary_by_tab": {"tpv": [("n", len(tpv_accounts)), ("t", " CSM accounts; "), ("n", round(tpv_last)), ("t", " SAR TPV last month.")],
                            "atx": [("n", len(tpv_accounts)), ("t", " CSM accounts; "), ("n", round(atx_last)), ("t", " transactions last month.")],
@@ -7544,3 +7545,180 @@ def csm_mcc_drill(raw, args, spec, page, cfg):
             "note": "One row per account and MCC group; nearest follow-up first.",
             "columns": [["owner", "CSM"], ["tier", "Tier"], ["grp", "MCC group"], ["st", "Status"], ["bl", "Primary blocker"], ["tpv", "Potential monthly TPV", "sar"],
                         ["fu", "Next follow-up"], ["cm", "Comment"]]}
+
+
+# ---------------------------------------------------------------- CSM: Card policy (the Cards object)
+CARD_ON = {"enabled", "yes", "true", "on", "allowed", "active", "1"}
+CARD_OFF = {"disabled", "no", "false", "off", "blocked", "not allowed", "0"}
+CARD_SETTINGS = [("atm", "ATM withdrawals"), ("foreign", "Foreign transactions"), ("online", "Online transactions"), ("pos", "Point of sale transactions")]
+
+
+def _card_state(v):
+    s = str(v or "").strip().lower()
+    if not s or s in ("not set", "none", "unknown"):
+        return "Not set"
+    if s in CARD_ON:
+        return "Enabled"
+    if s in CARD_OFF:
+        return "Disabled"
+    return str(v)
+
+
+def _card_frozen(c):
+    s = str(c.get("frozen") or "").strip().lower()
+    return bool(s) and not s.startswith("not") and s not in CARD_OFF
+
+
+def _card_active(c):
+    return "active" in str(c.get("status") or "").lower() and not _card_frozen(c)
+
+
+def _card_rows(raw, args, pk="cp"):
+    """The cards that pass the Card policy filters, each with its account: [(card id, card, CSM record id or None, account dict)]."""
+    recs = ((raw.get("tpv") or {}).get("records") or {})
+    by_client = {}
+    for rid, t in recs.items():
+        if t.get("client_id"):
+            by_client[str(t["client_id"])] = rid
+    csm = raw.get("csm") or {}
+    own, tier, st, typ, form = (picked(args, f"{pk}{k}") for k in ("own", "tier", "st", "typ", "form"))
+    out = []
+    for cid, c in (raw.get("cards") or {}).items():
+        cl = c.get("client")
+        cl = str(int(cl)) if isinstance(cl, float) else (str(cl) if cl else None)
+        rid = by_client.get(cl) if cl else None
+        r = csm.get(rid) or {}
+        acc = {"rid": rid, "client": cl, "name": (recs.get(rid) or {}).get("name") or (f"Client {cl}" if cl else "No client"),
+               "owner": r.get("owner"), "tier": r.get("tier")}
+        if not _match(acc["owner"], own) or not _match(acc["tier"], tier):
+            continue
+        if st and (c.get("status") or "No status") not in st:
+            continue
+        if typ and (c.get("type") or "No type") not in typ:
+            continue
+        if form and (c.get("form") or "No form factor") not in form:
+            continue
+        out.append((cid, c, rid, acc))
+    return out
+
+
+def _csm_cards_section(raw, args, today, cfg):
+    meta = raw["meta"]
+    allc = raw.get("cards") or {}
+    if not allc:
+        msg = meta.get("cards_error")
+        return {"id": "cards", "title": "Card policy", "blocks": [{"type": "message", "tone": "warn" if msg else None,
+                "text": f"The Cards object couldn’t be read: {msg}. Give the HubSpot app read access to the Cards object." if msg
+                else "Cards are read on the next pull (Pull changes now)."}]}
+    rows = _card_rows(raw, args)
+    K = lambda **kw: D(cards="1", **kw)
+    csm = raw.get("csm") or {}
+    owners = sorted({r.get("owner") for r in csm.values()}, key=lambda o: _owner_name(meta, o))
+    vals = lambda k, none: sorted({c.get(k) or none for c in allc.values()})
+    filters = [{"key": "cpown", "label": "CSM", "options": [_opt("", "Every CSM")] + [_opt(o or "__none__", _owner_name(meta, o)) for o in owners], "value": picked(args, "cpown"), "multi": True},
+               {"key": "cptier", "label": "Client tier", "options": [_opt("", "All tiers"), _opt("KA", "KA"), _opt("SMB", "SMB"), _opt("__none__", "No tier")], "value": picked(args, "cptier"), "multi": True},
+               {"key": "cpst", "label": "Card status", "options": [_opt("", "Every status")] + [_opt(v, v) for v in vals("status", "No status")], "value": picked(args, "cpst"), "multi": True},
+               {"key": "cptyp", "label": "Card type", "options": [_opt("", "Every card type")] + [_opt(v, v) for v in vals("type", "No type")], "value": picked(args, "cptyp"), "multi": True},
+               {"key": "cpform", "label": "Form factor", "options": [_opt("", "Every form factor")] + [_opt(v, v) for v in vals("form", "No form factor")], "value": picked(args, "cpform"), "multi": True}]
+    n = len(rows)
+    act = sum(1 for _, c, _, _ in rows if _card_active(c))
+    froz = sum(1 for _, c, _, _ in rows if _card_frozen(c))
+    on = {k: sum(1 for _, c, _, _ in rows if _card_state(c.get(k)) == "Enabled") for k, _ in CARD_SETTINGS}
+    ptx = sum(1 for _, c, _, _ in rows if c.get("ptx"))
+    near = sum(1 for _, c, _, _ in rows if (c.get("used_pct") or 0) >= 80)
+    pc = lambda x: f"{round(100 * x / n)}% of cards" if n else ""
+    accounts = {a["rid"] or a["client"] for _, _, _, a in rows}
+    tiles = [{"label": "Cards", "value": n, "tone": "hero", "drill": K(), "note": f"{len(accounts):,} accounts"},
+             {"label": "Active", "value": act, "tone": "ok", "drill": K(f="active"), "note": pc(act)},
+             {"label": "Frozen", "value": froz, "tone": "bad" if froz else None, "drill": K(f="frozen"), "note": pc(froz)},
+             {"label": "ATM withdrawals on", "value": on["atm"], "drill": K(set="atm", val="Enabled"), "note": pc(on["atm"])},
+             {"label": "Foreign transactions on", "value": on["foreign"], "drill": K(set="foreign", val="Enabled"), "note": pc(on["foreign"])},
+             {"label": "Per-transaction limit set", "value": ptx, "drill": K(f="ptx"), "note": pc(ptx)},
+             {"label": "Limit used 80%+", "value": near, "tone": "warn" if near else None, "drill": K(f="near"), "note": "close to the spending limit"}]
+    # settings table
+    srows = []
+    for k, lab in CARD_SETTINGS:
+        cnt = Counter(_card_state(c.get(k)) for _, c, _, _ in rows)
+        srows.append({"label": lab, "en": cnt["Enabled"], "dis": cnt["Disabled"], "ns": cnt["Not set"],
+                      "oth": sum(v for kk, v in cnt.items() if kk not in ("Enabled", "Disabled", "Not set")), "drill": K(set=k)})
+    scols = [["label", "Setting"], ["en", "Enabled", "n", {"val": "Enabled"}], ["dis", "Disabled", "n", {"val": "Disabled"}],
+             ["ns", "Not set", "n", {"val": "Not set"}], ["oth", "Other", "n", {"val": "__other__"}]]
+    # by account
+    per = defaultdict(list)
+    for x in rows:
+        per[x[3]["rid"] or ("c" + str(x[3]["client"]))].append(x)
+    arows = []
+    for key, xs in per.items():
+        a = xs[0][3]
+        cs = [c for _, c, _, _ in xs]
+        used = [c["used_pct"] for c in cs if c.get("used_pct") is not None]
+        arows.append({"label": a["name"], "csm": _owner_name(meta, a["owner"]) if a["owner"] else "—", "tier": a["tier"] or "—", "n": len(cs),
+                      "act": sum(_card_active(c) for c in cs), "froz": sum(_card_frozen(c) for c in cs),
+                      "atm": sum(_card_state(c.get("atm")) == "Enabled" for c in cs), "foreign": sum(_card_state(c.get("foreign")) == "Enabled" for c in cs),
+                      "near": sum((c.get("used_pct") or 0) >= 80 for c in cs), "used": round(sum(used) / len(used), 1) if used else None,
+                      "drill": K(acc=key)})
+    arows.sort(key=lambda r: -r["n"])
+    if arows:
+        arows.append({"label": "Total", "_total": True, "csm": "", "tier": "", **{k: sum(r[k] for r in arows) for k in ("n", "act", "froz", "atm", "foreign", "near")}, "used": None})
+    acols = [["label", "Account"], ["csm", "CSM"], ["tier", "Tier"], ["n", "Cards", "n", {}], ["act", "Active", "n", {"f": "active"}], ["froz", "Frozen", "n", {"f": "frozen"}],
+             ["atm", "ATM on", "n", {"set": "atm", "val": "Enabled"}], ["foreign", "Foreign on", "n", {"set": "foreign", "val": "Enabled"}],
+             ["near", "Limit used 80%+", "n", {"f": "near"}], ["used", "Average limit used", "pct"]]
+    trows = [{"label": k, "value": v, "drill": K(typ=k)} for k, v in Counter(c.get("type") or "No type" for _, c, _, _ in rows).most_common()]
+    prow = [{"label": k, "value": v, "drill": K(per=k)} for k, v in Counter(c.get("period") or "Not set" for _, c, _, _ in rows).most_common()]
+    top = max(arows[:-1] if arows else [], key=lambda r: r["n"], default=None)
+    group = {"type": "group", "id": "cardpol", "title": "Card policy", "filters": filters, "fold": "Show more",
+             "summary": f"{n:,} cards on {len(accounts):,} accounts: {act:,} active, {froz:,} frozen; ATM on for {on['atm']:,}, foreign transactions on for {on['foreign']:,}.",
+             "blocks": [{"type": "tiles", "tiles": tiles + ([{"label": "Most cards", "value": top["label"], "note": f"{top['n']:,} cards", "drill": top["drill"]}] if top else [])},
+                        {"type": "table", "title": "Card settings", "rows": srows, "columns": scols, "no_total": True,
+                         "help": "How many cards have each setting enabled, disabled or not set."},
+                        {"type": "bars", "title": "Card type", "rows": trows}, {"type": "bars", "title": "Limit period", "rows": prow},
+                        {"type": "table", "title": "By account", "rows": arows, "columns": acols,
+                         "help": "Each account (CSM record, matched to the card by Client ID) with its cards’ policy."}]}
+    return {"id": "cards", "title": "Card policy", "blocks": [group]}
+
+
+def csm_cards_drill(raw, args, spec, page, cfg):
+    """The cards behind a Card policy number, with every policy setting."""
+    meta = raw["meta"]
+    rows = _card_rows(raw, args)
+    f = spec.get("f")
+    if f == "active":
+        rows = [x for x in rows if _card_active(x[1])]
+    elif f == "frozen":
+        rows = [x for x in rows if _card_frozen(x[1])]
+    elif f == "ptx":
+        rows = [x for x in rows if x[1].get("ptx")]
+    elif f == "near":
+        rows = [x for x in rows if (x[1].get("used_pct") or 0) >= 80]
+    if spec.get("set"):
+        k, v = spec["set"], spec.get("val")
+        if v == "__other__":
+            rows = [x for x in rows if _card_state(x[1].get(k)) not in ("Enabled", "Disabled", "Not set")]
+        elif v:
+            rows = [x for x in rows if _card_state(x[1].get(k)) == v]
+    if spec.get("acc"):
+        rows = [x for x in rows if (x[3]["rid"] or ("c" + str(x[3]["client"]))) == spec["acc"]]
+    if spec.get("typ"):
+        rows = [x for x in rows if (x[1].get("type") or "No type") == spec["typ"]]
+    if spec.get("per"):
+        rows = [x for x in rows if (x[1].get("period") or "Not set") == spec["per"]]
+    portal = meta.get("portal") or str(cfg.get("portal_id") or "")
+    obj = str(cfg.get("cards_object") or "2-75283519")
+    sar = lambda v: f"{v:,.2f}" if isinstance(v, (int, float)) else "—"
+    items = []
+    for cid, c, rid, a in sorted(rows, key=lambda x: -(x[1].get("used_pct") or 0)):
+        items.append({"id": cid, "name": f"•••• {c.get('last4') or '?'} · {c.get('holder') or c.get('label') or 'Card'}",
+                      "url": f"https://app.hubspot.com/contacts/{portal}/record/{obj}/{cid}" if portal else None,
+                      "acct": a["name"], "client": a["client"] or "—", "csm": _owner_name(meta, a["owner"]) if a["owner"] else "—",
+                      "cname": c.get("name") or "—", "type": c.get("type") or "—", "form": c.get("form") or "—", "status": c.get("status") or "—",
+                      "frozen": c.get("frozen") or "—", "limit": sar(c.get("limit")), "period": c.get("period") or "—",
+                      "used": sar(c.get("used")), "used_pct": f"{c['used_pct']:g}%" if c.get("used_pct") is not None else "—",
+                      "ptx": sar(c.get("ptx")) if c.get("ptx") else "Disabled", "atm": _card_state(c.get("atm")), "foreign": _card_state(c.get("foreign")),
+                      "online": _card_state(c.get("online")), "pos": _card_state(c.get("pos")), "cats": c.get("cats") or "—", "wallet": c.get("wallet") or "—"})
+    start = max(0, page) * PAGE
+    return {"total": len(items), "page": page, "pages": (len(items) + PAGE - 1) // PAGE, "items": items[start:start + PAGE], "sorted": True,
+            "named": True, "note": "One row per card, highest limit used first.",
+            "columns": [["acct", "Account"], ["client", "Client ID"], ["csm", "CSM"], ["cname", "Card name"], ["type", "Card type"], ["form", "Form factor"],
+                        ["status", "Status"], ["frozen", "Frozen"], ["limit", "Spending limit (SAR)"], ["period", "Limit period"], ["used", "Limit used (SAR)"],
+                        ["used_pct", "Limit used %"], ["ptx", "Per-transaction limit"], ["atm", "ATM"], ["foreign", "Foreign"], ["online", "Online"],
+                        ["pos", "Point of sale"], ["cats", "Allowed categories"], ["wallet", "Wallet"]]}
