@@ -417,11 +417,11 @@ class Store:
                 finished("sdr_links")
             if "sdr" in want and todo("sdr_tasks"):  # tasks assigned to SDRs
                 try:
-                    first = data.get("sdr_tasks_v") != 2 or not data.get("sdr_tasks")
+                    first = data.get("sdr_tasks_v") != 3 or not data.get("sdr_tasks")
                     if first:
                         data["sdr_tasks"] = {}
                     self._sdr_tasks(hs, data, meta, tz, cfg, full or first, day_ms(cfg["history_start"], tz) if first else since["sdr"])
-                    data["sdr_tasks_v"] = 2
+                    data["sdr_tasks_v"] = 3
                     meta["sdr_task_error"] = None
                 except HubSpotError as e:
                     log.error("SDR tasks: %s", e)
@@ -1009,7 +1009,7 @@ class Store:
     ACT_OBJECTS = (("calls", "c"), ("emails", "e"), ("notes", "n"), ("communications", "w"))
 
     def _sdr_tasks(self, hs, data, meta, tz, cfg, full, since_ms):
-        """Tasks owned by SDRs: data["sdr_tasks"][id] = [created day, due day, status, type, owner, completed day, contact, priority, created ms]."""
+        """Tasks owned by SDRs: data["sdr_tasks"][id] = [created day, due day, status, type, owner, completed day, contact, priority, created ms, creation source]."""
         team_id = str(cfg["teams"].get("sdr") or "")
         owners = {o for o, teams in meta["owner_teams"].items() if team_id in [str(t) for t in teams]}
         owners |= {r.get("owner") for r in (data.get("sdr") or {}).values() if r.get("owner")}
@@ -1018,7 +1018,7 @@ class Store:
             return
         tasks = data.setdefault("sdr_tasks", {})
         self.set(message="Pulling SDR tasks")
-        props = ["hs_createdate", "hs_timestamp", "hs_task_status", "hs_task_type", "hubspot_owner_id", "hs_task_completion_date", "hs_task_priority"]
+        props = ["hs_createdate", "hs_timestamp", "hs_task_status", "hs_task_type", "hubspot_owner_id", "hs_task_completion_date", "hs_task_priority", "hs_object_source_label", "hs_object_source_detail_1"]
 
         def handle(page):
             fresh = {}
@@ -1031,7 +1031,7 @@ class Store:
                 fresh[str(t["id"])] = [created, local_day(p.get("hs_timestamp"), tz), (p.get("hs_task_status") or "").upper() or None,
                                        (p.get("hs_task_type") or "").upper() or None, p.get("hubspot_owner_id") or None,
                                        local_day(p.get("hs_task_completion_date"), tz), old[6] if old else None, (p.get("hs_task_priority") or "").upper() or None,
-                                       epoch_ms(p.get("hs_createdate"))]
+                                       epoch_ms(p.get("hs_createdate")), self._task_source(p)]
             need = [i for i, v in fresh.items() if not v[6]]
             if need:
                 for tid, cids in hs.associations("tasks", "contacts", need).items():
@@ -1044,6 +1044,21 @@ class Store:
         for i in range(0, len(owners), 100):
             hs.search_each("tasks", [{"propertyName": "hubspot_owner_id", "operator": "IN", "values": owners[i:i + 100]}], props,
                            "hs_createdate" if full else "hs_lastmodifieddate", since_ms, handle)
+
+    @staticmethod
+    def _task_source(p):
+        """Where the task came from: the workflow's or integration's name, or Created manually."""
+        lab, det = (p.get("hs_object_source_label") or "").upper(), (p.get("hs_object_source_detail_1") or "").strip()
+        det = "" if det.lower() == "unassigned" else " ".join(det.split())
+        if lab == "AUTOMATION_PLATFORM":
+            return f"Workflow: {det}" if det else "Workflow"
+        if lab == "INTEGRATION":
+            return f"Integration: {det}" if det else "Integration"
+        if lab == "CRM_UI":
+            return "Created manually"
+        if lab == "TASK":
+            return "Follow-up / repeat task"
+        return (lab.replace("_", " ").capitalize() + (f": {det}" if det else "")) if lab else "Unknown"
 
     def _sdr_acts(self, hs, data, meta, tz, cfg, full, since_ms, team_key="sdr", store="sdr_acts"):
         """Every call, email, note and logged WhatsApp or SMS message whose owner is in the SDR team, with its contacts:

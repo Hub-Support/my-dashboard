@@ -630,7 +630,7 @@ def create_app(start_sync=True):
             is_co = want_kind == "company"
             ids = list(dict.fromkeys(str(i["id"]) for i in items if i.get("kind", dflt) == want_kind))
             label = _re.sub(r"\s+", " ", request.args.get("title", "") or "")[:150].strip() or "records"
-            tab = {"overview": "Overview", "team": "By SDR", "steam": "SDR Team", "created": "By create date", "meetings": "Meetings", "incentive": "Incentive"}.get(args.get("_tab") or "", "")
+            tab = {"overview": "Overview", "team": "By SDR", "steam": "SDR Team", "created": "By create date", "meetings": "Meetings", "incentive": "Incentive", "tasks": "Tasks"}.get(args.get("_tab") or "", "")
             type_id, title, filters = {"company": "0-2", "deal": "0-3"}.get(want_kind, "0-1"), f"SDR {tab} – {label}".replace("  ", " "), None
             if not ids:
                 return jsonify(error="There are no records in this list."), 400
