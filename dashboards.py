@@ -2267,7 +2267,9 @@ def compute_sdr(raw, args, today, cfg):
     sq_sec, sq_filters, sq_summary = _sdr_squad_section(raw, args, today, cfg)
     inc_sec, inc_filters, inc_summary = _sdr_incentive_section(raw, args, today, cfg)
     tk_grp = _sdr_tasks_group(raw, args, today, cfg)
-    tk_sec = {"id": "tasks", "title": "SDR Tasks", "blocks": [tk_grp]}
+    tk_sec = {"id": "tasks", "title": "SDR Tasks", "blocks": [tk_grp] + ([_sdr_tasks_group(raw, args, today, cfg, pk, part)
+                                                                        for pk, part in (("tks", "sdr"), ("tkc", "csrc"), ("tkl", "lsrc"), ("tka", "asdr"), ("tkb", "alsrc"))]
+                                                                       if tk_grp.get("filters") else [])}
     tk_summary = [("t", tk_grp.get("summary") or "")]
     for f in filters:
         f["hide_tabs"] = ["meetings", "overview", "team", "created", "steam", "incentive", "tasks"]
@@ -7824,15 +7826,15 @@ TASK_STATUS = {"NOT_STARTED": "Not started", "IN_PROGRESS": "In progress", "WAIT
 TASK_TYPE = {"CALL": "Call", "EMAIL": "Email", "TODO": "To-do", "LINKED_IN": "LinkedIn", "LINKEDIN": "LinkedIn"}
 
 
-def _sdr_tasks(raw, args, today, cfg, prev=False):
+def _sdr_tasks(raw, args, today, cfg, prev=False, pk="tk"):
     """SDR tasks by the report's own filters: Task created (tkpre), SDR (tksdr), task type (tktyp), status (tkst)."""
     sdrs = _sdr_owner_ids(raw["meta"], cfg) | {r.get("owner") for r in (raw.get("sdr") or {}).values() if r.get("owner")}
     opts = [[k, l] for k, l in date_options("Created") if k != "any"]
-    pre = args.get("tkpre") if args.get("tkpre") in {o[0] for o in opts} else "today"
-    rng = period(args, "tkpre", pre, today, cfg)
+    pre = args.get(pk + "pre") if args.get(pk + "pre") in {o[0] for o in opts} else "today"
+    rng = period(args, pk + "pre", pre, today, cfg)
     if prev:
         rng = _prev_range(pre, rng, today) if rng and pre != "custom" else False
-    who, typ, st, cs = picked(args, "tksdr"), picked(args, "tktyp"), picked(args, "tkst"), picked(args, "tksrc")
+    who, typ, st, cs = picked(args, pk + "sdr"), picked(args, pk + "typ"), picked(args, pk + "st"), picked(args, pk + "src")
     want = set(who) if who else sdrs
     out = []
     for tid, v in (raw.get("sdr_tasks") or {}).items():
@@ -7891,17 +7893,17 @@ def _task_response(raw, rows):
     return out
 
 
-def _sdr_tasks_chart(raw, args, today, cfg, sdrs):
+def _sdr_tasks_chart(raw, args, today, cfg, sdrs, pk="tk"):
     """Tasks assigned per day, one line per SDR (and the total), over the picked dates; a single day shows the 7 days up to it.
     Over 62 days it goes week by week (Sunday to Saturday)."""
     meta = raw["meta"]
-    pre = args.get("tkpre") or "today"
-    rng = period(args, "tkpre", pre, today, cfg)
+    pre = args.get(pk + "pre") or "today"
+    rng = period(args, pk + "pre", pre, today, cfg)
     end = min(rng[1], today + timedelta(days=1)) if rng else today + timedelta(days=1)
     start = rng[0] if rng else end - timedelta(days=30)
     if (end - start).days < 3:
         start = end - timedelta(days=7)
-    who, typ, st, cs = picked(args, "tksdr"), picked(args, "tktyp"), picked(args, "tkst"), picked(args, "tksrc")
+    who, typ, st, cs = picked(args, pk + "sdr"), picked(args, pk + "typ"), picked(args, pk + "st"), picked(args, pk + "src")
     want = set(who) if who else sdrs
     weekly = (end - start).days > 62
     key = (lambda d0: (d0 - timedelta(days=(d0.weekday() + 1) % 7))) if weekly else (lambda d0: d0)
@@ -7927,7 +7929,7 @@ def _sdr_tasks_chart(raw, args, today, cfg, sdrs):
     top = sorted(per, key=lambda o: -sum(per[o].values()))
     series = [{"name": _owner_name(meta, o), "tone": f"p{i % 10 + 1}", "values": [per[o][b] for b in buckets], "drill": {"own": o}} for i, o in enumerate(top)]
     nxt = (lambda b: b + timedelta(days=7)) if weekly else (lambda b: b + timedelta(days=1))
-    drills = [D(tk="1", d0=max(b, start).isoformat(), d1=min(nxt(b), end).isoformat()) for b in buckets]
+    drills = [D(tk="1", pk=pk, d0=max(b, start).isoformat(), d1=min(nxt(b), end).isoformat()) for b in buckets]
     fmt_ = (lambda b: "w/c " + b.strftime("%d %b")) if weekly else (lambda b: b.strftime("%a %d %b") if len(buckets) <= 8 else b.strftime("%d %b"))
     if not series:
         return {"type": "message", "keep": True, "text": "No tasks assigned to SDRs on these dates."}
@@ -7938,14 +7940,14 @@ def _sdr_tasks_chart(raw, args, today, cfg, sdrs):
             "series": series, "drills": drills, "x_title": "Task created " + ("week" if weekly else "day"), "y_title": "(Count) tasks", "keep": True, "help": "Tasks created on each day, split by the SDR they’re assigned to, with the total on top (a single day shows the 7 days up to it). Click a column part to see its tasks."}
 
 
-def _sdr_tasks_group(raw, args, today, cfg):
+def _sdr_tasks_group(raw, args, today, cfg, pk="tk", part="main"):
     meta = raw["meta"]
     if raw.get("sdr_tasks_v") is None:
         return {"type": "group", "id": "sdrtasks", "title": "Tasks assigned to SDRs", "summary": "SDR tasks are read on the next pull (Pull changes now).", "blocks": []}
-    rows, pre, opts, sdrs = _sdr_tasks(raw, args, today, cfg)
-    prows = _sdr_tasks(raw, args, today, cfg, prev=True)[0]
+    rows, pre, opts, sdrs = _sdr_tasks(raw, args, today, cfg, pk=pk)
+    prows = _sdr_tasks(raw, args, today, cfg, prev=True, pk=pk)[0]
     t0 = today.isoformat()
-    T = lambda **kw: D(tk="1", **kw)
+    T = lambda **kw: D(tk="1", pk=pk, **kw)
     leads = raw.get("sdr") or {}
 
     def st(xs):
@@ -8008,7 +8010,9 @@ def _sdr_tasks_group(raw, args, today, cfg):
     top = Counter(v[4] for _, v in rows).most_common(1)
     tops = Counter(_task_src(v) for _, v in rows).most_common(1)
     if tops:
-        tiles.insert(1, {"label": "Top creation source", "value": tops[0][0], "drill": T(cs=tops[0][0]), "note": f"{tops[0][1]:,} tasks",
+        _tn = tops[0][0].split(": ", 1)[-1]
+        tiles.insert(1, {"label": "Top creation source", "value": _tn if len(_tn) <= 26 else _tn[:24].rstrip() + "…", "drill": T(cs=tops[0][0]),
+                         "note": f"{tops[0][1]:,} tasks · {tops[0][0].split(':')[0]}" + (f" · {tops[0][0].split(': ', 1)[-1]}" if len(_tn) > 26 else ""),
                          "help": "Where most of these tasks came from: the workflow or integration that created them, or Created manually."})
     if top:
         tiles.insert(1, {"label": "Most tasks", "value": _owner_name(meta, top[0][0]), "drill": T(own=top[0][0]), "note": f"{top[0][1]:,} tasks"})
@@ -8039,29 +8043,46 @@ def _sdr_tasks_group(raw, args, today, cfg):
     lrows = sorted(({"label": k, **st(xs), **ast(xs, acts), "drill": T(src=k)} for k, xs in bysrc.items()), key=lambda r: -r["n"])
     if lrows:
         lrows.append({"label": "Total", "_total": True, **s, "drill": T()})
-    filters = [date_filter("tkpre", "Task created", opts, pre, args),
-               {"key": "tksdr", "label": "SDR", "options": [_opt("", "All SDRs")] + sorted((_opt(o, _owner_name(meta, o)) for o in sdrs if o), key=lambda x: x[1]),
-                "value": picked(args, "tksdr"), "multi": True},
-               {"key": "tktyp", "label": "Task type", "options": [_opt("", "Every task type")] + [_opt(l, l) for l in ("Call", "Email", "To-do", "LinkedIn")],
-                "value": picked(args, "tktyp"), "multi": True},
-               {"key": "tksrc", "label": "Creation source", "options": [_opt("", "Every creation source")] + [_opt(k, k) for k in sorted({_task_src(v) for v in (raw.get("sdr_tasks") or {}).values()})],
-                "value": picked(args, "tksrc"), "multi": True},
-               {"key": "tkst", "label": "Status", "options": [_opt("", "Every status")] + [_opt(l, l) for l in TASK_STATUS.values()], "value": picked(args, "tkst"), "multi": True}]
-    return {"type": "group", "id": "sdrtasks", "title": "Tasks assigned to SDRs", "filters": filters, "fold": "Show table",
-            "summary": f"{s['n']:,} tasks assigned to SDRs {_label(pre, '')}: {s['done']:,} completed, {s['open']:,} open, {s['over']:,} overdue.",
-            "blocks": [{"type": "tiles", "tiles": tiles},
-                       _sdr_tasks_chart(raw, args, today, cfg, sdrs),
-                       {"type": "table", "title": "By SDR", "rows": srows, "columns": cols("SDR"),
-                        "help_cols": {"Overdue": "Open, with a due date before today.", "Completion rate": "Completed ÷ assigned."}},
-                       {"type": "table", "title": "By creation source", "rows": csrows, "columns": cols("Creation source") + [["aratio", "Activity completion ratio", "pct"], ["resp", "Avg response after task (h)", "n"]],
-                        "help": "Where each task came from: Workflow (with its name), Integration (such as replit-call-coach), Created manually in HubSpot, or a follow-up or repeat task."},
-                       {"type": "table", "title": "By lead source", "rows": lrows, "columns": cols("Lead source"),
-                        "help": "The lead source of the task’s contact (SDR leads only)."},
-                       {"type": "table", "title": "Activity on task leads, by SDR", "rows": srows, "columns": acols("SDR"),
-                        "help": "Only the leads that have a task in the period. Activity by the task’s SDR on that lead since the task was created (each SDR + lead once).",
-                        "help_cols": ahelp},
-                       {"type": "table", "title": "Activity on task leads, by lead source", "rows": lrows, "columns": acols("Lead source"),
-                        "help": "Only the leads that have a task in the period, by the lead’s source.", "help_cols": ahelp}]}
+    filters = [date_filter(pk + "pre", "Task created", opts, pre, args),
+               {"key": pk + "sdr", "label": "SDR", "options": [_opt("", "All SDRs")] + sorted((_opt(o, _owner_name(meta, o)) for o in sdrs if o), key=lambda x: x[1]),
+                "value": picked(args, pk + "sdr"), "multi": True},
+               {"key": pk + "typ", "label": "Task type", "options": [_opt("", "Every task type")] + [_opt(l, l) for l in ("Call", "Email", "To-do", "LinkedIn")],
+                "value": picked(args, pk + "typ"), "multi": True},
+               {"key": pk + "src", "label": "Creation source", "options": [_opt("", "Every creation source")] + [_opt(k, k) for k in sorted({_task_src(v) for v in (raw.get("sdr_tasks") or {}).values()})],
+                "value": picked(args, pk + "src"), "multi": True},
+               {"key": pk + "st", "label": "Status", "options": [_opt("", "Every status")] + [_opt(l, l) for l in TASK_STATUS.values()], "value": picked(args, pk + "st"), "multi": True}]
+    tables = {
+        "sdr": {"type": "table", "title": "By SDR", "rows": srows, "columns": cols("SDR") + [["aratio", "Activity completion ratio", "pct"], ["resp", "Avg response after task (h)", "n"]],
+                "help_cols": {"Overdue": "Open, with a due date before today.", "Completion rate": "Completed ÷ assigned.", **ahelp}},
+        "csrc": {"type": "table", "title": "By creation source", "rows": csrows, "columns": cols("Creation source") + [["aratio", "Activity completion ratio", "pct"], ["resp", "Avg response after task (h)", "n"]],
+                 "help": "Where each task came from: Workflow (with its name), Integration (such as replit-call-coach), Created manually in HubSpot, or a follow-up or repeat task."},
+        "lsrc": {"type": "table", "title": "By lead source", "rows": lrows, "columns": cols("Lead source") + [["aratio", "Activity completion ratio", "pct"], ["resp", "Avg response after task (h)", "n"]],
+                 "help": "The lead source of the task’s contact (SDR leads only)."},
+        "asdr": {"type": "table", "title": "Activity on task leads, by SDR", "rows": srows, "columns": acols("SDR"),
+                 "help": "Only the leads that have a task in the period. Activity by the task’s SDR on that lead since the task was created (each SDR + lead once).", "help_cols": ahelp},
+        "alsrc": {"type": "table", "title": "Activity on task leads, by lead source", "rows": lrows, "columns": acols("Lead source"),
+                  "help": "Only the leads that have a task in the period, by the lead’s source.", "help_cols": ahelp}}
+    tl_ = {t["label"]: t for t in tiles}
+    pick_t = lambda *names: [tl_[n] for n in names if n in tl_]
+    def top_of(rs, label, unit="tasks"):
+        r = [x for x in rs if not x.get("_total")]
+        return [{"label": label, "value": r[0]["label"], "drill": r[0]["drill"], "note": f"{r[0]['n']:,} {unit}"}] if r else []
+    lead_top = sorted([x for x in lrows if not x.get("_total")], key=lambda x: -x["n"])
+    parts = {
+        "main": ("Tasks assigned to SDRs", tiles, [_sdr_tasks_chart(raw, args, today, cfg, sdrs, pk)], None),
+        "sdr": ("Tasks by SDR", pick_t("Tasks assigned", "Most tasks", "Completion rate", "Activity completion ratio", "Avg response after task"), [tables["sdr"]], "Show table"),
+        "csrc": ("Tasks by creation source", pick_t("Tasks assigned", "Top creation source", "Completion rate", "Activity completion ratio", "Avg response after task"), [tables["csrc"]], "Show table"),
+        "lsrc": ("Tasks by lead source", pick_t("Tasks assigned") + top_of(lead_top, "Top lead source") + pick_t("Completion rate", "Activity completion ratio", "Avg response after task"), [tables["lsrc"]], "Show table"),
+        "asdr": ("Activity on task leads, by SDR", pick_t("Activity on task leads", "Activity completion ratio", "Open, but lead worked", "Open, no activity", "Avg response after task"), [tables["asdr"]], "Show table"),
+        "alsrc": ("Activity on task leads, by lead source", pick_t("Activity on task leads", "Activity completion ratio", "Open, but lead worked", "Open, no activity", "Avg response after task"), [tables["alsrc"]], "Show table"),
+    }
+    title, ptiles, pblocks, fold = parts[part]
+    g = {"type": "group", "id": "sdrtasks" if part == "main" else f"sdrtasks-{part}", "title": title, "filters": filters,
+         "summary": f"{s['n']:,} tasks assigned to SDRs {_label(pre, '')}: {s['done']:,} completed, {s['open']:,} open, {s['over']:,} overdue.",
+         "blocks": [{"type": "tiles", "tiles": ptiles}] + pblocks}
+    if fold:
+        g["fold"] = fold
+    return g
 
 
 def sdr_tasks_drill(raw, args, spec, page, cfg):
@@ -8069,11 +8090,12 @@ def sdr_tasks_drill(raw, args, spec, page, cfg):
     today = datetime.now(tz).date()
     t0 = today.isoformat()
     meta = raw["meta"]
-    rows = _sdr_tasks(raw, args, today, cfg)[0]
+    pk = spec.get("pk") or "tk"
+    rows = _sdr_tasks(raw, args, today, cfg, pk=pk)[0]
     if spec.get("d0"):  # a column of the chart: its own days (the chart can reach before a single picked day)
         a2 = dict(args)
-        a2.update(tkpre="custom", tkpre_from=spec["d0"], tkpre_to=(date.fromisoformat(spec["d1"]) - timedelta(days=1)).isoformat())
-        rows = _sdr_tasks(raw, a2, today, cfg)[0]
+        a2.update({pk + "pre": "custom", pk + "pre_from": spec["d0"], pk + "pre_to": (date.fromisoformat(spec["d1"]) - timedelta(days=1)).isoformat()})
+        rows = _sdr_tasks(raw, a2, today, cfg, pk=pk)[0]
     leads = raw.get("sdr") or {}
     f = spec.get("f")
     keep = {"done": lambda v: v[2] == "COMPLETED", "open": lambda v: v[2] in TASK_OPEN, "def": lambda v: v[2] == "DEFERRED",
