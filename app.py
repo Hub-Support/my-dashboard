@@ -64,7 +64,7 @@ def record_names(dash, ids, meta, cfg):
         obj, props = cfg["csm_object"], [meta.get("csm_name_prop") or "company_name", "verified_company_name"]
     else:
         obj = OBJECT_TYPE[dash][0]
-        props = ["firstname", "lastname"] if dash in ("sdr", "mkt", "cad", "sgn", "hsh") else ["dealname"]
+        props = ["firstname", "lastname", "email", "phone"] if dash in ("sdr", "mkt", "cad", "sgn", "hsh") else ["dealname"]
     now = time.time()
     with _names_lock:
         missing = [i for i in ids if (obj, i) not in _names or now - _names[(obj, i)][1] > 3600]
@@ -80,7 +80,7 @@ def record_names(dash, ids, meta, cfg):
             for rec in got:
                 p = rec.get("properties") or {}
                 if dash in ("sdr", "mkt", "cad", "sgn", "hsh"):
-                    name = " ".join(x for x in (p.get("firstname"), p.get("lastname")) if x)
+                    name = " ".join(x for x in (p.get("firstname"), p.get("lastname")) if x) or p.get("email") or p.get("phone") or ""  # no name: the email or phone
                 else:
                     name = next((p.get(k) for k in props if p.get(k)), "")
                 _names[(obj, str(rec["id"]))] = (name.strip(), now)

@@ -8024,7 +8024,7 @@ def _sdr_tasks_group(raw, args, today, cfg, pk="tk", part="main"):
         srows.append({"label": "Total", "_total": True, **s, "drill": T()})
     cols = lambda first: [["label", first], ["n", "Assigned", "n", {}], ["done", "Completed", "n", {"f": "done"}], ["open", "Open", "n", {"f": "open"}],
                           ["over", "Overdue", "n", {"f": "over"}], ["def", "Deferred", "n", {"f": "def"}], ["rate", "Completion rate", "pct"],
-                          ["CALL", "Calls", "n", {"typ": "CALL"}], ["EMAIL", "Emails", "n", {"typ": "EMAIL"}], ["TODO", "To-dos", "n", {"typ": "TODO"}]]
+                          ["CALL", "Call tasks", "n", {"typ": "CALL"}], ["EMAIL", "Email tasks", "n", {"typ": "EMAIL"}], ["TODO", "To-do tasks", "n", {"typ": "TODO"}]]
     acols = lambda first: [["label", first], ["leads", "Task leads", "n", {}]] + [["a_" + t, l, "n", {"act": t}] for t, l in ACT_TYPES] + \
         [["aratio", "Activity completion ratio", "pct"], ["resp", "Avg response after task (h)", "n"], ["acts", "Total activity", "n", {"f": "act"}], ["worked", "Leads worked", "n", {"f": "act"}], ["notw", "Leads not worked", "n", {"f": "noact"}],
          ["called", "Leads called", "n", {"act": "c"}], ["openact", "Open tasks, lead worked", "n", {"f": "openact"}], ["opennone", "Open tasks, no activity", "n", {"f": "opennone"}]]
