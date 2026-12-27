@@ -2156,6 +2156,7 @@ def _sdr_squad_section(raw, args, today, cfg):
     d1, d2 = ds[1], ds[2]
     summary = [("n", len(d1["L"])), ("t", " leads assigned "), ("b", _label(d1["pre"], "")), ("t", "; "), ("n", len(d2["AV"])), ("t", " SDR activities "),
                ("b", _label(d2["pre"], "")), ("t", ". Each report has its own filters; click Show table to open its table.")]
+    groups.insert(1, _sdr_tasks_group(raw, args, today, cfg))  # tasks, right after the assigned leads
     return {"id": "steam", "title": "SDR Team", "blocks": groups}, [], summary
 
 
@@ -7812,3 +7813,192 @@ def csm_cards_drill(raw, args, spec, page, cfg):
                         ["status", "Status"], ["frozen", "Frozen"], ["limit", "Spending limit (SAR)"], ["period", "Limit period"], ["used", "Limit used (SAR)"],
                         ["used_pct", "Limit used %"], ["ptx", "Per-transaction limit"], ["atm", "ATM"], ["foreign", "Foreign"], ["online", "Online"],
                         ["pos", "Point of sale"], ["cats", "Allowed categories"], ["wallet", "Wallet"]]}
+
+
+# ---------------------------------------------------------------- SDR: tasks assigned to SDRs
+TASK_OPEN = {"NOT_STARTED", "IN_PROGRESS", "WAITING", None}
+TASK_STATUS = {"NOT_STARTED": "Not started", "IN_PROGRESS": "In progress", "WAITING": "Waiting", "COMPLETED": "Completed", "DEFERRED": "Deferred"}
+TASK_TYPE = {"CALL": "Call", "EMAIL": "Email", "TODO": "To-do", "LINKED_IN": "LinkedIn", "LINKEDIN": "LinkedIn"}
+
+
+def _sdr_tasks(raw, args, today, cfg, prev=False):
+    """SDR tasks by the report's own filters: Task created (tkpre), SDR (tksdr), task type (tktyp), status (tkst)."""
+    sdrs = _sdr_owner_ids(raw["meta"], cfg) | {r.get("owner") for r in (raw.get("sdr") or {}).values() if r.get("owner")}
+    opts = [[k, l] for k, l in date_options("Created") if k != "any"]
+    pre = args.get("tkpre") if args.get("tkpre") in {o[0] for o in opts} else "today"
+    rng = period(args, "tkpre", pre, today, cfg)
+    if prev:
+        rng = _prev_range(pre, rng, today) if rng and pre != "custom" else False
+    who, typ, st = picked(args, "tksdr"), picked(args, "tktyp"), picked(args, "tkst")
+    want = set(who) if who else sdrs
+    out = []
+    for tid, v in (raw.get("sdr_tasks") or {}).items():
+        if rng is False or v[4] not in want or not in_range(v[0], rng):
+            continue
+        if typ and TASK_TYPE.get(v[3], v[3] or "No type") not in typ:
+            continue
+        if st and TASK_STATUS.get(v[2], v[2] or "No status") not in st:
+            continue
+        out.append((tid, v))
+    return out, pre, opts, sdrs
+
+
+def _task_acts(raw, cfg, rows):
+    """Activity by each task's SDR on the task's contact, from the day the task was created:
+    per task {type: count}, and per (SDR, contact) {type: count} counted once from that pair's earliest task."""
+    A = _sdr_all_acts(raw, cfg)[0]
+    first = {}
+    for _, v in rows:
+        if v[6] and v[4]:
+            k = (v[4], v[6])
+            first[k] = min(first.get(k, v[0]), v[0])
+    by = defaultdict(list)
+    for t, day, o, c in A:
+        if (o, c) in first:
+            by[(o, c)].append((t, day))
+    per_task = {}
+    for tid, v in rows:
+        cnt = Counter(t for t, day in by.get((v[4], v[6]), []) if day >= v[0])
+        per_task[tid] = cnt
+    per_pair = {k: Counter(t for t, day in by.get(k, []) if day >= f) for k, f in first.items()}
+    return per_task, per_pair
+
+
+def _sdr_tasks_group(raw, args, today, cfg):
+    meta = raw["meta"]
+    if raw.get("sdr_tasks_v") is None:
+        return {"type": "group", "id": "sdrtasks", "title": "Tasks assigned to SDRs", "summary": "SDR tasks are read on the next pull (Pull changes now).", "blocks": []}
+    rows, pre, opts, sdrs = _sdr_tasks(raw, args, today, cfg)
+    prows = _sdr_tasks(raw, args, today, cfg, prev=True)[0]
+    t0 = today.isoformat()
+    T = lambda **kw: D(tk="1", **kw)
+    leads = raw.get("sdr") or {}
+
+    def st(xs):
+        done = sum(1 for _, v in xs if v[2] == "COMPLETED")
+        opn = sum(1 for _, v in xs if v[2] in TASK_OPEN)
+        return {"n": len(xs), "done": done, "open": opn, "over": sum(1 for _, v in xs if v[2] in TASK_OPEN and v[1] and v[1] < t0),
+                "dtoday": sum(1 for _, v in xs if v[2] in TASK_OPEN and v[1] == t0), "def": sum(1 for _, v in xs if v[2] == "DEFERRED"),
+                "rate": round(100 * done / len(xs), 1) if xs else None,
+                **{k: sum(1 for _, v in xs if v[3] == k) for k in ("CALL", "EMAIL", "TODO")}}
+    acts, pairs = _task_acts(raw, cfg, rows)
+    pacts = _task_acts(raw, cfg, prows)[0]
+    TY = [t for t, _ in ACT_TYPES]
+
+    def ast(xs, ta):
+        """Activity on the leads behind these tasks (each SDR + lead counted once)."""
+        ps_ = {(v[4], v[6]) for _, v in xs if v[6] and v[4]}
+        tot = Counter()
+        for k in ps_:
+            tot.update(pairs.get(k) or {})
+        o = {"a_" + t: tot.get(t, 0) for t in TY}
+        o.update(leads=len(ps_), acts=sum(tot.values()), worked=sum(1 for k in ps_ if pairs.get(k)),
+                 notw=sum(1 for k in ps_ if not pairs.get(k)), called=sum(1 for k in ps_ if (pairs.get(k) or {}).get("c")),
+                 openact=sum(1 for tid, v in xs if v[2] in TASK_OPEN and ta.get(tid)),
+                 opennone=sum(1 for tid, v in xs if v[2] in TASK_OPEN and not ta.get(tid)))
+        return o
+    s, ps = st(rows), st(prows)
+    s.update(ast(rows, acts))
+    ps.update({k: sum(1 for tid, v in prows if v[2] in TASK_OPEN and (pacts.get(tid) if k == "openact" else not pacts.get(tid)))
+               for k in ("openact", "opennone")})
+    pl = SQ_PREV.get(pre, "the previous period")
+    vs = lambda k: _vs_note(s[k], ps[k], pl, pre != "custom")
+    tiles = [{"label": "Tasks assigned", "value": s["n"], "tone": "hero", "drill": T(), "note": vs("n"), "help": "Tasks owned by an SDR, created in the picked period."},
+             {"label": "Completed", "value": s["done"], "tone": "ok", "drill": T(f="done"), "note": vs("done")},
+             {"label": "Still open", "value": s["open"], "drill": T(f="open"), "note": vs("open"), "help": "Not started, in progress or waiting."},
+             {"label": "Overdue", "value": s["over"], "tone": "bad" if s["over"] else None, "drill": T(f="over"), "note": "open, due date passed"},
+             {"label": "Due today", "value": s["dtoday"], "drill": T(f="dtoday"), "note": "open, due today"},
+             {"label": "Completion rate", "value": s["rate"], "fmt": "pct", "note": f"vs {ps['rate']}% {pl}" if ps["rate"] is not None and pre != "custom" else ""},
+             {"label": "Open, but lead worked", "value": s["openact"], "tone": "bad" if s["openact"] else None, "drill": T(f="openact"), "note": vs("openact"),
+              "help": "Open tasks where the SDR has logged activity on the lead since the task was created: likely done but not marked complete."},
+             {"label": "Open, no activity", "value": s["opennone"], "drill": T(f="opennone"), "note": vs("opennone"),
+              "help": "Open tasks with no SDR activity on the lead since the task was created."},
+             {"label": "Activity on task leads", "value": s["acts"], "drill": T(f="act"), "note": f"{s['worked']:,} of {s['leads']:,} leads worked",
+              "help": "Calls, emails, notes, WhatsApp, SMS and demo meetings by the task’s SDR on the task’s lead, since the task was created."}]
+    top = Counter(v[4] for _, v in rows).most_common(1)
+    if top:
+        tiles.insert(1, {"label": "Most tasks", "value": _owner_name(meta, top[0][0]), "drill": T(own=top[0][0]), "note": f"{top[0][1]:,} tasks"})
+    per = defaultdict(list)
+    for x in rows:
+        per[x[1][4]].append(x)
+    srows = sorted(({"label": _owner_name(meta, o), **st(xs), **ast(xs, acts), "drill": T(own=o or "__none__")} for o, xs in per.items()), key=lambda r: -r["n"])
+    if srows:
+        srows.append({"label": "Total", "_total": True, **s, "drill": T()})
+    cols = lambda first: [["label", first], ["n", "Assigned", "n", {}], ["done", "Completed", "n", {"f": "done"}], ["open", "Open", "n", {"f": "open"}],
+                          ["over", "Overdue", "n", {"f": "over"}], ["def", "Deferred", "n", {"f": "def"}], ["rate", "Completion rate", "pct"],
+                          ["CALL", "Calls", "n", {"typ": "CALL"}], ["EMAIL", "Emails", "n", {"typ": "EMAIL"}], ["TODO", "To-dos", "n", {"typ": "TODO"}]]
+    acols = lambda first: [["label", first], ["leads", "Task leads", "n", {}]] + [["a_" + t, l, "n", {"act": t}] for t, l in ACT_TYPES] + \
+        [["acts", "Total activity", "n", {"f": "act"}], ["worked", "Leads worked", "n", {"f": "act"}], ["notw", "Leads not worked", "n", {"f": "noact"}],
+         ["called", "Leads called", "n", {"act": "c"}], ["openact", "Open tasks, lead worked", "n", {"f": "openact"}], ["opennone", "Open tasks, no activity", "n", {"f": "opennone"}]]
+    ahelp = {"Open tasks, lead worked": "Still open although the SDR worked the lead after the task was created: likely not marked complete.",
+             "Leads not worked": "Leads with a task but no activity by the SDR since the task was created."}
+    bysrc = defaultdict(list)
+    for x in rows:
+        bysrc[(leads.get(x[1][6] or "") or {}).get("source") or "No source / not an SDR lead"].append(x)
+    lrows = sorted(({"label": k, **st(xs), **ast(xs, acts), "drill": T(src=k)} for k, xs in bysrc.items()), key=lambda r: -r["n"])
+    if lrows:
+        lrows.append({"label": "Total", "_total": True, **s, "drill": T()})
+    filters = [date_filter("tkpre", "Task created", opts, pre, args),
+               {"key": "tksdr", "label": "SDR", "options": [_opt("", "All SDRs")] + sorted((_opt(o, _owner_name(meta, o)) for o in sdrs if o), key=lambda x: x[1]),
+                "value": picked(args, "tksdr"), "multi": True},
+               {"key": "tktyp", "label": "Task type", "options": [_opt("", "Every task type")] + [_opt(l, l) for l in ("Call", "Email", "To-do", "LinkedIn")],
+                "value": picked(args, "tktyp"), "multi": True},
+               {"key": "tkst", "label": "Status", "options": [_opt("", "Every status")] + [_opt(l, l) for l in TASK_STATUS.values()], "value": picked(args, "tkst"), "multi": True}]
+    return {"type": "group", "id": "sdrtasks", "title": "Tasks assigned to SDRs", "filters": filters, "fold": "Show table",
+            "summary": f"{s['n']:,} tasks assigned to SDRs {_label(pre, '')}: {s['done']:,} completed, {s['open']:,} open, {s['over']:,} overdue.",
+            "blocks": [{"type": "tiles", "tiles": tiles},
+                       {"type": "table", "title": "By SDR", "rows": srows, "columns": cols("SDR"),
+                        "help_cols": {"Overdue": "Open, with a due date before today.", "Completion rate": "Completed ÷ assigned."}},
+                       {"type": "table", "title": "By lead source", "rows": lrows, "columns": cols("Lead source"),
+                        "help": "The lead source of the task’s contact (SDR leads only)."},
+                       {"type": "table", "title": "Activity on task leads, by SDR", "rows": srows, "columns": acols("SDR"),
+                        "help": "Only the leads that have a task in the period. Activity by the task’s SDR on that lead since the task was created (each SDR + lead once).",
+                        "help_cols": ahelp},
+                       {"type": "table", "title": "Activity on task leads, by lead source", "rows": lrows, "columns": acols("Lead source"),
+                        "help": "Only the leads that have a task in the period, by the lead’s source.", "help_cols": ahelp}]}
+
+
+def sdr_tasks_drill(raw, args, spec, page, cfg):
+    tz = ZoneInfo(cfg["timezone"])
+    today = datetime.now(tz).date()
+    t0 = today.isoformat()
+    meta = raw["meta"]
+    rows = _sdr_tasks(raw, args, today, cfg)[0]
+    leads = raw.get("sdr") or {}
+    f = spec.get("f")
+    keep = {"done": lambda v: v[2] == "COMPLETED", "open": lambda v: v[2] in TASK_OPEN, "def": lambda v: v[2] == "DEFERRED",
+            "over": lambda v: v[2] in TASK_OPEN and bool(v[1]) and v[1] < t0, "dtoday": lambda v: v[2] in TASK_OPEN and v[1] == t0}.get(f)
+    if f in ("act", "noact", "openact", "opennone") or spec.get("act"):
+        ta = _task_acts(raw, cfg, rows)[0]
+        if f == "act":
+            rows = [x for x in rows if ta.get(x[0])]
+        elif f == "noact":
+            rows = [x for x in rows if not ta.get(x[0])]
+        elif f == "openact":
+            rows = [x for x in rows if x[1][2] in TASK_OPEN and ta.get(x[0])]
+        elif f == "opennone":
+            rows = [x for x in rows if x[1][2] in TASK_OPEN and not ta.get(x[0])]
+        if spec.get("act"):
+            rows = [x for x in rows if (ta.get(x[0]) or {}).get(spec["act"])]
+    else:
+        ta = None
+    if keep:
+        rows = [x for x in rows if keep(x[1])]
+    if spec.get("own"):
+        rows = [x for x in rows if (x[1][4] or "__none__") == spec["own"]]
+    if spec.get("typ"):
+        rows = [x for x in rows if x[1][3] == spec["typ"]]
+    if spec.get("src"):
+        rows = [x for x in rows if ((leads.get(x[1][6] or "") or {}).get("source") or "No source / not an SDR lead") == spec["src"]]
+    rows.sort(key=lambda x: (x[1][1] or "9999", x[0]))
+    ta = ta if ta is not None else _task_acts(raw, cfg, rows)[0]
+    tl = dict(ACT_TYPES)
+    items = [{"acts": ", ".join(f"{n} {tl[t].lower()}" for t, n in sorted((ta.get(tid) or {}).items())) or "None","id": v[6] or tid, "task": tid, "created": v[0], "due": v[1] or "—", "status": TASK_STATUS.get(v[2], v[2] or "—"), "type": TASK_TYPE.get(v[3], v[3] or "—"),
+              "priority": (v[7] or "—").capitalize(), "owner": _owner_name(meta, v[4]), "completed": v[5] or "—",
+              "source": (leads.get(v[6] or "") or {}).get("source") or "—", "_contact": bool(v[6]),
+              "kind": "contact" if v[6] else "task"} for tid, v in rows]
+    start = max(0, page) * PAGE
+    return {"total": len(items), "page": page, "pages": (len(items) + PAGE - 1) // PAGE, "items": items[start:start + PAGE], "sorted": True,
+            "note": "One row per task, nearest due date first; the name is the task’s contact.",
+            "columns": [["created", "Created"], ["due", "Due"], ["status", "Status"], ["type", "Type"], ["priority", "Priority"], ["owner", "SDR"],
+                        ["completed", "Completed"], ["acts", "SDR activity since task"], ["source", "Lead source"]]}
