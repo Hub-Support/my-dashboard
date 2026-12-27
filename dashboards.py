@@ -8071,32 +8071,37 @@ def _sdr_tasks_group(raw, args, today, cfg, pk="tk", part="main"):
                  "help": "Only the leads that have a task in the period. Activity by the task’s SDR on that lead since the task was created (each SDR + lead once).", "help_cols": ahelp},
         "alsrc": {"type": "table", "title": "Activity on task leads, by lead source", "rows": lrows, "columns": acols("Lead source"),
                   "help": "Only the leads that have a task in the period, by the lead’s source.", "help_cols": ahelp}}
-    # task type × SDR pivot: tasks per SDR, then the tasks that got the matching activity (a call for a call task, an email for an email task)
-    tys = sorted({TASK_TYPE.get(v[3], v[3] or "No type") for _, v in rows}, key=lambda t: ({"Call": 0, "Email": 1, "To-do": 2}.get(t, 9), t))
-    tcode = {t: next((k for k, l in TASK_TYPE.items() if l == t), t) for t in tys}
-    pcount = Counter(v[4] for _, v in rows)
-    psdrs = [o for o, _ in pcount.most_common()]
-
+    # by SDR: tasks per type, the unattended ones (no matching activity after the task was created), activity and response time
     def prow(label, xs, extra):
         rs = [resp[tid] for tid, _ in xs if resp.get(tid) is not None]
-        own = Counter(v[4] for _, v in xs)
-        w = sum(1 for tid, _ in xs if acts.get(tid))
-        na = sum(sum((acts.get(tid) or {}).values()) for tid, _ in xs)
-        return {"label": label, **{f"o_{o}": own.get(o, 0) for o in psdrs}, "n": len(xs), "withact": w, "nacts": na,
-                "wrate": round(100 * w / len(xs), 1) if xs else None, "resp": round(sum(rs) / len(rs) / 3_600_000, 1) if rs else None, "drill": T(**extra)}
-    tsrows = [prow(t, [x for x in rows if TASK_TYPE.get(x[1][3], x[1][3] or "No type") == t], {"typ": tcode[t]}) for t in tys]
+        o = {"label": label, "n": len(xs), "nacts": sum(sum((acts.get(tid) or {}).values()) for tid, _ in xs),
+             "resp": round(sum(rs) / len(rs) / 3_600_000, 1) if rs else None, "drill": T(**extra)}
+        for k in ("CALL", "EMAIL", "TODO"):
+            ks = [(tid, v) for tid, v in xs if v[3] == k]
+            o["t_" + k], o["u_" + k] = len(ks), sum(1 for tid, _ in ks if not acts.get(tid))
+        o["u_all"] = sum(1 for tid, _ in xs if not acts.get(tid))
+        return o
+    psd = defaultdict(list)
+    for x in rows:
+        psd[x[1][4]].append(x)
+    tsrows = sorted((prow(_owner_name(meta, o), xs, {"own": o or "__none__"}) for o, xs in psd.items()), key=lambda r: -r["n"])
     if tsrows:
         tsrows.append({**prow("Total", rows, {}), "_total": True})
-    tsrows_cols = [["label", "Task type"]] + [[f"o_{o}", _owner_name(meta, o), "n", {"own": o or "__none__"}] for o in psdrs] + \
-        [["n", "Total tasks", "n", {}], ["nacts", "Activity after task", "n", {"f": "act"}], ["withact", "Tasks worked", "n", {"f": "act"}], ["wrate", "Tasks worked %", "pct"], ["resp", "Response time", "hours"]]
+    tsrows_cols = [["label", "SDR"], ["n", "Total tasks assigned", "n", {}],
+                   ["t_CALL", "Call tasks", "n", {"typ": "CALL"}], ["t_EMAIL", "Email tasks", "n", {"typ": "EMAIL"}], ["t_TODO", "To-do tasks", "n", {"typ": "TODO"}],
+                   ["u_CALL", "Unattended calls", "n", {"typ": "CALL", "f": "noact"}], ["u_EMAIL", "Unattended emails", "n", {"typ": "EMAIL", "f": "noact"}],
+                   ["u_TODO", "Unattended to-dos", "n", {"typ": "TODO", "f": "noact"}], ["u_all", "Total unattended", "n", {"f": "noact"}],
+                   ["nacts", "Activity after task", "n", {"f": "act"}], ["resp", "Response time", "hours"]]
     tw = tsrows[-1] if tsrows else {}
-    tshead = (f"{tw['n']:,} tasks; {tw['nacts']:,} matching activities from the day they were created; {tw['withact']:,} tasks ({tw['wrate']}%) worked" +
-              (f", the first one {tw['resp']} h after on average." if tw.get("resp") is not None else ".")) if tsrows else "No tasks match these filters."
+    tshead = (f"{tw['n']:,} tasks; {tw['u_all']:,} unattended (no matching activity after the task was created): "
+              f"{tw['u_CALL']:,} calls, {tw['u_EMAIL']:,} emails, {tw['u_TODO']:,} to-dos.") if tsrows else "No tasks match these filters."
     tstable = {"type": "table", "title": "Task type by SDR", "headline": tshead, "rows": tsrows, "columns": tsrows_cols, "no_total": True,
-               "help": "One row per task type, with the tasks assigned to each SDR across. Activity counts only the matching kind, from the day the task was created: calls for call tasks, emails for email tasks, any activity for to-dos.",
-               "help_cols": {"Activity after task": "Every matching activity by the task’s SDR on its lead from the day the task was created: calls for call tasks, one-to-one emails for email tasks, any activity for to-dos.",
-                             "Tasks worked": "Tasks with at least one matching activity from the day they were created.",
-                             "Tasks worked %": "Tasks worked ÷ total tasks.",
+               "help": "One row per SDR. Unattended: a call task with no call after it was created, an email task with no email, a to-do with no activity.",
+               "help_cols": {"Unattended calls": "Call tasks with no call by the SDR on the lead from the day the task was created.",
+                             "Unattended emails": "Email tasks with no one-to-one email by the SDR on the lead from the day the task was created.",
+                             "Unattended to-dos": "To-do tasks with no activity by the SDR on the lead from the day the task was created.",
+                             "Total unattended": "Every task with no matching activity after it was created (other task types count any activity).",
+                             "Activity after task": "Every matching activity by the task’s SDR on its lead from the day the task was created: calls for call tasks, one-to-one emails for email tasks, any activity for to-dos.",
                              "Response time": "From the task being created to the SDR’s first matching activity on its lead, averaged over tasks that have one."}}
     tl_ = {t["label"]: t for t in tiles}
     pick_t = lambda *names: [tl_[n] for n in names if n in tl_]
