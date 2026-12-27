@@ -257,7 +257,7 @@ class Store:
                 since["bdm"] = since["csm"] = since["sdr"]
                 dates = {"sdr": "createdate", "bdm": "createdate", "csm": "hs_createdate"}
                 data = {"sdr": {}, "bdm": {}, "csm": {}, "mkt": {}, "company_tier": {}, "unknown_daily": {}, "seq_emails": {}, "meetings": {}, "deal_contacts": {}, "tpl_subject": {},
-                        "wa_threads": {}, "wa_groups": {}, "sdr_acts": {}, "sdr_co": {}, "csm_contacts": {}, "bd_acts": {}, "dataset": {}, "em_co": {}, "cards": {}}
+                        "wa_threads": {}, "wa_groups": {}, "sdr_acts": {}, "sdr_co": {}, "csm_contacts": {}, "bd_acts": {}, "dataset": {}, "em_co": {}, "cards": {}, "sdr_tasks": {}}
                 resumed = self._load_partial(scope)
                 if resumed:
                     data, prog, started = resumed["data"], resumed["prog"], resumed["started"]
@@ -266,7 +266,7 @@ class Store:
                 cutoff = self.synced_at() - 10 * 60_000
                 since = {"sdr": cutoff, "bdm": cutoff, "csm": cutoff}
                 dates = {"sdr": "lastmodifieddate", "bdm": "hs_lastmodifieddate", "csm": "hs_lastmodifieddate"}
-                data = {k: dict(self.raw.get(k, {})) for k in ("sdr", "bdm", "csm", "mkt", "company_tier", "unknown_daily", "seq_emails", "meetings", "deal_contacts", "tpl_subject", "wa_threads", "wa_groups", "adm", "signups", "hsh", "tpv", "sdr_acts", "sdr_co", "csm_contacts", "bd_acts", "dataset", "em_co", "cards")}
+                data = {k: dict(self.raw.get(k, {})) for k in ("sdr", "bdm", "csm", "mkt", "company_tier", "unknown_daily", "seq_emails", "meetings", "deal_contacts", "tpl_subject", "wa_threads", "wa_groups", "adm", "signups", "hsh", "tpv", "sdr_acts", "sdr_co", "csm_contacts", "bd_acts", "dataset", "em_co", "cards", "sdr_tasks")}
                 data["sdr_acts_v"] = self.raw.get("sdr_acts_v")
                 data["bd_acts_v"] = self.raw.get("bd_acts_v")
                 data["meetings_v"] = self.raw.get("meetings_v")
@@ -276,6 +276,7 @@ class Store:
                 data["lead_co_v"] = self.raw.get("lead_co_v")
                 data["csm_v"] = self.raw.get("csm_v")
                 data["dataset_v"] = self.raw.get("dataset_v")
+                data["sdr_tasks_v"] = self.raw.get("sdr_tasks_v")
                 data["em_co_v"] = self.raw.get("em_co_v")
 
             team = cfg["teams"]
@@ -414,6 +415,18 @@ class Store:
                     log.error("SDR signup links: %s", e)
                     meta["sdr_links_error"] = str(e)
                 finished("sdr_links")
+            if "sdr" in want and todo("sdr_tasks"):  # tasks assigned to SDRs
+                try:
+                    first = data.get("sdr_tasks_v") != 2 or not data.get("sdr_tasks")
+                    if first:
+                        data["sdr_tasks"] = {}
+                    self._sdr_tasks(hs, data, meta, tz, cfg, full or first, day_ms(cfg["history_start"], tz) if first else since["sdr"])
+                    data["sdr_tasks_v"] = 2
+                    meta["sdr_task_error"] = None
+                except HubSpotError as e:
+                    log.error("SDR tasks: %s", e)
+                    meta["sdr_task_error"] = str(e)
+                finished("sdr_tasks")
             if "sdr" in want and todo("sdr_acts"):  # calls, emails, notes and WhatsApp logged by the SDR team, per contact
                 try:
                     if data.get("sdr_acts_v") != 5:  # v3 SMS, v4 exact time, v5 deactivated SDRs' activity: read again from the start date
@@ -994,6 +1007,43 @@ class Store:
         return 0 if not oldest or int(num(oldest.get("value"))) <= 1 else None  # the history starts after the deal: 0 only if it starts at the first activity
 
     ACT_OBJECTS = (("calls", "c"), ("emails", "e"), ("notes", "n"), ("communications", "w"))
+
+    def _sdr_tasks(self, hs, data, meta, tz, cfg, full, since_ms):
+        """Tasks owned by SDRs: data["sdr_tasks"][id] = [created day, due day, status, type, owner, completed day, contact, priority, created ms]."""
+        team_id = str(cfg["teams"].get("sdr") or "")
+        owners = {o for o, teams in meta["owner_teams"].items() if team_id in [str(t) for t in teams]}
+        owners |= {r.get("owner") for r in (data.get("sdr") or {}).values() if r.get("owner")}
+        owners = sorted(o for o in owners if o)
+        if not owners:
+            return
+        tasks = data.setdefault("sdr_tasks", {})
+        self.set(message="Pulling SDR tasks")
+        props = ["hs_createdate", "hs_timestamp", "hs_task_status", "hs_task_type", "hubspot_owner_id", "hs_task_completion_date", "hs_task_priority"]
+
+        def handle(page):
+            fresh = {}
+            for t in page:
+                p = t.get("properties") or {}
+                created = local_day(p.get("hs_createdate"), tz)
+                if not created or created < cfg["history_start"]:
+                    continue
+                old = tasks.get(str(t["id"]))
+                fresh[str(t["id"])] = [created, local_day(p.get("hs_timestamp"), tz), (p.get("hs_task_status") or "").upper() or None,
+                                       (p.get("hs_task_type") or "").upper() or None, p.get("hubspot_owner_id") or None,
+                                       local_day(p.get("hs_task_completion_date"), tz), old[6] if old else None, (p.get("hs_task_priority") or "").upper() or None,
+                                       epoch_ms(p.get("hs_createdate"))]
+            need = [i for i, v in fresh.items() if not v[6]]
+            if need:
+                for tid, cids in hs.associations("tasks", "contacts", need).items():
+                    if tid in fresh and cids:
+                        fresh[tid][6] = cids[0]
+            tasks.update(fresh)
+            for i in [i for i, v in tasks.items() if v[4] and v[4] not in owners_set]:  # reassigned away from the SDRs
+                tasks.pop(i, None)
+        owners_set = set(owners)
+        for i in range(0, len(owners), 100):
+            hs.search_each("tasks", [{"propertyName": "hubspot_owner_id", "operator": "IN", "values": owners[i:i + 100]}], props,
+                           "hs_createdate" if full else "hs_lastmodifieddate", since_ms, handle)
 
     def _sdr_acts(self, hs, data, meta, tz, cfg, full, since_ms, team_key="sdr", store="sdr_acts"):
         """Every call, email, note and logged WhatsApp or SMS message whose owner is in the SDR team, with its contacts:
