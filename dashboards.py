@@ -7984,9 +7984,9 @@ def _sdr_tasks_group(raw, args, today, cfg):
              {"label": "Activity completion ratio", "value": s["aratio"], "fmt": "pct", "drill": T(f="act"),
               "note": f"{s['withact']:,} of {s['n']:,} tasks worked" + (f" · {ps['aratio']}% {pl}" if ps["aratio"] is not None and pre != "custom" else ""),
               "help": "Tasks where the SDR logged activity on the lead after the task was created ÷ tasks assigned (whether or not the task was marked complete)."},
-             {"label": "Avg response", "value": f"{s['resp']} h" if s["resp"] is not None else "—", "drill": T(f="act"),
+             {"label": "Avg response after task", "value": f"{s['resp']} h" if s["resp"] is not None else "—", "drill": T(f="act"),
               "note": (f"{s['resp_n']:,} tasks" + (f" · {ps['resp']} h {pl}" if ps["resp"] is not None and pre != "custom" else "")) if s["resp"] is not None else "no activity after a task yet",
-              "help": "Average time from the task being created to the SDR’s first call, email, note, WhatsApp or SMS on its lead after that."},
+              "help": "From the moment the task was assigned (created) to the task’s SDR’s first call, one-to-one email, note, WhatsApp or SMS on the task’s lead after that, averaged over tasks that have one. Not from when the lead was assigned."},
              {"label": "Open, but lead worked", "value": s["openact"], "tone": "bad" if s["openact"] else None, "drill": T(f="openact"), "note": vs("openact"),
               "help": "Open tasks where the SDR has logged activity on the lead since the task was created: likely done but not marked complete."},
              {"label": "Open, no activity", "value": s["opennone"], "drill": T(f="opennone"), "note": vs("opennone"),
@@ -8006,10 +8006,10 @@ def _sdr_tasks_group(raw, args, today, cfg):
                           ["over", "Overdue", "n", {"f": "over"}], ["def", "Deferred", "n", {"f": "def"}], ["rate", "Completion rate", "pct"],
                           ["CALL", "Calls", "n", {"typ": "CALL"}], ["EMAIL", "Emails", "n", {"typ": "EMAIL"}], ["TODO", "To-dos", "n", {"typ": "TODO"}]]
     acols = lambda first: [["label", first], ["leads", "Task leads", "n", {}]] + [["a_" + t, l, "n", {"act": t}] for t, l in ACT_TYPES] + \
-        [["aratio", "Activity completion ratio", "pct"], ["resp", "Avg response (h)", "n"], ["acts", "Total activity", "n", {"f": "act"}], ["worked", "Leads worked", "n", {"f": "act"}], ["notw", "Leads not worked", "n", {"f": "noact"}],
+        [["aratio", "Activity completion ratio", "pct"], ["resp", "Avg response after task (h)", "n"], ["acts", "Total activity", "n", {"f": "act"}], ["worked", "Leads worked", "n", {"f": "act"}], ["notw", "Leads not worked", "n", {"f": "noact"}],
          ["called", "Leads called", "n", {"act": "c"}], ["openact", "Open tasks, lead worked", "n", {"f": "openact"}], ["opennone", "Open tasks, no activity", "n", {"f": "opennone"}]]
     ahelp = {"Activity completion ratio": "Tasks with SDR activity on the lead after the task was created ÷ tasks assigned.",
-             "Avg response (h)": "Average hours from the task being created to the SDR’s first activity on its lead.","Open tasks, lead worked": "Still open although the SDR worked the lead after the task was created: likely not marked complete.",
+             "Avg response after task (h)": "Hours from the task being assigned (created) to the task’s SDR’s first activity on its lead after that, averaged over tasks that have one. Not from when the lead was assigned.","Open tasks, lead worked": "Still open although the SDR worked the lead after the task was created: likely not marked complete.",
              "Leads not worked": "Leads with a task but no activity by the SDR since the task was created."}
     bysrc = defaultdict(list)
     for x in rows:
@@ -8086,4 +8086,4 @@ def sdr_tasks_drill(raw, args, spec, page, cfg):
     return {"total": len(items), "page": page, "pages": (len(items) + PAGE - 1) // PAGE, "items": items[start:start + PAGE], "sorted": True,
             "note": "One row per task, nearest due date first; the name is the task’s contact.",
             "columns": [["created", "Created"], ["due", "Due"], ["status", "Status"], ["type", "Type"], ["priority", "Priority"], ["owner", "SDR"],
-                        ["completed", "Completed"], ["acts", "SDR activity since task"], ["resp", "Response"], ["source", "Lead source"]]}
+                        ["completed", "Completed"], ["acts", "SDR activity since task"], ["resp", "Response after task"], ["source", "Lead source"]]}
