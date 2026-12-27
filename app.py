@@ -22,7 +22,7 @@ import cf_access
 import docs_store
 from hubspot_client import HubSpot, HubSpotError
 import cadence
-from dashboards import DASHBOARDS, PAGE, adm_drill, cad_drill, sgn_drill, hsh_drill, csm_tpv_drill, csm_atx_drill, sdr_meet_drill, csm_meet_drill, sdr_ov_drill, sdr_team_drill, sdr_company_drill, sdr_effort_drill, sdr_incentive_drill, bd_ov_drill, csm_email_drill, csm_mcc_drill, csm_cards_drill, compute, date_range, drill, email_drill
+from dashboards import DASHBOARDS, PAGE, adm_drill, cad_drill, sgn_drill, hsh_drill, csm_tpv_drill, csm_atx_drill, sdr_meet_drill, csm_meet_drill, sdr_ov_drill, sdr_team_drill, sdr_company_drill, sdr_effort_drill, sdr_incentive_drill, bd_ov_drill, csm_email_drill, csm_mcc_drill, csm_cards_drill, sdr_tasks_drill, compute, date_range, drill, email_drill
 from settings import BASE, REFRESH_CHOICES, hubspot_token, load_config, save_schedule, secret_key
 from sync import Scheduler, Store
 
@@ -398,6 +398,13 @@ def create_app(start_sync=True):
             return (None, out) if isinstance(out, tuple) else (out, None)
         if dash == "adm":
             return adm_drill(raw, args, {str(k): str(v) for k, v in spec.items()}, page, g.cfg), None
+        if dash == "sdr" and str(spec.get("tk")) == "1":  # SDR tasks: named after their contact, linked to it
+            out = sdr_tasks_drill(raw, args, {str(k): str(v) for k, v in spec.items()}, page, g.cfg)
+            names = record_names("sdr", list({i["id"] for i in out["items"] if i["_contact"]}), raw["meta"], g.cfg)
+            for i in out["items"]:
+                i["name"] = (names.get(i["id"]) or f"Contact {i['id']}") if i["_contact"] else f"Task {i['task']} (no contact)"
+                i["url"] = record_url("sdr", i["id"], raw["meta"], g.cfg) if i["_contact"] else None
+            return out, None
         if dash == "sdr" and str(spec.get("bt")) == "1":
             out = sdr_team_drill(raw, args, {str(k): str(v) for k, v in spec.items()}, page, g.cfg)
             names = record_names("sdr", list({i["id"] for i in out["items"]}), raw["meta"], g.cfg)
@@ -571,7 +578,8 @@ def create_app(start_sync=True):
                     out = dmod.hsh_drill(raw, args, {str(k): str(v) for k, v in spec.items()}, 0, g.cfg)
                 elif dash == "sdr":  # SDR: the contacts (or companies) behind the number, as a static list
                     sp = {str(k): str(v) for k, v in spec.items()}
-                    out = (sdr_incentive_drill(raw, args, sp, 0, g.cfg) if sp.get("inc") == "1" else
+                    out = (sdr_tasks_drill(raw, args, sp, 0, g.cfg) if sp.get("tk") == "1" else
+                           sdr_incentive_drill(raw, args, sp, 0, g.cfg) if sp.get("inc") == "1" else
                            sdr_effort_drill(raw, args, sp, 0, g.cfg) if sp.get("ef") == "1" else
                            sdr_team_drill(raw, args, sp, 0, g.cfg) if sp.get("bt") == "1" else
                            sdr_ov_drill(raw, args, sp, 0, g.cfg) if sp.get("ov") == "1" else
