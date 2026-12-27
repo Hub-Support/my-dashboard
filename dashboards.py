@@ -7881,6 +7881,51 @@ def _task_response(raw, rows):
     return out
 
 
+def _sdr_tasks_chart(raw, args, today, cfg, sdrs):
+    """Tasks assigned per day, one line per SDR (and the total), over the picked dates; a single day shows the 7 days up to it.
+    Over 62 days it goes week by week (Sunday to Saturday)."""
+    meta = raw["meta"]
+    pre = args.get("tkpre") or "today"
+    rng = period(args, "tkpre", pre, today, cfg)
+    end = min(rng[1], today + timedelta(days=1)) if rng else today + timedelta(days=1)
+    start = rng[0] if rng else end - timedelta(days=30)
+    if (end - start).days < 3:
+        start = end - timedelta(days=7)
+    who, typ, st = picked(args, "tksdr"), picked(args, "tktyp"), picked(args, "tkst")
+    want = set(who) if who else sdrs
+    weekly = (end - start).days > 62
+    key = (lambda d0: (d0 - timedelta(days=(d0.weekday() + 1) % 7))) if weekly else (lambda d0: d0)
+    buckets = []
+    d0 = start
+    while d0 < end:
+        k = key(d0)
+        if not buckets or buckets[-1] != k:
+            buckets.append(k)
+        d0 += timedelta(days=1)
+    per = defaultdict(Counter)
+    s0, e0 = start.isoformat(), end.isoformat()
+    for v in (raw.get("sdr_tasks") or {}).values():
+        if v[4] not in want or not (s0 <= v[0] < e0):
+            continue
+        if typ and TASK_TYPE.get(v[3], v[3] or "No type") not in typ:
+            continue
+        if st and TASK_STATUS.get(v[2], v[2] or "No status") not in st:
+            continue
+        per[v[4]][key(date.fromisoformat(v[0]))] += 1
+    top = sorted(per, key=lambda o: -sum(per[o].values()))
+    series = [{"name": _owner_name(meta, o), "tone": f"p{i % 10 + 1}", "values": [per[o][b] for b in buckets], "drill": {"own": o}} for i, o in enumerate(top)]
+    nxt = (lambda b: b + timedelta(days=7)) if weekly else (lambda b: b + timedelta(days=1))
+    drills = [D(tk="1", d0=max(b, start).isoformat(), d1=min(nxt(b), end).isoformat()) for b in buckets]
+    fmt_ = (lambda b: "w/c " + b.strftime("%d %b")) if weekly else (lambda b: b.strftime("%a %d %b") if len(buckets) <= 8 else b.strftime("%d %b"))
+    if not series:
+        return {"type": "message", "keep": True, "text": "No tasks assigned to SDRs on these dates."}
+    tot = [sum(per[o][b] for o in per) for b in buckets]
+    hi = max(range(len(buckets)), key=lambda i: tot[i])
+    head = f"{sum(tot):,} tasks over {len(buckets)} {'weeks' if weekly else 'days'}; busiest {'week' if weekly else 'day'}: {fmt_(buckets[hi])} ({tot[hi]:,}). Most: {_owner_name(meta, top[0])} ({sum(per[top[0]].values()):,})."
+    return {"type": "columns", "headline": head, "title": f"Tasks assigned, {'week' if weekly else 'day'} by {'week' if weekly else 'day'} by SDR", "labels": [fmt_(b) for b in buckets],
+            "series": series, "drills": drills, "x_title": "Task created " + ("week" if weekly else "day"), "y_title": "(Count) tasks", "keep": True, "help": "Tasks created on each day, split by the SDR they’re assigned to, with the total on top (a single day shows the 7 days up to it). Click a column part to see its tasks."}
+
+
 def _sdr_tasks_group(raw, args, today, cfg):
     meta = raw["meta"]
     if raw.get("sdr_tasks_v") is None:
@@ -7981,6 +8026,7 @@ def _sdr_tasks_group(raw, args, today, cfg):
     return {"type": "group", "id": "sdrtasks", "title": "Tasks assigned to SDRs", "filters": filters, "fold": "Show table",
             "summary": f"{s['n']:,} tasks assigned to SDRs {_label(pre, '')}: {s['done']:,} completed, {s['open']:,} open, {s['over']:,} overdue.",
             "blocks": [{"type": "tiles", "tiles": tiles},
+                       _sdr_tasks_chart(raw, args, today, cfg, sdrs),
                        {"type": "table", "title": "By SDR", "rows": srows, "columns": cols("SDR"),
                         "help_cols": {"Overdue": "Open, with a due date before today.", "Completion rate": "Completed ÷ assigned."}},
                        {"type": "table", "title": "By lead source", "rows": lrows, "columns": cols("Lead source"),
@@ -7998,6 +8044,10 @@ def sdr_tasks_drill(raw, args, spec, page, cfg):
     t0 = today.isoformat()
     meta = raw["meta"]
     rows = _sdr_tasks(raw, args, today, cfg)[0]
+    if spec.get("d0"):  # a column of the chart: its own days (the chart can reach before a single picked day)
+        a2 = dict(args)
+        a2.update(tkpre="custom", tkpre_from=spec["d0"], tkpre_to=(date.fromisoformat(spec["d1"]) - timedelta(days=1)).isoformat())
+        rows = _sdr_tasks(raw, a2, today, cfg)[0]
     leads = raw.get("sdr") or {}
     f = spec.get("f")
     keep = {"done": lambda v: v[2] == "COMPLETED", "open": lambda v: v[2] in TASK_OPEN, "def": lambda v: v[2] == "DEFERRED",

@@ -229,7 +229,7 @@
         if (b.fold) {
           // Tiles stay in view; the tables open with a button, so a long tab stays short.
           const inner = b.blocks || [];
-          renderBlocks(box, inner.filter((x) => x.type === 'tiles'));
+          renderBlocks(box, inner.filter((x) => x.type === 'tiles' || x.keep));  // tiles (and blocks marked keep) stay in view
           const det = el('details', 'fold');
           const key = b.id || b.title;
           det.open = openFolds.has(key);
@@ -238,7 +238,7 @@
           setLabel();
           det.addEventListener('toggle', () => { if (det.open) openFolds.add(key); else openFolds.delete(key); setLabel(); });
           det.append(sm);
-          renderBlocks(det, inner.filter((x) => x.type !== 'tiles'));
+          renderBlocks(det, inner.filter((x) => x.type !== 'tiles' && !x.keep));
           box.append(det);
         } else renderBlocks(box, b.blocks || []);
         sec.append(box);
@@ -246,7 +246,7 @@
       }
       if (b.type === 'tiles') { grid = null; if (b.title) sec.append(el('h2', 'blocktitle', b.title)); sec.append(tiles(b.tiles)); continue; }
       if (b.type === 'message') { grid = null; sec.append(el('p', 'msg' + (b.tone ? ' ' + b.tone : ''), b.text)); continue; }
-      const card = b.type === 'table' ? table(b) : b.type === 'stack' ? stack(b) : b.type === 'pie' ? pie(b) : b.type === 'lines' ? lines(b) : bars(b);
+      const card = b.type === 'table' ? table(b) : b.type === 'stack' ? stack(b) : b.type === 'pie' ? pie(b) : b.type === 'lines' ? lines(b) : b.type === 'columns' ? columns(b) : bars(b);
       if (b.fold) {
         // A folded report: its title stays, the table opens with a button.
         grid = null;
@@ -261,7 +261,7 @@
         sec.append(det);
         continue;
       }
-      if (b.type === 'table' || b.type === 'lines') { grid = null; sec.append(card); continue; }
+      if (b.type === 'table' || b.type === 'lines' || b.type === 'columns') { grid = null; sec.append(card); continue; }
       const kind = b.type === 'pie' ? 'grid pies' : 'grid';
       if (!grid || grid.className !== kind) { grid = el('div', kind); sec.append(grid); }
       grid.append(card);
@@ -422,6 +422,57 @@
         svg.append(c);
       });
     }
+    const wrap = el('div', 'linewrap'); wrap.append(svg); card.append(wrap);
+    return card;
+  }
+
+  // Stacked columns: one column per x label (days), split by series (people), with the total on top. A segment opens its records.
+  function columns(b) {
+    const card = el('div', 'card linecard');
+    cardHead(card, b);
+    const lg = el('div', 'legend');
+    for (const sr of b.series) { const it = el('span'); it.append(el('i', 'sw c-' + sr.tone), document.createTextNode(' ' + sr.name)); lg.append(it); }
+    card.append(lg);
+    const n = b.labels.length;
+    const W = Math.max(900, n * 34), H = 300, L = 44, R = 12, T = 22, B = 64;
+    const tots = b.labels.map((_, i) => b.series.reduce((a, sr) => a + (sr.values[i] || 0), 0));
+    const max = Math.max(1, ...tots);
+    const step = Math.pow(10, Math.floor(Math.log10(max)));
+    const top = Math.ceil(max / step) * step;
+    const slot = (W - L - R) / n, bw = Math.min(46, slot * 0.6);
+    const y = (v) => T + (H - T - B) * (1 - v / top);
+    const NS = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(NS, 'svg');
+    svg.setAttribute('viewBox', `0 0 ${W} ${H}`); svg.setAttribute('class', 'linesvg colsvg'); svg.setAttribute('role', 'img');
+    svg.setAttribute('aria-label', b.title);
+    const mk = (tag, attrs, text) => { const e = document.createElementNS(NS, tag); for (const k in attrs) e.setAttribute(k, attrs[k]); if (text != null) e.textContent = text; return e; };
+    for (let k = 0; k <= 4; k++) {
+      const v = top * k / 4;
+      svg.append(mk('line', { x1: L, x2: W - R, y1: y(v), y2: y(v), class: 'grid' }));
+      svg.append(mk('text', { x: L - 6, y: y(v) + 4, 'text-anchor': 'end', class: 'axis' }, v >= 1e4 ? Math.round(v / 1e3) + 'K' : fmt(Math.round(v))));
+    }
+    b.labels.forEach((lab, i) => {
+      const cx = L + slot * i + slot / 2;
+      let base = 0;
+      b.series.forEach((sr) => {
+        const v = sr.values[i] || 0;
+        if (!v) return;
+        const r = mk('rect', { x: cx - bw / 2, y: y(base + v), width: bw, height: Math.max(0.5, y(base) - y(base + v)), class: 'col ln-' + sr.tone });
+        r.append(mk('title', {}, `${sr.name}, ${lab}: ${fmt(v)}`));
+        const spec = (b.drills || [])[i] && sr.drill ? { ...b.drills[i], ...sr.drill } : null;
+        if (spec) { r.classList.add('seg'); r.addEventListener('click', () => openList(spec, `${sr.name} · ${lab}`, v)); }
+        svg.append(r);
+        base += v;
+      });
+      if (tots[i]) {
+        const t = mk('text', { x: cx, y: y(tots[i]) - 6, 'text-anchor': 'middle', class: 'coltot' + ((b.drills || [])[i] ? ' seg' : '') }, fmt(tots[i]));
+        if ((b.drills || [])[i]) t.addEventListener('click', () => openList(b.drills[i], `${b.title} · ${lab}`, tots[i]));
+        svg.append(t);
+      }
+      svg.append(mk('text', { x: cx, y: H - B + 16, 'text-anchor': 'end', class: 'axis', transform: `rotate(-40 ${cx} ${H - B + 16})` }, lab));
+    });
+    if (b.x_title) svg.append(mk('text', { x: (L + W - R) / 2, y: H - 4, 'text-anchor': 'middle', class: 'axis' }, b.x_title));
+    if (b.y_title) svg.append(mk('text', { x: 4, y: 12, class: 'axis' }, b.y_title));
     const wrap = el('div', 'linewrap'); wrap.append(svg); card.append(wrap);
     return card;
   }
