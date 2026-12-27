@@ -7850,6 +7850,13 @@ def _sdr_tasks(raw, args, today, cfg, prev=False, pk="tk"):
     return out, pre, opts, sdrs
 
 
+TASK_MATCH = {"CALL": {"c"}, "EMAIL": {"e"}}  # a call task counts only calls, an email task only emails; other tasks any activity
+
+
+def _task_match(v):
+    return TASK_MATCH.get(v[3]) or {"c", "e", "n", "w", "s", "m"}
+
+
 def _task_src(v):
     """The task's creation source: a workflow or integration by name, or Created manually."""
     return v[9] if len(v) > 9 and v[9] else "Unknown (read on the next pull)"
@@ -7870,7 +7877,8 @@ def _task_acts(raw, cfg, rows):
             by[(o, c)].append((t, day))
     per_task = {}
     for tid, v in rows:
-        cnt = Counter(t for t, day in by.get((v[4], v[6]), []) if day >= v[0])
+        ok = _task_match(v)
+        cnt = Counter(t for t, day in by.get((v[4], v[6]), []) if day >= v[0] and t in ok)
         per_task[tid] = cnt
     per_pair = {k: Counter(t for t, day in by.get(k, []) if day >= f) for k, f in first.items()}
     return per_task, per_pair
@@ -7884,11 +7892,12 @@ def _task_response(raw, rows):
         if a[4]:
             for c in a[3]:
                 if (a[1], c) in want:
-                    times[(a[1], c)].append(a[4])
+                    times[(a[1], c)].append((a[4], a[0]))
     out = {}
     for tid, v in rows:
         if len(v) > 8 and v[8]:
-            after = [t for t in times.get((v[4], v[6]), []) if t >= v[8]]
+            ok = _task_match(v)
+            after = [t for t, ty in times.get((v[4], v[6]), []) if t >= v[8] and ty in ok]
             out[tid] = (min(after) - v[8]) if after else None
     return out
 
@@ -8062,6 +8071,33 @@ def _sdr_tasks_group(raw, args, today, cfg, pk="tk", part="main"):
                  "help": "Only the leads that have a task in the period. Activity by the task’s SDR on that lead since the task was created (each SDR + lead once).", "help_cols": ahelp},
         "alsrc": {"type": "table", "title": "Activity on task leads, by lead source", "rows": lrows, "columns": acols("Lead source"),
                   "help": "Only the leads that have a task in the period, by the lead’s source.", "help_cols": ahelp}}
+    # task type × SDR pivot: tasks per SDR, then the tasks that got the matching activity (a call for a call task, an email for an email task)
+    tys = sorted({TASK_TYPE.get(v[3], v[3] or "No type") for _, v in rows}, key=lambda t: ({"Call": 0, "Email": 1, "To-do": 2}.get(t, 9), t))
+    tcode = {t: next((k for k, l in TASK_TYPE.items() if l == t), t) for t in tys}
+    pcount = Counter(v[4] for _, v in rows)
+    psdrs = [o for o, _ in pcount.most_common()]
+
+    def prow(label, xs, extra):
+        rs = [resp[tid] for tid, _ in xs if resp.get(tid) is not None]
+        own = Counter(v[4] for _, v in xs)
+        w = sum(1 for tid, _ in xs if acts.get(tid))
+        na = sum(sum((acts.get(tid) or {}).values()) for tid, _ in xs)
+        return {"label": label, **{f"o_{o}": own.get(o, 0) for o in psdrs}, "n": len(xs), "withact": w, "nacts": na,
+                "wrate": round(100 * w / len(xs), 1) if xs else None, "resp": round(sum(rs) / len(rs) / 3_600_000, 1) if rs else None, "drill": T(**extra)}
+    tsrows = [prow(t, [x for x in rows if TASK_TYPE.get(x[1][3], x[1][3] or "No type") == t], {"typ": tcode[t]}) for t in tys]
+    if tsrows:
+        tsrows.append({**prow("Total", rows, {}), "_total": True})
+    tsrows_cols = [["label", "Task type"]] + [[f"o_{o}", _owner_name(meta, o), "n", {"own": o or "__none__"}] for o in psdrs] + \
+        [["n", "Total tasks", "n", {}], ["nacts", "Activity after task", "n", {"f": "act"}], ["withact", "Tasks worked", "n", {"f": "act"}], ["wrate", "Tasks worked %", "pct"], ["resp", "Response time", "hours"]]
+    tw = tsrows[-1] if tsrows else {}
+    tshead = (f"{tw['n']:,} tasks; {tw['nacts']:,} matching activities from the day they were created; {tw['withact']:,} tasks ({tw['wrate']}%) worked" +
+              (f", the first one {tw['resp']} h after on average." if tw.get("resp") is not None else ".")) if tsrows else "No tasks match these filters."
+    tstable = {"type": "table", "title": "Task type by SDR", "headline": tshead, "rows": tsrows, "columns": tsrows_cols, "no_total": True,
+               "help": "One row per task type, with the tasks assigned to each SDR across. Activity counts only the matching kind, from the day the task was created: calls for call tasks, emails for email tasks, any activity for to-dos.",
+               "help_cols": {"Activity after task": "Every matching activity by the task’s SDR on its lead from the day the task was created: calls for call tasks, one-to-one emails for email tasks, any activity for to-dos.",
+                             "Tasks worked": "Tasks with at least one matching activity from the day they were created.",
+                             "Tasks worked %": "Tasks worked ÷ total tasks.",
+                             "Response time": "From the task being created to the SDR’s first matching activity on its lead, averaged over tasks that have one."}}
     tl_ = {t["label"]: t for t in tiles}
     pick_t = lambda *names: [tl_[n] for n in names if n in tl_]
     def top_of(rs, label, unit="tasks"):
@@ -8069,7 +8105,7 @@ def _sdr_tasks_group(raw, args, today, cfg, pk="tk", part="main"):
         return [{"label": label, "value": r[0]["label"], "drill": r[0]["drill"], "note": f"{r[0]['n']:,} {unit}"}] if r else []
     lead_top = sorted([x for x in lrows if not x.get("_total")], key=lambda x: -x["n"])
     parts = {
-        "main": ("Tasks assigned to SDRs", tiles, [_sdr_tasks_chart(raw, args, today, cfg, sdrs, pk)], None),
+        "main": ("Tasks assigned to SDRs", tiles, [_sdr_tasks_chart(raw, args, today, cfg, sdrs, pk)], "Show table"),
         "sdr": ("Tasks by SDR", pick_t("Tasks assigned", "Most tasks", "Completion rate", "Activity completion ratio", "Avg response after task"), [tables["sdr"]], "Show table"),
         "csrc": ("Tasks by creation source", pick_t("Tasks assigned", "Top creation source", "Completion rate", "Activity completion ratio", "Avg response after task"), [tables["csrc"]], "Show table"),
         "lsrc": ("Tasks by lead source", pick_t("Tasks assigned") + top_of(lead_top, "Top lead source") + pick_t("Completion rate", "Activity completion ratio", "Avg response after task"), [tables["lsrc"]], "Show table"),
@@ -8079,7 +8115,7 @@ def _sdr_tasks_group(raw, args, today, cfg, pk="tk", part="main"):
     title, ptiles, pblocks, fold = parts[part]
     g = {"type": "group", "id": "sdrtasks" if part == "main" else f"sdrtasks-{part}", "title": title, "filters": filters,
          "summary": f"{s['n']:,} tasks assigned to SDRs {_label(pre, '')}: {s['done']:,} completed, {s['open']:,} open, {s['over']:,} overdue.",
-         "blocks": [{"type": "tiles", "tiles": ptiles}] + pblocks}
+         "blocks": [{"type": "tiles", "tiles": ptiles}] + pblocks + [tstable]}
     if fold:
         g["fold"] = fold
     return g
