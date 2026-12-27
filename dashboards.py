@@ -3740,6 +3740,9 @@ def _r15_group(raw, today, accounts):
                         "help": "Rolling 15 days by CSM (record owner), from the Last / Previous 15 Days fields."}]}
 
 
+SPEND_COLLAPSE = 0.8  # an account’s spending collapsed when its last 7 days TPV is at most 80% of the previous 7 days (down 20% or more)
+
+
 def _r7_group(raw, today, accounts):
     """Rolling 7 days, from the CSM records’ Last / Previous 7 days TPV fields (TPV only: there are no 7-day transaction or auth fields)."""
     meta = raw["meta"]
@@ -3753,7 +3756,7 @@ def _r7_group(raw, today, accounts):
     act, pact = sum(1 for a in accounts if (g(a, "t") or 0) > 0), sum(1 for a in accounts if (g(a, "p") or 0) > 0)
     grow = sum(1 for a in accounts if (g(a, "t") or 0) > (g(a, "p") or 0) and (g(a, "p") or 0) > 0)
     drop = sum(1 for a in accounts if (g(a, "p") or 0) > 0 and (g(a, "t") or 0) < (g(a, "p") or 0))
-    coll = lambda a: (g(a, "p") or 0) > 0 and (g(a, "t") or 0) <= 0.6 * (g(a, "p") or 0)  # spending collapsed: down 40% or more
+    coll = lambda a: (g(a, "p") or 0) > 0 and (g(a, "t") or 0) <= SPEND_COLLAPSE * (g(a, "p") or 0)  # spending collapsed: down 20% or more
     ncoll = sum(1 for a in accounts if coll(a))
     tiles = [{"label": "TPV, last 7 days", "value": round(t), "fmt": "sar", "tone": "hero", "drill": R(), "help": "Sum of the CSM records’ Last 7 days TPV: a rolling 7 days, not a calendar week."},
              {"label": "TPV, previous 7 days", "value": round(p), "fmt": "sar", "drill": R(w="prev"), "help": "Sum of Previous 7 days TPV: the 7 days before those."},
@@ -3762,8 +3765,8 @@ def _r7_group(raw, today, accounts):
              {"label": "Accounts growing", "value": grow, "tone": "ok", "drill": R(mv="up"), "note": "more TPV than the previous 7 days"},
              {"label": "Accounts declining", "value": drop, "tone": "bad" if drop else None, "drill": R(mv="down"), "note": "less TPV than the previous 7 days"},
              {"label": "Spending collapsed", "value": ncoll, "tone": "bad" if ncoll else None, "drill": R(mv="collapse"),
-              "note": f"TPV down 40%+ · {round(100 * ncoll / max(1, pact))}% of accounts with TPV before",
-              "help": "Accounts whose Last 7 days TPV is at least 40% below their Previous 7 days TPV (they had TPV in the previous 7 days)."}]
+              "note": f"TPV down 20%+ · {round(100 * ncoll / max(1, pact))}% of accounts with TPV before",
+              "help": "Accounts whose Last 7 days TPV is at least 20% below their Previous 7 days TPV (they had TPV in the previous 7 days)."}]
     per = defaultdict(list)
     for a in accounts:
         per[a["owner"]].append(a)
@@ -3787,8 +3790,8 @@ def _r7_group(raw, today, accounts):
                                     ["act", "Accounts with TPV", "n", {"act": "1"}], ["coll", "Spending collapsed", "n", {"mv": "collapse"}]],
                         "help": "Rolling 7 days by CSM (record owner), from the Last / Previous 7 days TPV fields."},
                        {"type": "table", "title": "Spending collapsed accounts", "rows": crows,
-                        "headline": f"{ncoll:,} accounts spent at least 40% less in the last 7 days than in the 7 days before." if ncoll else "No account’s spending collapsed.",
-                        "help": "Accounts whose Last 7 days TPV is at least 40% below their Previous 7 days TPV, biggest drop first.",
+                        "headline": f"{ncoll:,} accounts spent at least 20% less in the last 7 days than in the 7 days before." if ncoll else "No account’s spending collapsed.",
+                        "help": "Accounts whose Last 7 days TPV is at least 20% below their Previous 7 days TPV, biggest drop first.",
                         "columns": [["label", "Account"], ["csm", "CSM"], ["p", "TPV, previous 7 days", "sar", {}], ["t", "TPV, last 7 days", "sar", {}], ["ch", "Change", "pct"]]}]}
 
 
@@ -3864,7 +3867,7 @@ def csm_tpv_drill(raw, args, spec, page, cfg):
         elif spec.get("mv") == "down":
             xs = [a for a in xs if (g(a, "p") or 0) > 0 and (g(a, "t") or 0) < (g(a, "p") or 0)]
         elif spec.get("mv") == "collapse":
-            xs = [a for a in xs if (g(a, "p") or 0) > 0 and (g(a, "t") or 0) <= 0.6 * (g(a, "p") or 0)]
+            xs = [a for a in xs if (g(a, "p") or 0) > 0 and (g(a, "t") or 0) <= SPEND_COLLAPSE * (g(a, "p") or 0)]
         if spec.get("acc"):
             xs = [a for a in xs if a["csm"] == spec["acc"]]
         k = "p" if spec.get("w") == "prev" else "t"
