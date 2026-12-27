@@ -1943,7 +1943,7 @@ SQ_GROUPS = {1: ("Assigned leads by SDR", "Assigned", "assigned", "sdr"),
              5: ("New leads by SDR (create date)", "Created", "created", "sdr"),
              6: ("New leads by lead source (create date)", "Created", "created", "src"),
              7: ("Lead source by SDR (create date)", "Created", "created", "grid")}
-SQ_ORDER = [1, 2, 3, 4, 5, 6, 7]
+SQ_ORDER = [2, 1, 3, 4, 5, 6, 7]
 
 
 def _sq_count(raw, cfg, rng, want, src, typ, A, leads, basis):
@@ -2156,7 +2156,7 @@ def _sdr_squad_section(raw, args, today, cfg):
     d1, d2 = ds[1], ds[2]
     summary = [("n", len(d1["L"])), ("t", " leads assigned "), ("b", _label(d1["pre"], "")), ("t", "; "), ("n", len(d2["AV"])), ("t", " SDR activities "),
                ("b", _label(d2["pre"], "")), ("t", ". Each report has its own filters; click Show table to open its table.")]
-    groups.insert(1, _sdr_tasks_group(raw, args, today, cfg))  # tasks, right after the assigned leads
+    groups.insert(1, _sdr_tasks_group(raw, args, today, cfg))  # tasks, right after SDR activity on all leads
     return {"id": "steam", "title": "SDR Team", "blocks": groups}, [], summary
 
 
