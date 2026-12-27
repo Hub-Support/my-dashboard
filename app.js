@@ -434,7 +434,8 @@
     for (const sr of b.series) { const it = el('span'); it.append(el('i', 'sw c-' + sr.tone), document.createTextNode(' ' + sr.name)); lg.append(it); }
     card.append(lg);
     const n = b.labels.length;
-    const W = Math.max(900, n * 34), H = 300, L = 44, R = 12, T = 22, B = 64;
+    const W = Math.max(n * 34, Math.round(Math.min(1800, Math.max(700, (document.getElementById('sections') || root).clientWidth - 90)))), H = 330,  // drawn at the page’s width, so text stays its normal size
+    L = 44, R = 12, T = 22, B = 92;
     const tots = b.labels.map((_, i) => b.series.reduce((a, sr) => a + (sr.values[i] || 0), 0));
     const max = Math.max(1, ...tots);
     const step = Math.pow(10, Math.floor(Math.log10(max)));
