@@ -8468,7 +8468,7 @@ def _demo_qa_section(raw, args, today, cfg):
         s, ps = _qa_stats(rows), _qa_stats(prows)
         pl = SQ_PREV.get(pre, "the previous period")
         Q = lambda **kw: D(qa="1", pk=pk, **kw)
-        mt = [v for v in (raw.get("bd_mtg") or {}).values() if in_range(v[0], rng) and v[0] <= today.isoformat()] if rng is not False else []
+        mt = [v for v in (raw.get("bd_mtg") or {}).values() if in_range(v[0], rng) and v[0] <= today.isoformat() and v[3] != "CANCELED"] if rng is not False else []
         no_tr = sum(1 for v in mt if not v[2])
         top = sorted(((p, [v["score"] for _, v in rows if (v.get("presenter") or "Unknown") == p]) for p in {(v.get("presenter") or "Unknown") for _, v in rows}),
                      key=lambda kv: (-(sum(kv[1]) / len(kv[1])) if len(kv[1]) >= 5 else 99, -len(kv[1])))
@@ -8512,13 +8512,13 @@ def _demo_qa_section(raw, args, today, cfg):
                             "help": "Scores are credited to the person who presented, who isn’t always the HubSpot owner. Fewer than 5 demos is too few to judge."}]
         elif part == "look":
             order = sorted(rows, key=lambda x: (not x[1].get("flag"), x[1]["score"]))
-            trs = [{"label": v.get("co_name") or v.get("title") or f"Meeting {mid}", "pres": v.get("presenter") or "—", "day": v.get("day") or "—", "score": v["score"],
+            trs = [{"label": v.get("title") or f"Meeting {mid}", "co": v.get("co_name") or "No company linked", "pres": v.get("presenter") or "—", "day": v.get("day") or "—", "score": v["score"],
                     "why": (v.get("flag_text") or "").lstrip("🚩 ").split(". ")[0][:160] if v.get("flag") else (v.get("coach") or "—")[:160], "drill": Q(mid=mid)} for mid, v in order[:25]]
             g["fold"] = "Show table"
             g["blocks"] = [{"type": "tiles", "tiles": [t for t in tiles if t["label"] in ("Demos scored", "Average score", "For Compliance to check", "No agreed follow-up")]},
                            {"type": "table", "title": "Demos to look at first", "rows": trs, "no_total": True,
                             "headline": f"{s['flag']:,} demos for Compliance to check; the {min(25, len(rows))} to look at first are listed." if rows else "No scored demos match these filters.",
-                            "columns": [["label", "Demo"], ["pres", "Presenter"], ["day", "Date"], ["score", "Score", "n", {}], ["why", "Why"]],
+                            "columns": [["label", "Meeting"], ["co", "Company"], ["pres", "Presenter"], ["day", "Date"], ["score", "Score", "n", {}], ["why", "Why"]],
                             "help": "Compliance flags first, then the lowest scores (top 25). Why: the compliance note, or the coaching point. Click the score to open the meeting."}]
         else:
             team = defaultdict(lambda: [0, 0])
@@ -8526,17 +8526,19 @@ def _demo_qa_section(raw, args, today, cfg):
                 team[v[1]][0] += 1
                 team[v[1]][1] += 1 if v[2] else 0
             scored = Counter(v.get("owner") for _, v in rows)
-            trs = sorted(({"label": _owner_name(meta, o), "n": c[0], "tr": c[1], "sc": scored.get(o, 0), "notr": c[0] - c[1]} for o, c in team.items()), key=lambda r: -r["n"])
+            trs = sorted(({"label": _owner_name(meta, o), "n": c[0], "tr": c[1], "sc": scored.get(o, 0), "notr": c[0] - c[1], "ptr": _pct(c[1], c[0])} for o, c in team.items()),
+                         key=lambda r: (r["tr"] / r["n"] if r["n"] else 1, -r["n"]))  # fewest transcripts first
             if trs:
-                trs.append({"label": "Total", "_total": True, "n": len(mt), "tr": len(mt) - no_tr, "sc": s["n"], "notr": no_tr})
+                trs.append({"label": "Total", "_total": True, "n": len(mt), "tr": len(mt) - no_tr, "sc": s["n"], "notr": no_tr, "ptr": _pct(len(mt) - no_tr, len(mt))})
             g["fold"] = "Show table"
-            g["blocks"] = [{"type": "tiles", "tiles": [{"label": "BD meetings", "value": len(mt), "tone": "hero", "note": "owned by the BD team, by meeting date"},
+            g["blocks"] = [{"type": "tiles", "tiles": [{"label": "Booked BD meetings", "value": len(mt), "tone": "hero", "note": "owned by the BD team, by meeting date, cancelled left out"},
                                                        {"label": "With a transcript", "value": len(mt) - no_tr, "note": f"{_pct(len(mt) - no_tr, len(mt)) or 0}%"},
                                                        {"label": "Scored", "value": s["n"], "drill": Q()},
                                                        {"label": "No transcript", "value": no_tr, "tone": "bad" if no_tr else None, "note": "can’t be checked"}]},
                            {"type": "table", "title": "Demo coverage by BD", "rows": trs, "no_total": True,
-                            "columns": [["label", "BD (meeting owner)"], ["n", "BD meetings", "n"], ["tr", "With transcript", "n"], ["sc", "Scored", "n"], ["notr", "No transcript", "n"]],
-                            "help": "Meetings owned by the BD team in the picked dates, and how many have a transcript the bot can score. Some without one may be no-shows."}]
+                            "headline": f"{no_tr:,} of {len(mt):,} booked BD meetings have no transcript." if mt else "No BD meetings on these dates.",
+                            "columns": [["label", "Meeting owner"], ["n", "Booked", "n"], ["tr", "With transcript", "n"], ["ptr", "With transcript %", "pct"], ["notr", "No transcript", "n"], ["sc", "Scored", "n"]],
+                            "help": "Meetings owned by the BD team in the picked dates (cancelled ones left out), fewest transcripts first, and how many have a transcript the bot can score. Some without one may be no-shows."}]
         groups.append(g)
     return {"id": "qa", "title": "Demo QA", "blocks": groups}, summary
 
@@ -8559,13 +8561,15 @@ def bdm_qa_drill(raw, args, spec, page, cfg):
     rows.sort(key=lambda x: (x[1].get("day") or "", x[0]), reverse=True)
     portal = raw["meta"].get("portal") or str(cfg.get("portal_id") or "")
     area = spec.get("area") or "next_step"
-    items = [{"id": mid, "name": v.get("co_name") or v.get("title") or f"Meeting {mid}",
-              "url": f"https://app.hubspot.com/contacts/{portal}/record/0-47/{mid}" if portal else None,
+    items = [{"id": mid, "name": v.get("title") or f"Meeting {mid}", "company": v.get("co_name") or "No company linked",
+              # a meeting has no page of its own: open its company (or contact) with the meeting picked on the timeline
+              "url": (f"https://app.hubspot.com/contacts/{portal}/record/0-2/{v['co']}?engagement={mid}" if v.get("co") else
+                      f"https://app.hubspot.com/contacts/{portal}/record/0-1/{v['ct']}?engagement={mid}" if v.get("ct") else None) if portal else None,
               "day": v.get("day") or "—", "pres": v.get("presenter") or "—", "owner": _owner_name(raw["meta"], v.get("owner")), "score": v["score"],
               "flag": "Yes" if v.get("flag") else "No", "area": (v["areas"].get(area) or "—")[:200], "coach": (v.get("coach") or "—")[:200],
               "flag_text": (v.get("flag_text") or "—")[:240] if v.get("flag") else "—"} for mid, v in rows]
     start = max(0, page) * PAGE
     return {"total": len(items), "page": page, "pages": (len(items) + PAGE - 1) // PAGE, "items": items[start:start + PAGE], "sorted": True, "named": True,
-            "note": "Click a demo to open the meeting in HubSpot.",
-            "columns": [["day", "Demo date"], ["pres", "Presenter"], ["owner", "Meeting owner"], ["score", "Score", "n"], ["flag", "For Compliance"],
+            "note": "Click a meeting to open its company in HubSpot, with the meeting on the timeline.",
+            "columns": [["company", "Company"], ["day", "Demo date"], ["pres", "Presenter"], ["owner", "Meeting owner"], ["score", "Score", "n"], ["flag", "For Compliance"],
                         ["area", dict(QA_AREAS).get(area, "Next step")], ["coach", "Coaching point"], ["flag_text", "Compliance note"]]}

@@ -1115,6 +1115,10 @@ class Store:
             for mid, v in qa.items():
                 co = (links.get(mid) or [None])[0]
                 v["co"], v["co_name"] = (str(co) if co else None), (names.get(str(co)) if co else None)
+            ct = hs.associations("meetings", "contacts", list(qa))  # for meetings without a company
+            for mid, v in qa.items():
+                c0 = (ct.get(mid) or [None])[0]
+                v["ct"] = str(c0) if c0 else None
         team_id = str(cfg["teams"].get("bdm") or "")
         owners = sorted(o for o, teams in meta["owner_teams"].items() if team_id in [str(t) for t in teams])
         mt = {}
