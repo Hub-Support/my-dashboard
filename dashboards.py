@@ -11,7 +11,8 @@ from zoneinfo import ZoneInfo
 DASHBOARDS = {
     "sdr": {"title": "SDR", "blurb": "Leads per SDR from contacts and companies: status, response time and client tier."},
     "bdm": {"title": "BDM", "blurb": "Deals per BDM: stages, pipelines, lead source, contact owner and client tier."},
-    "mkt": {"title": "Marketing", "blurb": "Inbound and outbound marketing: leads, demos, deals and won by lead source, with spend and cost per lead for inbound."},
+    "mkt": {"title": "Marketing", "blurb": "Inbound and outbound marketing: leads, demos, deals and won by lead source."},
+    "ai": {"title": "AI calling", "blurb": "Leads from SAWT (AI calling): how many came in, how many SAWT called and reached, callbacks, SDR follow-up, demos and deals."},
     "cad": {"title": "Activation cadence", "blurb": "The four activation cadence workflows: WhatsApp messages sent and replied to, sequence emails sent, opened and replied to, per cadence and template."},
     "hsh": {"title": "HubSpot health", "blurb": "Data quality in HubSpot: contacts without an owner, company, deal or CSM record, duplicates, and what differs from the client data sheet."},
     "sgn": {"title": "Signups & activation", "blurb": "Signups per day and every step after it: Nafath, KYB, card orders, wallet top-ups and first transactions, from the client data sheet."},
@@ -2674,6 +2675,9 @@ def compute_bdm(raw, args, today, cfg):
         f["hide_tabs"] = ["overview"]
     pipes = Counter(d.get("pipeline") for d in (raw.get("bdm") or {}).values() if d.get("pipeline"))
     sections, by_tab = [ov_sec], {"overview": ov_summary}
+    for f in ov_filters:  # the Demo QA tab has its own filters in each report
+        if "tabs" not in f:
+            f.setdefault("hide_tabs", []).append("qa")
     for i, (pipe, _) in enumerate(pipes.most_common()):
         pr = [r for r in rows if r.get("pipeline") == pipe]
         blocks, n, w, o = _bd_pipeline_section(meta, pr, pipe, cfg["include_amounts"])
@@ -2681,6 +2685,11 @@ def compute_bdm(raw, args, today, cfg):
         sections.append({"id": tid, "title": f"{pipe} pipeline", "blocks": blocks})
         by_tab[tid] = [("n", n), ("t", f" deals in the {pipe} pipeline created "), ("b", _label(cpre, "")), ("t", "; "), ("n", w), ("t", " won and "),
                        ("n", o), ("t", " still open.")]
+    qa_sec, qa_summary = _demo_qa_section(raw, args, today, cfg)
+    sections.insert(1, qa_sec)
+    by_tab["qa"] = qa_summary
+    for f in filters:
+        f["hide_tabs"] = f.get("hide_tabs", []) + ["qa"]
     return {
         "filters": ov_filters + filters,
         "summary": ov_summary,
@@ -4561,8 +4570,7 @@ def _mkt_overview(raw, rows, args, crng, cfg):
     min_n = 30
     best_tiles = [best("leads", "Most leads", "{v} leads"),
                   best("won", "Most won deals", "{v} won deals"),
-                  best("l2deal", "Best lead → deal", "{v} of {n} leads became deals", "pct", min_leads=min_n),
-                  best("cpl", "Lowest cost per lead", "{v} per lead", "sar", min_leads=min_n, low=True)]
+                  best("l2deal", "Best lead → deal", "{v} of {n} leads became deals", "pct", min_leads=min_n)]
     for t, h in zip(best_tiles, ["The channel with the most leads in the dates above.",
                                  "The channel with the most BD deals now won, created in the dates above.",
                                  f"Highest deals ÷ leads among channels with at least {min_n} leads.",
@@ -5585,7 +5593,7 @@ def compute_mkt(raw, args, today, cfg):
         if tab == "overview":
             sections["overview"] = _mkt_overview(raw, rows, args, crng, cfg)
         elif tab == "inbound":
-            sections["inbound"] = _mkt_tab("inbound", "Inbound marketing", raw, rows, crng, cfg, True, args)
+            sections["inbound"] = _mkt_tab("inbound", "Inbound marketing", raw, rows, crng, cfg, False, args)  # spend removed
         else:
             sections["outbound"] = _mkt_tab("outbound", "Outbound marketing", raw, rows, crng, cfg, False, args)
         summary = [("n", sum(1 for r in rows if r["kind"] == "inbound")), ("t", " inbound, "), ("n", sum(1 for r in rows if r["kind"] == "outbound")),
@@ -5609,8 +5617,7 @@ def compute_mkt(raw, args, today, cfg):
         "active": tab,
         "notes": ["Leads are all contacts from these lead sources, whoever owns them, created (and, if picked, assigned) in the dates above.",
                   "Inbound sources: " + ", ".join(sorted(s for s, k in mk.items() if k == "inbound")) + ". Outbound sources: " + ", ".join(sorted(s for s, k in mk.items() if k == "outbound")) + ".",
-                  "Deals and won deals are BD deals with that lead source, created in the dates above.",
-                  "Spend comes from the ad platforms and the Google Sheet’s Spend tab; a week or month that only partly falls in the dates counts for its share of days."],
+                  "Deals and won deals are BD deals with that lead source, created in the dates above."],
     }
 
 
@@ -6881,7 +6888,7 @@ def _bars(counter):
     return [{"label": k, "value": v} for k, v in counter.most_common()]
 
 
-COMPUTE = {"sdr": compute_sdr, "bdm": compute_bdm, "csm": compute_csm, "mkt": compute_mkt, "cad": compute_cad, "adm": compute_adm, "sgn": compute_sgn, "hsh": compute_hsh}
+COMPUTE = {"ai": lambda *a: compute_ai(*a), "sdr": compute_sdr, "bdm": compute_bdm, "csm": compute_csm, "mkt": compute_mkt, "cad": compute_cad, "adm": compute_adm, "sgn": compute_sgn, "hsh": compute_hsh}
 FILTER = {"sdr": filter_sdr, "bdm": filter_bdm, "csm": filter_csm, "mkt": filter_mkt}
 DRILL_FIELDS = {
     "sdr": {"owner", "group", "tier", "source", "status"},
@@ -8188,3 +8195,377 @@ def sdr_tasks_drill(raw, args, spec, page, cfg):
             "note": "One row per task, nearest due date first; the name is the task’s contact.",
             "columns": [["created", "Created"], ["due", "Due"], ["status", "Status"], ["type", "Type"], ["priority", "Priority"], ["owner", "SDR"],
                         ["completed", "Completed"], ["acts", "SDR activity since task"], ["resp", "Response after task"], ["csrc", "Created by"], ["source", "Lead source"]]}
+
+
+# ---------------------------------------------------------------- AI calling (SAWT leads)
+def _sawt_ctx(raw):
+    """Per SAWT lead: SDR follow-up after the SAWT call, demo meeting booked, deal."""
+    leads = raw.get("sawt") or {}
+    ids = set(leads)
+    follow = defaultdict(list)
+    for a in (raw.get("sdr_acts") or {}).values():
+        if a[4]:
+            for c in a[3]:
+                if c in ids:
+                    follow[c].append(a[4])
+    demo = defaultdict(list)
+    for m in (raw.get("meetings") or {}).values():
+        for c in m[3] or []:
+            if c in ids:
+                demo[c].append(m[0])
+    deal = defaultdict(list)
+    for did, cs in (raw.get("deal_contacts") or {}).items():
+        for c in cs or []:
+            if c in ids:
+                deal[c].append(did)
+    out = {}
+    for cid, v in leads.items():
+        t0 = v.get("first_ms") or v.get("last_ms")
+        out[cid] = {"follow": bool(t0 and any(x >= t0 for x in follow.get(cid, []))),
+                    "demo": any(d >= (v.get("created") or "") for d in demo.get(cid, [])), "deal": bool(deal.get(cid))}
+    return out
+
+
+def _sawt_called(v):
+    return bool(v.get("call") or v.get("first_ms") or v.get("outcome") or v.get("tries"))
+
+
+AI_OUTCOME_NONE = "No outcome yet"
+
+
+def _sawt_rows(raw, args, today, cfg, pk, prev=False):
+    opts = [o for o in date_options("Created") if o[0] != "any"] + [_opt("any", "Created: all time")]
+    pre = args.get(f"{pk}pre") if args.get(f"{pk}pre") in {o[0] for o in opts} else "this_month"
+    rng = period(args, f"{pk}pre", pre, today, cfg)
+    if prev:
+        rng = _prev_range(pre, rng, today) if rng and pre not in ("custom", "any") else False
+    own, oc, cs = picked(args, f"{pk}own"), picked(args, f"{pk}oc"), picked(args, f"{pk}cs")
+    out = []
+    for cid, v in (raw.get("sawt") or {}).items():
+        if rng is False or not in_range(v.get("created"), rng):
+            continue
+        if own and (v.get("owner") or "__none__") not in own:
+            continue
+        if oc and (v.get("outcome") or AI_OUTCOME_NONE) not in oc:
+            continue
+        if cs and _sawt_callstate(v) not in cs:
+            continue
+        out.append((cid, v))
+    return out, pre, opts
+
+
+def _sawt_callstate(v):
+    if not _sawt_called(v):
+        return "Not called"
+    return "Answered" if v.get("call") == "COMPLETED" else "No answer" if v.get("call") == "NO_ANSWER" else "Called"
+
+
+def _sawt_stats(xs, ctx):
+    n = len(xs)
+    called = [x for x in xs if _sawt_called(x[1])]
+    return {"n": n, "called": len(called), "ans": sum(1 for _, v in xs if v.get("call") == "COMPLETED"),
+            "noans": sum(1 for _, v in xs if v.get("call") == "NO_ANSWER"), "notcalled": n - len(called),
+            "cb": sum(1 for _, v in xs if (v.get("outcome") or "").lower().startswith("callback")),
+            "ni": sum(1 for _, v in xs if (v.get("outcome") or "").lower().startswith("not interested")),
+            "follow": sum(1 for c, _ in xs if ctx[c]["follow"]), "demo": sum(1 for c, _ in xs if ctx[c]["demo"]),
+            "deal": sum(1 for c, _ in xs if ctx[c]["deal"]), "kyb": sum(1 for _, v in xs if v.get("kyb")),
+            "pcalled": _pct(len(called), n), "pans": _pct(sum(1 for _, v in xs if v.get("call") == "COMPLETED"), len(called))}
+
+
+def _sawt_filters(raw, args, pk, pre, opts, meta):
+    leads = raw.get("sawt") or {}
+    own = Counter(v.get("owner") or "__none__" for v in leads.values())
+    oc = Counter(v.get("outcome") or AI_OUTCOME_NONE for v in leads.values())
+    return [date_filter(f"{pk}pre", "Created", opts, pre, args),
+            {"key": f"{pk}own", "label": "Owner", "multi": True, "value": picked(args, f"{pk}own"),
+             "options": [_opt("", "All owners")] + [_opt(k, "No owner" if k == "__none__" else _owner_name(meta, k)) for k, _ in own.most_common()]},
+            {"key": f"{pk}oc", "label": "Call outcome", "multi": True, "value": picked(args, f"{pk}oc"),
+             "options": [_opt("", "Every call outcome")] + [_opt(k, k) for k, _ in oc.most_common()]},
+            {"key": f"{pk}cs", "label": "Call status", "multi": True, "value": picked(args, f"{pk}cs"),
+             "options": [_opt("", "Every call status")] + [_opt(k, k) for k in ("Answered", "No answer", "Called", "Not called")]}]
+
+
+def compute_ai(raw, args, today, cfg):
+    meta = raw["meta"]
+    if not raw.get("sawt"):
+        msg = "SAWT leads are read at the next pull (Pull changes now)." if "sawt" not in raw else "No contacts with Lead source SAWT - AI."
+        return {"filters": [], "summary": [("t", msg)], "sections": [{"id": "overview", "title": "AI calling", "blocks": [{"type": "message", "text": msg}]}]}
+    ctx = _sawt_ctx(raw)
+    groups = []
+    for pk, title, part in (("ai", "SAWT AI calling", "main"), ("ao", "By call outcome", "outcome"), ("aw", "By owner", "owner"), ("at", "By call attempts", "tries")):
+        rows, pre, opts = _sawt_rows(raw, args, today, cfg, pk)
+        prows = _sawt_rows(raw, args, today, cfg, pk, prev=True)[0]
+        s, ps = _sawt_stats(rows, ctx), _sawt_stats(prows, ctx)
+        pl = SQ_PREV.get(pre, "the previous period")
+        vs = lambda k: _vs_note(s[k], ps[k], pl, pre not in ("custom", "any"))
+        A = lambda **kw: D(ai="1", pk=pk, **kw)
+        tiles = [{"label": "SAWT leads", "value": s["n"], "tone": "hero", "drill": A(), "note": vs("n"), "help": "Contacts whose Lead source is SAWT - AI, created in the picked dates."},
+                 {"label": "Called by SAWT", "value": s["called"], "drill": A(f="called"), "note": f"{s['pcalled'] or 0}% of leads"},
+                 {"label": "Answered", "value": s["ans"], "tone": "ok", "drill": A(f="ans"), "note": f"{s['pans'] or 0}% of called", "help": "Last call status Completed."},
+                 {"label": "No answer", "value": s["noans"], "drill": A(f="noans"), "note": vs("noans")},
+                 {"label": "Not called yet", "value": s["notcalled"], "tone": "bad" if s["notcalled"] else None, "drill": A(f="notcalled")},
+                 {"label": "Callback requested", "value": s["cb"], "drill": A(f="cb"), "note": vs("cb"), "help": "SAWT last call outcome Callback requested."},
+                 {"label": "Not interested", "value": s["ni"], "drill": A(f="ni")},
+                 {"label": "SDR follow-up after the call", "value": s["follow"], "drill": A(f="follow"), "note": f"of {s['called']:,} called",
+                  "help": "Leads with a call, email, note, WhatsApp or SMS by the SDR team after SAWT first called them."},
+                 {"label": "Demo booked", "value": s["demo"], "tone": "ok", "drill": A(f="demo"), "note": f"{_pct(s['demo'], s['n']) or 0}% of leads",
+                  "help": "Leads with a meeting booked on or after the day they were created."},
+                 {"label": "Deal", "value": s["deal"], "drill": A(f="deal")},
+                 {"label": "KYB approved", "value": s["kyb"], "drill": A(f="kyb")}]
+        g = {"type": "group", "id": f"ai-{part}", "title": title, "filters": _sawt_filters(raw, args, pk, pre, opts, meta),
+             "summary": f"{s['n']:,} SAWT leads {_label(pre, 'created') if pre != 'any' else 'in all'}; {s['called']:,} called, {s['ans']:,} answered, {s['cb']:,} asked for a callback, {s['demo']:,} booked a demo."}
+        cols = [["n", "Leads", "n", {}], ["called", "Called", "n", {"f": "called"}], ["ans", "Answered", "n", {"f": "ans"}], ["noans", "No answer", "n", {"f": "noans"}],
+                ["notcalled", "Not called", "n", {"f": "notcalled"}], ["cb", "Callback requested", "n", {"f": "cb"}], ["ni", "Not interested", "n", {"f": "ni"}],
+                ["follow", "SDR follow-up", "n", {"f": "follow"}], ["demo", "Demo booked", "n", {"f": "demo"}], ["deal", "Deal", "n", {"f": "deal"}], ["kyb", "KYB approved", "n", {"f": "kyb"}]]
+        if part == "main":
+            g["blocks"] = [{"type": "tiles", "tiles": tiles}, _sawt_chart(rows, pre, today, args, cfg, pk)]
+        else:
+            if part == "outcome":
+                key, first = (lambda v: v.get("outcome") or AI_OUTCOME_NONE), "SAWT last call outcome"
+                mk = lambda k: A(oc=k)
+            elif part == "owner":
+                key, first = (lambda v: v.get("owner") or "__none__"), "Owner"
+                mk = lambda k: A(own=k)
+            else:
+                key, first = (lambda v: "0" if not v.get("tries") else "1" if v["tries"] == 1 else "2" if v["tries"] == 2 else "3+"), "Call attempts"
+                mk = lambda k: A(tries=k)
+            by = defaultdict(list)
+            for x in rows:
+                by[key(x[1])].append(x)
+            trs = [{"label": (_owner_name(meta, k) if k != "__none__" else "No owner") if part == "owner" else (f"{k} attempts" if part == "tries" else k),
+                    **_sawt_stats(xs, ctx), "drill": mk(k)} for k, xs in (sorted(by.items()) if part == "tries" else sorted(by.items(), key=lambda kv: -len(kv[1])))]
+            if trs:
+                trs.append({"label": "Total", "_total": True, **s, "drill": A()})
+            sel = {"outcome": ["SAWT leads", "Answered", "Callback requested", "SDR follow-up after the call", "Demo booked", "Deal"],
+                   "owner": ["SAWT leads", "Called by SAWT", "Not called yet", "SDR follow-up after the call", "Demo booked"],
+                   "tries": ["SAWT leads", "Called by SAWT", "Answered", "No answer"]}[part]
+            tl = {t["label"]: t for t in tiles}
+            g["fold"] = "Show table"
+            g["blocks"] = [{"type": "tiles", "tiles": [tl[x] for x in sel]},
+                           {"type": "table", "title": title, "rows": trs, "columns": [["label", first]] + cols}]
+        groups.append(g)
+    main = groups[0]
+    return {"filters": [], "summary": [("t", main["summary"])], "sections": [{"id": "overview", "title": "AI calling", "blocks": groups}],
+            "notes": ["Leads: contacts whose Lead source is SAWT - AI. Called: SAWT logged a call (last call status, call attempts or a call outcome).",
+                      "Answered / No answer: Last Call status. Callback requested / Not interested: SAWT last call outcome.",
+                      "SDR follow-up: any SDR-team activity after SAWT first called the lead. Demo booked: a meeting on the lead booked on or after the day it was created."]}
+
+
+def _sawt_chart(rows, pre, today, args, cfg, pk):
+    days = sorted({v.get("created") for _, v in rows if v.get("created")})
+    if not days:
+        return {"type": "message", "keep": True, "text": "No SAWT leads on these dates."}
+    a, b = date.fromisoformat(days[0]), date.fromisoformat(days[-1])
+    weekly = (b - a).days > 62
+    key = (lambda d0: d0 - timedelta(days=(d0.weekday() + 1) % 7)) if weekly else (lambda d0: d0)
+    buckets = []
+    d0 = a
+    while d0 <= b:
+        if not buckets or buckets[-1] != key(d0):
+            buckets.append(key(d0))
+        d0 += timedelta(days=1)
+    c = defaultdict(Counter)
+    for _, v in rows:
+        if v.get("created"):
+            c[_sawt_callstate(v)][key(date.fromisoformat(v["created"]))] += 1
+    series = [{"name": n, "tone": t, "values": [c[n][x] for x in buckets], "drill": {"cs": n}} for n, t in
+              (("Answered", "p2"), ("No answer", "p3"), ("Called", "p5"), ("Not called", "p7")) if c[n]]
+    nxt = (lambda x: x + timedelta(days=7)) if weekly else (lambda x: x + timedelta(days=1))
+    fmt_ = (lambda x: "w/c " + x.strftime("%d %b")) if weekly else (lambda x: x.strftime("%a %d %b") if len(buckets) <= 8 else x.strftime("%d %b"))
+    return {"type": "columns", "keep": True, "title": f"SAWT leads, {'week' if weekly else 'day'} by {'week' if weekly else 'day'}", "labels": [fmt_(x) for x in buckets],
+            "series": series, "drills": [D(ai="1", pk=pk, d0=x.isoformat(), d1=nxt(x).isoformat()) for x in buckets],
+            "x_title": "Lead created " + ("week" if weekly else "day"), "y_title": "(Count) leads",
+            "headline": f"{len(rows):,} SAWT leads; split by the SAWT call status.",
+            "help": "SAWT leads created on each day, split by their last call status. Click a column part to see its leads."}
+
+
+def ai_drill(raw, args, spec, page, cfg):
+    tz = ZoneInfo(cfg["timezone"])
+    today = datetime.now(tz).date()
+    pk = spec.get("pk") or "ai"
+    rows = _sawt_rows(raw, args, today, cfg, pk)[0]
+    if spec.get("d0"):
+        a2 = {**args, f"{pk}pre": "custom", f"{pk}pre_from": spec["d0"], f"{pk}pre_to": (date.fromisoformat(spec["d1"]) - timedelta(days=1)).isoformat()}
+        rows = _sawt_rows(raw, a2, today, cfg, pk)[0]
+    ctx = _sawt_ctx(raw)
+    f = spec.get("f")
+    keep = {"called": lambda c, v: _sawt_called(v), "ans": lambda c, v: v.get("call") == "COMPLETED", "noans": lambda c, v: v.get("call") == "NO_ANSWER",
+            "notcalled": lambda c, v: not _sawt_called(v), "cb": lambda c, v: (v.get("outcome") or "").lower().startswith("callback"),
+            "ni": lambda c, v: (v.get("outcome") or "").lower().startswith("not interested"), "follow": lambda c, v: ctx[c]["follow"],
+            "demo": lambda c, v: ctx[c]["demo"], "deal": lambda c, v: ctx[c]["deal"], "kyb": lambda c, v: bool(v.get("kyb"))}.get(f)
+    if keep:
+        rows = [x for x in rows if keep(*x)]
+    if spec.get("oc"):
+        rows = [x for x in rows if (x[1].get("outcome") or AI_OUTCOME_NONE) == spec["oc"]]
+    if spec.get("own"):
+        rows = [x for x in rows if (x[1].get("owner") or "__none__") == spec["own"]]
+    if spec.get("cs"):
+        rows = [x for x in rows if _sawt_callstate(x[1]) == spec["cs"]]
+    if spec.get("tries"):
+        t = spec["tries"]
+        rows = [x for x in rows if ("0" if not x[1].get("tries") else "1" if x[1]["tries"] == 1 else "2" if x[1]["tries"] == 2 else "3+") == t]
+    rows.sort(key=lambda x: (x[1].get("created") or "", x[0]), reverse=True)
+    meta = raw["meta"]
+    ms = lambda m: datetime.fromtimestamp(m / 1000, tz).strftime("%Y-%m-%d %H:%M") if m else "—"
+    items = [{"id": c, "created": v.get("created") or "—", "owner": _owner_name(meta, v.get("owner")), "call": _sawt_callstate(v),
+              "outcome": v.get("outcome") or "—", "tries": v.get("tries") or 0, "first": ms(v.get("first_ms")), "last": ms(v.get("last_ms")),
+              "follow": "Yes" if ctx[c]["follow"] else "No", "demo": "Yes" if ctx[c]["demo"] else "No", "deal": "Yes" if ctx[c]["deal"] else "No",
+              "kyb": v.get("kyb") or "—", "status": v.get("status") or "—"} for c, v in rows]
+    start = max(0, page) * PAGE
+    return {"total": len(items), "page": page, "pages": (len(items) + PAGE - 1) // PAGE, "items": items[start:start + PAGE], "sorted": True,
+            "columns": [["created", "Created"], ["owner", "Owner"], ["call", "Call status"], ["outcome", "SAWT outcome"], ["tries", "Attempts"],
+                        ["first", "First called"], ["last", "Last called"], ["follow", "SDR follow-up"], ["demo", "Demo booked"], ["deal", "Deal"],
+                        ["kyb", "KYB approved"], ["status", "Lead status"]]}
+
+
+# ---------------------------------------------------------------- BDM: Demo QA
+QA_AREAS = [("opening_and_agenda", "Opening and agenda"), ("discovery", "Discovery"), ("talk_ratio", "Talk ratio"), ("fit_to_the_customer", "Fit to the customer"),
+            ("product_demo", "Product demo"), ("pricing", "Pricing"), ("question_handling", "Question handling"), ("next_step", "Next step")]
+QA_MARKS = [("ok", "✅ Done", "ok"), ("part", "⚠️ Partly", "warn"), ("miss", "❌ Missed", "bad")]
+
+
+def _qa_mark(text):
+    t = (text or "").lstrip()
+    return "ok" if t.startswith("✅") else "miss" if t.startswith("❌") else "part" if t.startswith("⚠") else None
+
+
+def _qa_rows(raw, args, today, cfg, pk, prev=False):
+    opts = date_options("Demo")
+    pre = args.get(f"{pk}pre") if args.get(f"{pk}pre") in {o[0] for o in opts} else "this_month"
+    rng = period(args, f"{pk}pre", pre, today, cfg)
+    if prev:
+        rng = _prev_range(pre, rng, today) if rng and pre not in ("custom", "any") else False
+    pr, fl = picked(args, f"{pk}pr"), picked(args, f"{pk}fl")
+    out = [(mid, v) for mid, v in (raw.get("demo_qa") or {}).items()
+           if v.get("score") is not None and rng is not False and in_range(v.get("day"), rng)
+           and (not pr or (v.get("presenter") or "Unknown") in pr) and (not fl or ("Yes" if v.get("flag") else "No") in fl)]
+    return out, pre, opts, rng
+
+
+def _qa_filters(raw, args, pk, pre, opts):
+    qa = raw.get("demo_qa") or {}
+    pc = Counter(v.get("presenter") or "Unknown" for v in qa.values())
+    return [date_filter(f"{pk}pre", "Demo date", opts, pre, args),
+            {"key": f"{pk}pr", "label": "Presenter", "multi": True, "value": picked(args, f"{pk}pr"), "options": [_opt("", "All presenters")] + [_opt(k, k) for k, _ in pc.most_common()]},
+            {"key": f"{pk}fl", "label": "Compliance flag", "multi": True, "value": picked(args, f"{pk}fl"), "options": [_opt("", "Compliance flag: any"), _opt("Yes", "For Compliance to check"), _opt("No", "No flag")]}]
+
+
+def _qa_stats(xs):
+    sc = [v["score"] for _, v in xs]
+    return {"n": len(xs), "avg": round(sum(sc) / len(sc), 1) if sc else None, "flag": sum(1 for _, v in xs if v.get("flag")),
+            "dated": sum(1 for _, v in xs if _qa_mark(v["areas"].get("next_step")) == "ok"),
+            "nofu": sum(1 for _, v in xs if _qa_mark(v["areas"].get("next_step")) == "miss")}
+
+
+def _demo_qa_section(raw, args, today, cfg):
+    meta = raw["meta"]
+    if "demo_qa" not in raw:
+        return {"id": "qa", "title": "Demo QA", "blocks": [{"type": "message", "text": "Demo QA scores are read at the next pull (Pull changes now)."}]}, [("t", "Demo QA is read at the next pull.")]
+    groups, summary = [], None
+    for pk, title, part in (("qa", "Demo QA", "main"), ("qp", "Results by presenter", "presenter"), ("ql", "Demos to look at first", "look"), ("qc", "Demo coverage", "cover")):
+        rows, pre, opts, rng = _qa_rows(raw, args, today, cfg, pk)
+        prows = _qa_rows(raw, args, today, cfg, pk, prev=True)[0]
+        s, ps = _qa_stats(rows), _qa_stats(prows)
+        pl = SQ_PREV.get(pre, "the previous period")
+        Q = lambda **kw: D(qa="1", pk=pk, **kw)
+        mt = [v for v in (raw.get("bd_mtg") or {}).values() if in_range(v[0], rng) and v[0] <= today.isoformat()] if rng is not False else []
+        no_tr = sum(1 for v in mt if not v[2])
+        top = sorted(((p, [v["score"] for _, v in rows if (v.get("presenter") or "Unknown") == p]) for p in {(v.get("presenter") or "Unknown") for _, v in rows}),
+                     key=lambda kv: (-(sum(kv[1]) / len(kv[1])) if len(kv[1]) >= 5 else 99, -len(kv[1])))
+        tiles = [{"label": "Demos scored", "value": s["n"], "tone": "hero", "drill": Q(), "note": f"of {len(mt):,} BD meetings; {no_tr:,} have no transcript",
+                  "help": "BD demos the Demo QA bot scored from their transcripts, by demo date."},
+                 {"label": "Average score", "value": s["avg"], "note": "out of 10" + (f" · {ps['avg']} {pl}" if ps["avg"] is not None and pre not in ("custom", "any") else "")},
+                 {"label": "Dated next meeting", "value": s["dated"], "tone": "bad" if s["n"] and s["dated"] < s["n"] / 2 else "ok", "drill": Q(nx="ok"),
+                  "note": f"{_pct(s['dated'], s['n']) or 0}% of demos", "help": "Next step marked ✅: the demo ended with a dated follow-up."},
+                 {"label": "No agreed follow-up", "value": s["nofu"], "tone": "bad" if s["nofu"] else None, "drill": Q(nx="miss"), "note": f"{_pct(s['nofu'], s['n']) or 0}% of demos",
+                  "help": "Next step marked ❌: the client left with no agreed follow-up."},
+                 {"label": "For Compliance to check", "value": s["flag"], "tone": "bad" if s["flag"] else None, "drill": Q(fl="Yes"), "note": f"{_pct(s['flag'], s['n']) or 0}% of demos"}]
+        if top and len(top[0][1]) >= 5:
+            tiles.insert(2, {"label": "Top presenter", "value": top[0][0], "drill": Q(pr=top[0][0]),
+                             "note": f"{round(sum(top[0][1]) / len(top[0][1]), 1)} avg · {len(top[0][1])} demos", "help": "Highest average score among presenters with at least 5 demos."})
+        g = {"type": "group", "id": f"qa-{part}", "title": title, "filters": _qa_filters(raw, args, pk, pre, opts),
+             "summary": f"{s['n']:,} BD demos scored {_label(pre, '')}; average {s['avg'] if s['avg'] is not None else '—'} out of 10; {s['dated']:,} ended with a dated follow-up; {s['flag']:,} for Compliance to check."}
+        if part == "main":
+            summary = [("t", g["summary"])]
+            stack_rows = []
+            for a, lab in QA_AREAS:
+                c = Counter(_qa_mark(v["areas"].get(a)) for _, v in rows)
+                parts = [c["ok"], c["part"], c["miss"]]
+                stack_rows.append({"label": lab, "parts": parts, "total": sum(parts), "drill": Q(area=a)})
+            g["fold"] = "Show more"
+            g["blocks"] = [{"type": "tiles", "tiles": tiles},
+                           {"type": "stack", "title": "Where the points are won and lost", "legend": [list(x) for x in QA_MARKS], "part_key": "mark", "rows": stack_rows,
+                            "headline": "Areas by how many demos got them done, partly, or missed." if rows else "No scored demos match these filters.",
+                            "help": "Each demo is marked on eight areas: ✅ done, ⚠️ partly, ❌ missed. Click a part to see those demos."}]
+        elif part == "presenter":
+            by = defaultdict(list)
+            for x in rows:
+                by[x[1].get("presenter") or "Unknown"].append(x)
+            trs = sorted(({"label": p, **_qa_stats(xs), "drill": Q(pr=p)} for p, xs in by.items()), key=lambda r: -r["n"])
+            if trs:
+                trs.append({"label": "Total", "_total": True, **s, "drill": Q()})
+            g["fold"] = "Show table"
+            g["blocks"] = [{"type": "tiles", "tiles": [t for t in tiles if t["label"] in ("Demos scored", "Average score", "Top presenter", "For Compliance to check")]},
+                           {"type": "table", "title": "Results by presenter", "rows": trs, "no_total": True,
+                            "columns": [["label", "Presenter"], ["n", "Demos scored", "n", {}], ["avg", "Average score", "n"], ["dated", "Dated next meeting", "n", {"nx": "ok"}],
+                                        ["nofu", "No agreed follow-up", "n", {"nx": "miss"}], ["flag", "For Compliance to check", "n", {"fl": "Yes"}]],
+                            "help": "Scores are credited to the person who presented, who isn’t always the HubSpot owner. Fewer than 5 demos is too few to judge."}]
+        elif part == "look":
+            order = sorted(rows, key=lambda x: (not x[1].get("flag"), x[1]["score"]))
+            trs = [{"label": v.get("co_name") or v.get("title") or f"Meeting {mid}", "pres": v.get("presenter") or "—", "day": v.get("day") or "—", "score": v["score"],
+                    "why": (v.get("flag_text") or "").lstrip("🚩 ").split(". ")[0][:160] if v.get("flag") else (v.get("coach") or "—")[:160], "drill": Q(mid=mid)} for mid, v in order[:25]]
+            g["fold"] = "Show table"
+            g["blocks"] = [{"type": "tiles", "tiles": [t for t in tiles if t["label"] in ("Demos scored", "Average score", "For Compliance to check", "No agreed follow-up")]},
+                           {"type": "table", "title": "Demos to look at first", "rows": trs, "no_total": True,
+                            "headline": f"{s['flag']:,} demos for Compliance to check; the {min(25, len(rows))} to look at first are listed." if rows else "No scored demos match these filters.",
+                            "columns": [["label", "Demo"], ["pres", "Presenter"], ["day", "Date"], ["score", "Score", "n", {}], ["why", "Why"]],
+                            "help": "Compliance flags first, then the lowest scores (top 25). Why: the compliance note, or the coaching point. Click the score to open the meeting."}]
+        else:
+            team = defaultdict(lambda: [0, 0])
+            for v in mt:
+                team[v[1]][0] += 1
+                team[v[1]][1] += 1 if v[2] else 0
+            scored = Counter(v.get("owner") for _, v in rows)
+            trs = sorted(({"label": _owner_name(meta, o), "n": c[0], "tr": c[1], "sc": scored.get(o, 0), "notr": c[0] - c[1]} for o, c in team.items()), key=lambda r: -r["n"])
+            if trs:
+                trs.append({"label": "Total", "_total": True, "n": len(mt), "tr": len(mt) - no_tr, "sc": s["n"], "notr": no_tr})
+            g["fold"] = "Show table"
+            g["blocks"] = [{"type": "tiles", "tiles": [{"label": "BD meetings", "value": len(mt), "tone": "hero", "note": "owned by the BD team, by meeting date"},
+                                                       {"label": "With a transcript", "value": len(mt) - no_tr, "note": f"{_pct(len(mt) - no_tr, len(mt)) or 0}%"},
+                                                       {"label": "Scored", "value": s["n"], "drill": Q()},
+                                                       {"label": "No transcript", "value": no_tr, "tone": "bad" if no_tr else None, "note": "can’t be checked"}]},
+                           {"type": "table", "title": "Demo coverage by BD", "rows": trs, "no_total": True,
+                            "columns": [["label", "BD (meeting owner)"], ["n", "BD meetings", "n"], ["tr", "With transcript", "n"], ["sc", "Scored", "n"], ["notr", "No transcript", "n"]],
+                            "help": "Meetings owned by the BD team in the picked dates, and how many have a transcript the bot can score. Some without one may be no-shows."}]
+        groups.append(g)
+    return {"id": "qa", "title": "Demo QA", "blocks": groups}, summary
+
+
+def bdm_qa_drill(raw, args, spec, page, cfg):
+    tz = ZoneInfo(cfg["timezone"])
+    today = datetime.now(tz).date()
+    pk = spec.get("pk") or "qa"
+    rows = _qa_rows(raw, args, today, cfg, pk)[0]
+    if spec.get("mid"):
+        rows = [x for x in rows if x[0] == spec["mid"]]
+    if spec.get("pr"):
+        rows = [x for x in rows if (x[1].get("presenter") or "Unknown") == spec["pr"]]
+    if spec.get("fl"):
+        rows = [x for x in rows if ("Yes" if x[1].get("flag") else "No") == spec["fl"]]
+    if spec.get("nx"):
+        rows = [x for x in rows if _qa_mark(x[1]["areas"].get("next_step")) == spec["nx"]]
+    if spec.get("area") and spec.get("mark"):
+        rows = [x for x in rows if _qa_mark(x[1]["areas"].get(spec["area"])) == spec["mark"]]
+    rows.sort(key=lambda x: (x[1].get("day") or "", x[0]), reverse=True)
+    portal = raw["meta"].get("portal") or str(cfg.get("portal_id") or "")
+    area = spec.get("area") or "next_step"
+    items = [{"id": mid, "name": v.get("co_name") or v.get("title") or f"Meeting {mid}",
+              "url": f"https://app.hubspot.com/contacts/{portal}/record/0-47/{mid}" if portal else None,
+              "day": v.get("day") or "—", "pres": v.get("presenter") or "—", "owner": _owner_name(raw["meta"], v.get("owner")), "score": v["score"],
+              "flag": "Yes" if v.get("flag") else "No", "area": (v["areas"].get(area) or "—")[:200], "coach": (v.get("coach") or "—")[:200],
+              "flag_text": (v.get("flag_text") or "—")[:240] if v.get("flag") else "—"} for mid, v in rows]
+    start = max(0, page) * PAGE
+    return {"total": len(items), "page": page, "pages": (len(items) + PAGE - 1) // PAGE, "items": items[start:start + PAGE], "sorted": True, "named": True,
+            "note": "Click a demo to open the meeting in HubSpot.",
+            "columns": [["day", "Demo date"], ["pres", "Presenter"], ["owner", "Meeting owner"], ["score", "Score", "n"], ["flag", "For Compliance"],
+                        ["area", dict(QA_AREAS).get(area, "Next step")], ["coach", "Coaching point"], ["flag_text", "Compliance note"]]}

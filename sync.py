@@ -67,7 +67,7 @@ CSM_PROPS += [f"{g}_{f}" for g, _ in MCC_GROUPS for f in MCC_FIELDS]
 
 def data_scope(cfg):
     """What the stored data was pulled for. When an update changes this, the next pull is a full one."""
-    return [cfg["history_start"], cfg["teams"], cfg["csm_object"], sorted(cfg["dashboards"]), "csm-activation-v3", cfg.get("marketing"),
+    return [cfg["history_start"], cfg["teams"], cfg["csm_object"], cfg.get("dashboards_scope") or sorted(cfg["dashboards"]), "csm-activation-v3", cfg.get("marketing"),
             "mkt-unknown-v2", "mkt-sms-v4", "mkt-email-v5", "cad-v2"]
 
 
@@ -257,7 +257,7 @@ class Store:
                 since["bdm"] = since["csm"] = since["sdr"]
                 dates = {"sdr": "createdate", "bdm": "createdate", "csm": "hs_createdate"}
                 data = {"sdr": {}, "bdm": {}, "csm": {}, "mkt": {}, "company_tier": {}, "unknown_daily": {}, "seq_emails": {}, "meetings": {}, "deal_contacts": {}, "tpl_subject": {},
-                        "wa_threads": {}, "wa_groups": {}, "sdr_acts": {}, "sdr_co": {}, "csm_contacts": {}, "bd_acts": {}, "dataset": {}, "em_co": {}, "cards": {}, "sdr_tasks": {}}
+                        "wa_threads": {}, "wa_groups": {}, "sdr_acts": {}, "sdr_co": {}, "csm_contacts": {}, "bd_acts": {}, "dataset": {}, "em_co": {}, "cards": {}, "sdr_tasks": {}, "sawt": {}, "demo_qa": {}, "bd_mtg": {}}
                 resumed = self._load_partial(scope)
                 if resumed:
                     data, prog, started = resumed["data"], resumed["prog"], resumed["started"]
@@ -266,7 +266,7 @@ class Store:
                 cutoff = self.synced_at() - 10 * 60_000
                 since = {"sdr": cutoff, "bdm": cutoff, "csm": cutoff}
                 dates = {"sdr": "lastmodifieddate", "bdm": "hs_lastmodifieddate", "csm": "hs_lastmodifieddate"}
-                data = {k: dict(self.raw.get(k, {})) for k in ("sdr", "bdm", "csm", "mkt", "company_tier", "unknown_daily", "seq_emails", "meetings", "deal_contacts", "tpl_subject", "wa_threads", "wa_groups", "adm", "signups", "hsh", "tpv", "sdr_acts", "sdr_co", "csm_contacts", "bd_acts", "dataset", "em_co", "cards", "sdr_tasks")}
+                data = {k: dict(self.raw.get(k, {})) for k in ("sdr", "bdm", "csm", "mkt", "company_tier", "unknown_daily", "seq_emails", "meetings", "deal_contacts", "tpl_subject", "wa_threads", "wa_groups", "adm", "signups", "hsh", "tpv", "sdr_acts", "sdr_co", "csm_contacts", "bd_acts", "dataset", "em_co", "cards", "sdr_tasks", "sawt", "demo_qa", "bd_mtg")}
                 data["sdr_acts_v"] = self.raw.get("sdr_acts_v")
                 data["bd_acts_v"] = self.raw.get("bd_acts_v")
                 data["meetings_v"] = self.raw.get("meetings_v")
@@ -535,6 +535,27 @@ class Store:
                     data["cards"] = (self.raw or {}).get("cards") or {}
                     meta["cards_error"] = str(e)
                 finished("cards")
+
+            if "ai" in want and todo("sawt"):  # leads from SAWT (AI calling), read whole every pull
+                try:
+                    data["sawt"] = self._sawt(hs, meta, tz)
+                    meta["sawt_error"] = None
+                except HubSpotError as e:
+                    log.error("SAWT leads: %s", e)
+                    data["sawt"] = (self.raw or {}).get("sawt") or {}
+                    meta["sawt_error"] = str(e)
+                finished("sawt")
+
+            if "bdm" in want and todo("demo_qa"):  # Demo QA scores on BD meetings, and every BD meeting with its transcript flag
+                try:
+                    data["demo_qa"], data["bd_mtg"] = self._demo_qa(hs, meta, tz, cfg)
+                    meta["demo_qa_error"] = None
+                except HubSpotError as e:
+                    log.error("Demo QA: %s", e)
+                    data["demo_qa"] = (self.raw or {}).get("demo_qa") or {}
+                    data["bd_mtg"] = (self.raw or {}).get("bd_mtg") or {}
+                    meta["demo_qa_error"] = str(e)
+                finished("demo_qa")
 
             if "csm" in want and todo("tpv"):  # TPV of the CSM accounts, from their companies
                 old_tpv = (self.raw or {}).get("tpv") or data.get("tpv") or {}
@@ -1044,6 +1065,72 @@ class Store:
         for i in range(0, len(owners), 100):
             hs.search_each("tasks", [{"propertyName": "hubspot_owner_id", "operator": "IN", "values": owners[i:i + 100]}], props,
                            "hs_createdate" if full else "hs_lastmodifieddate", since_ms, handle)
+
+    SAWT_PROPS = ["createdate", "hubspot_owner_id", "hs_lead_status", "sawt_last_call_outcome", "sawt_last_call_direction", "last_call_status",
+                  "total_call_attempts", "first_time_called", "last_time_called", "sawt_call_requested", "date_of_kyb_approved", "date_of_account_creation"]
+
+    def _sawt(self, hs, meta, tz):
+        """Contacts whose Lead source is SAWT - AI: {id: {created, owner, status, outcome, dir, call (last call status), tries,
+        first_ms, last_ms, req, kyb, acct}}."""
+        self.set(message="Reading SAWT leads")
+        vals = [v for v, l in (meta.get("contact_source") or {}).items() if "sawt" in (v + " " + (l or "")).lower()] or ["SAWT - AI"]
+        out = {}
+
+        def handle(page):
+            for c in page:
+                p = c.get("properties") or {}
+                out[str(c["id"])] = {"created": local_day(p.get("createdate"), tz), "owner": p.get("hubspot_owner_id") or None,
+                                     "status": self._label(meta.get("contact_status") or {}, p.get("hs_lead_status")),
+                                     "outcome": (p.get("sawt_last_call_outcome") or "").strip() or None, "dir": (p.get("sawt_last_call_direction") or "").strip() or None,
+                                     "call": (p.get("last_call_status") or "").strip().upper() or None, "tries": int(num(p.get("total_call_attempts"))),
+                                     "first_ms": epoch_ms(p.get("first_time_called")), "last_ms": epoch_ms(p.get("last_time_called")),
+                                     "req": str(p.get("sawt_call_requested") or "").lower() == "true",
+                                     "kyb": local_day(p.get("date_of_kyb_approved"), tz), "acct": local_day(p.get("date_of_account_creation"), tz)}
+        hs.search_each("contacts", [{"propertyName": "lead_source", "operator": "IN", "values": vals}], self.SAWT_PROPS, "createdate", 0, handle)
+        return out
+
+    QA_AREAS = ["opening_and_agenda", "discovery", "talk_ratio", "fit_to_the_customer", "product_demo", "pricing", "question_handling", "next_step"]
+
+    def _demo_qa(self, hs, meta, tz, cfg):
+        """Scored demos ({meeting id: {...}}) and every BD-owned meeting since the start date ({id: [day, owner, transcript, outcome]})."""
+        self.set(message="Reading Demo QA scores")
+        props = ["demo_qa_status", "demo_qa_score", "demo_qa_presenter", "demo_qa_date", "demo_qa_compliance_flag", "demo_qa_coaching_point",
+                 "demo_qa__compliance_flag", "hs_meeting_start_time", "hubspot_owner_id", "hs_meeting_title"] + [f"demo_qa__{a}" for a in self.QA_AREAS]
+        qa = {}
+
+        def h1(page):
+            for m in page:
+                p = m.get("properties") or {}
+                qa[str(m["id"])] = {"status": p.get("demo_qa_status"), "score": num(p.get("demo_qa_score")) if p.get("demo_qa_score") not in (None, "") else None,
+                                    "presenter": (p.get("demo_qa_presenter") or "").strip() or None, "day": local_day(p.get("hs_meeting_start_time"), tz),
+                                    "qa_day": str(p.get("demo_qa_date") or "")[:10] or None, "flag": str(p.get("demo_qa_compliance_flag") or "").strip().lower() == "yes",
+                                    "coach": (p.get("demo_qa_coaching_point") or "")[:400] or None, "flag_text": (p.get("demo_qa__compliance_flag") or "")[:500] or None,
+                                    "owner": p.get("hubspot_owner_id") or None, "title": (p.get("hs_meeting_title") or "")[:120] or None,
+                                    "areas": {a: (p.get(f"demo_qa__{a}") or "")[:400] for a in self.QA_AREAS}}
+        hs.search_each("meetings", [{"propertyName": "demo_qa_status", "operator": "HAS_PROPERTY"}], props, "hs_createdate", 0, h1)
+        if qa:  # the client’s name: the meeting’s company
+            links = hs.associations("meetings", "companies", list(qa))
+            cids = sorted({v[0] for v in links.values() if v})
+            names = {str(c["id"]): (c.get("properties") or {}).get("name") for c in hs.batch_read("companies", cids, ["name"])}
+            for mid, v in qa.items():
+                co = (links.get(mid) or [None])[0]
+                v["co"], v["co_name"] = (str(co) if co else None), (names.get(str(co)) if co else None)
+        team_id = str(cfg["teams"].get("bdm") or "")
+        owners = sorted(o for o, teams in meta["owner_teams"].items() if team_id in [str(t) for t in teams])
+        mt = {}
+
+        def h2(page):
+            for m in page:
+                p = m.get("properties") or {}
+                day = local_day(p.get("hs_meeting_start_time"), tz)
+                if day and day >= cfg["history_start"]:
+                    mt[str(m["id"])] = [day, p.get("hubspot_owner_id") or None, str(p.get("hs_has_meeting_transcript") or "").lower() == "true",
+                                        (p.get("hs_meeting_outcome") or "").upper() or None]
+        for i in range(0, len(owners), 100):
+            hs.search_each("meetings", [{"propertyName": "hubspot_owner_id", "operator": "IN", "values": owners[i:i + 100]}],
+                           ["hs_meeting_start_time", "hubspot_owner_id", "hs_has_meeting_transcript", "hs_meeting_outcome"], "hs_createdate",
+                           day_ms(cfg["history_start"], tz), h2)
+        return qa, mt
 
     @staticmethod
     def _task_source(p):

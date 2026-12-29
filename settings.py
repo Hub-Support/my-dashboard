@@ -39,8 +39,13 @@ def load_config():
         cfg["admins"] = [auth_norm(e) for e in env["DARB_ADMINS"].split(",") if e.strip()]
     if env.get("DARB_USE_USER_LIST"):
         cfg["use_user_list"] = env["DARB_USE_USER_LIST"].strip().lower() in ("1", "true", "yes")
-    known = {"sdr", "bdm", "csm", "mkt", "cad", "adm", "sgn", "hsh"}
+    # what the stored data was pulled for, as before AI calling was added and Activation cadence retired (so no full re-pull)
+    cfg["dashboards_scope"] = sorted(d for d in cfg.get("dashboards", ["sdr", "bdm", "csm", "mkt"]) if d in {"sdr", "bdm", "csm", "mkt", "cad", "adm", "sgn", "hsh"}) \
+        or ["bdm", "csm", "mkt", "sdr"]
+    known = {"sdr", "bdm", "csm", "mkt", "adm", "sgn", "hsh", "ai"}  # "cad" (Activation cadence) was retired
     cfg["dashboards"] = [d for d in cfg.get("dashboards", ["sdr", "bdm", "csm", "mkt"]) if d in known] or ["sdr", "bdm", "csm", "mkt"]
+    if "sdr" in cfg["dashboards"] and "ai" not in cfg["dashboards"]:  # AI calling comes with SDR, no Railway change needed
+        cfg["dashboards"].append("ai")
     if cfg["auth_mode"] not in ("password", "header", "cloudflare"):
         raise SystemExit("auth_mode must be password, header or cloudflare.")
     if cfg["auth_mode"] == "cloudflare" and not (cfg.get("cf_team_domain") and cfg.get("cf_aud")):

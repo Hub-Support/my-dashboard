@@ -22,7 +22,7 @@ import cf_access
 import docs_store
 from hubspot_client import HubSpot, HubSpotError
 import cadence
-from dashboards import DASHBOARDS, PAGE, adm_drill, cad_drill, sgn_drill, hsh_drill, csm_tpv_drill, csm_atx_drill, sdr_meet_drill, csm_meet_drill, sdr_ov_drill, sdr_team_drill, sdr_company_drill, sdr_effort_drill, sdr_incentive_drill, bd_ov_drill, csm_email_drill, csm_mcc_drill, csm_cards_drill, sdr_tasks_drill, compute, date_range, drill, email_drill
+from dashboards import DASHBOARDS, PAGE, adm_drill, cad_drill, sgn_drill, hsh_drill, csm_tpv_drill, csm_atx_drill, sdr_meet_drill, csm_meet_drill, sdr_ov_drill, sdr_team_drill, sdr_company_drill, sdr_effort_drill, sdr_incentive_drill, bd_ov_drill, csm_email_drill, csm_mcc_drill, csm_cards_drill, sdr_tasks_drill, ai_drill, bdm_qa_drill, compute, date_range, drill, email_drill
 from settings import BASE, REFRESH_CHOICES, hubspot_token, load_config, save_schedule, secret_key
 from sync import Scheduler, Store
 
@@ -55,7 +55,7 @@ _results_lock = threading.Lock()
 _names = {}
 _names_lock = threading.Lock()
 _hs = None
-OBJECT_TYPE = {"sdr": ("contacts", "0-1"), "mkt": ("contacts", "0-1"), "cad": ("contacts", "0-1"), "sgn": ("contacts", "0-1"), "hsh": ("contacts", "0-1"), "bdm": ("deals", "0-3")}
+OBJECT_TYPE = {"ai": ("contacts", "0-1"), "sdr": ("contacts", "0-1"), "mkt": ("contacts", "0-1"), "cad": ("contacts", "0-1"), "sgn": ("contacts", "0-1"), "hsh": ("contacts", "0-1"), "bdm": ("deals", "0-3")}
 
 
 def record_names(dash, ids, meta, cfg):
@@ -64,7 +64,7 @@ def record_names(dash, ids, meta, cfg):
         obj, props = cfg["csm_object"], [meta.get("csm_name_prop") or "company_name", "verified_company_name"]
     else:
         obj = OBJECT_TYPE[dash][0]
-        props = ["firstname", "lastname", "email", "phone"] if dash in ("sdr", "mkt", "cad", "sgn", "hsh") else ["dealname"]
+        props = ["firstname", "lastname", "email", "phone"] if dash in ("sdr", "mkt", "cad", "sgn", "hsh", "ai") else ["dealname"]
     now = time.time()
     with _names_lock:
         missing = [i for i in ids if (obj, i) not in _names or now - _names[(obj, i)][1] > 3600]
@@ -79,7 +79,7 @@ def record_names(dash, ids, meta, cfg):
         with _names_lock:
             for rec in got:
                 p = rec.get("properties") or {}
-                if dash in ("sdr", "mkt", "cad", "sgn", "hsh"):
+                if dash in ("sdr", "mkt", "cad", "sgn", "hsh", "ai"):
                     name = " ".join(x for x in (p.get("firstname"), p.get("lastname")) if x) or p.get("email") or p.get("phone") or ""  # no name: the email or phone
                 else:
                     name = next((p.get(k) for k in props if p.get(k)), "")
@@ -396,6 +396,15 @@ def create_app(start_sync=True):
         if dash == "mkt" and str(spec.get("unknown")) == "yes":
             out = unknown_list(raw, args, page, g.cfg)
             return (None, out) if isinstance(out, tuple) else (out, None)
+        if dash == "ai":  # AI calling: SAWT leads (contacts)
+            out = ai_drill(raw, args, {str(k): str(v) for k, v in spec.items()}, page, g.cfg)
+            names = record_names("ai", [i["id"] for i in out["items"]], raw["meta"], g.cfg)
+            for i in out["items"]:
+                i["name"] = names.get(i["id"]) or f"Contact {i['id']}"
+                i["url"] = record_url("ai", i["id"], raw["meta"], g.cfg)
+            return out, None
+        if dash == "bdm" and str(spec.get("qa")) == "1":  # Demo QA: scored meetings, named after the client
+            return bdm_qa_drill(raw, args, {str(k): str(v) for k, v in spec.items()}, page, g.cfg), None
         if dash == "adm":
             return adm_drill(raw, args, {str(k): str(v) for k, v in spec.items()}, page, g.cfg), None
         if dash == "sdr" and str(spec.get("tk")) == "1":  # SDR tasks: named after their contact, linked to it
@@ -558,7 +567,7 @@ def create_app(start_sync=True):
         """Creates or refreshes the HubSpot list behind a HubSpot health or CSM number, and returns its link."""
         import dashboards as dmod
         import hs_lists
-        if dash not in ("hsh", "csm", "sdr", "bdm", "mkt"):
+        if dash not in ("hsh", "csm", "sdr", "bdm", "mkt", "ai"):
             abort(404)
         if not auth.can_export(g.user):
             return jsonify(error="You don’t have permission to create HubSpot lists. Ask an admin for list access."), 403
@@ -567,10 +576,14 @@ def create_app(start_sync=True):
             return err
         if str(spec.get("adm")) == "1":
             return jsonify(error="Admin audit numbers can’t become HubSpot lists."), 400
+        if str(spec.get("qa")) == "1":
+            return jsonify(error="Demo QA lists meetings, which can’t become a HubSpot list."), 400
         with EXPORT_LOCK:
             saved, dmod.PAGE = dmod.PAGE, 10 ** 7
             try:
-                if dash == "mkt":  # Email sequences: the contacts, or the companies (CSM records) behind a TPV number
+                if dash == "ai":
+                    out = dmod.ai_drill(raw, args, {str(k): str(v) for k, v in spec.items()}, 0, g.cfg)
+                elif dash == "mkt":  # Email sequences: the contacts, or the companies (CSM records) behind a TPV number
                     if args.get("_tab") != "email":
                         return jsonify(error="Only Email sequences lists can be opened in HubSpot here."), 400
                     out = dmod.email_drill(raw, args, {str(k): str(v) for k, v in spec.items()}, 0, g.cfg)
@@ -599,7 +612,14 @@ def create_app(start_sync=True):
             finally:
                 dmod.PAGE = saved
         ids = [i["id"] for i in out["items"]]
-        if dash == "mkt":
+        if dash == "ai":
+            import re as _re
+            ids = list(dict.fromkeys(str(i) for i in ids if i))
+            label = _re.sub(r"\s+", " ", request.args.get("title", "") or "")[:150].strip() or "leads"
+            type_id, title, filters = "0-1", f"AI calling – {label}", None
+            if not ids:
+                return jsonify(error="There are no records in this list."), 400
+        elif dash == "mkt":
             import re as _re
             ids = list(dict.fromkeys(str(i) for i in ids if i))
             label = _re.sub(r"\s+", " ", request.args.get("title", "") or "")[:150].strip() or "records"
