@@ -191,8 +191,10 @@ def expected_text(obj, exp):
     if obj == "csms" and exp.get("last_tx") and isinstance(exp.get("csm"), set):
         return " or ".join(sorted(exp["csm"], key=lambda x: [s for _, s in CHURN_STEPS].index(x) if x in [s for _, s in CHURN_STEPS] else 9)) + f" (last transaction {exp['last_tx']})"
     if obj == "deals":
+        if not exp["deal"]:
+            return "Any sales stage"
         shown = [x for x in sorted(exp["deal"]) if not (x == "1373178446" and "1373178448" in exp["deal"])]  # the old stage isn’t suggested
-        return " or ".join(DEAL_STAGES.get(x, x) for x in shown) if exp["deal"] else "Any sales stage"
+        return " or ".join(DEAL_STAGES.get(x, x) for x in shown)
     if obj == "csms":
         if exp["csm"] == "none":
             return "No CSM record yet"
