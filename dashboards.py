@@ -1,6 +1,8 @@
 """Turns cached records into what each dashboard shows. All filtering and counting happens here, on the server,
 so the browser only ever receives totals for the dashboard it is allowed to open.
 """
+import json
+import logging
 import re
 from collections import Counter, defaultdict
 from datetime import date, datetime, timedelta
@@ -6655,7 +6657,15 @@ def compute_hsh(raw, args, today, cfg):
     else:
         info, meta, recs, ids, filters, when = _hsh_filters(raw, args, tab, today, cfg)
         build = {"contacts": _hsh_contacts_tab, "companies": _hsh_companies_tab, "deals": _hsh_deals_tab, "csm": _hsh_csm_tab}[tab]
-        blocks, summary = build(raw, info, meta, recs, ids)
+        try:  # a tab that fails shows what went wrong instead of breaking the page
+            blocks, summary = build(raw, info, meta, recs, ids)
+            json.dumps(blocks, default=lambda o: sorted(o) if isinstance(o, (set, frozenset)) else str(o))
+        except Exception as e:
+            import traceback
+            tb = traceback.extract_tb(e.__traceback__)[-1]
+            logging.getLogger("darb.hsh").exception("HubSpot health %s tab failed", tab)
+            blocks = [{"type": "message", "tone": "error", "text": f"This tab couldn’t be built: {type(e).__name__}: {e} ({tb.name}, line {tb.lineno}). Send this message to fix it."}]
+            summary = [("t", "This tab couldn’t be built.")]
         if info.get("error"):
             blocks.insert(0, {"type": "message", "tone": "error", "text": f"The last read from HubSpot failed, so this may be out of date: {info['error']}"})
         sections[tab] = {"id": tab, "title": dict(HSH_TABS)[tab], "blocks": blocks}
