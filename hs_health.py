@@ -35,7 +35,7 @@ ENGAGEMENTS = ["calls", "emails", "meetings", "notes", "tasks"]
 BD_PIPELINE = "906548633"
 DEAL_STAGES = {"1373178436": "Demo Scheduled", "1373178437": "No Show", "1373178438": "Demo Delivered", "1373178439": "Negotiation",
                "1373178440": "Long-Term Nurture", "1373178442": "Demo Lost", "1373178441": "Demo Won", "1432144527": "Account Created",
-               "1420434249": "KYB Complete/Pending Approval", "1373178446": "KYB Approved", "1373178448": "Card Order",
+               "1420434249": "KYB Complete/Pending Approval", "1373178446": "KYB Approved (old stage)", "1373178448": "KYB approved",
                "1373178447": "Wallet Top Up", "1373178449": "Active Customer / First Transaction made", "1373178451": "Close lost",
                "1373178452": "ANB/AML/KYB Rejected", "1425273529": "KYB Suspended"}
 CSM_STAGES = {"KYB Completed": "KYB Approved", "First Card Ordered": "First Card Ordered", "Wallet Funded": "Wallet Funded",
@@ -54,6 +54,8 @@ def _id(v):
     return re.sub(r"\s+", "", s) or None
 
 
+# BD pipeline: the old “KYB Approved” stage (1373178446) was removed and “Card Order” (1373178448) renamed “KYB approved”,
+# so a client with KYB approved or a card ordered belongs in 1373178448 (1373178446 still accepted for old deals).
 def expected(c):
     """What the contact's situation says its deal, CSM record and company should show.
     deal: allowed BD stage IDs (None = any); csm: allowed CSM stages, "none" = no CSM record yet, None = any."""
@@ -69,9 +71,9 @@ def expected(c):
     if c.get("wallet_top_up_approved_date"):
         return {"key": "wallet", "label": "Wallet topped up", "deal": {"1373178447"}, "csm": {"Wallet Funded"}, "csm_needed": True}
     if c.get("date_of_card_order"):
-        return {"key": "card", "label": "Card ordered", "deal": {"1373178448"}, "csm": {"First Card Ordered"}, "csm_needed": True}
+        return {"key": "card", "label": "Card ordered", "deal": {"1373178448", "1373178446"}, "csm": {"First Card Ordered"}, "csm_needed": True}
     if c.get("date_of_kyb_approved") or st == "ACTIVE":
-        return {"key": "kyb", "label": "KYB approved", "deal": {"1373178446"}, "csm": {"KYB Completed"}, "csm_needed": True}
+        return {"key": "kyb", "label": "KYB approved", "deal": {"1373178448", "1373178446"}, "csm": {"KYB Completed"}, "csm_needed": True}
     if c.get("date_of_account_creation"):
         return {"key": "account", "label": "Account created", "deal": {"1432144527"}, "csm": "none", "csm_needed": False}
     return {"key": "lead", "label": "Before an account", "deal": None, "csm": "none", "csm_needed": False}
@@ -189,7 +191,8 @@ def expected_text(obj, exp):
     if obj == "csms" and exp.get("last_tx") and isinstance(exp.get("csm"), set):
         return " or ".join(sorted(exp["csm"], key=lambda x: [s for _, s in CHURN_STEPS].index(x) if x in [s for _, s in CHURN_STEPS] else 9)) + f" (last transaction {exp['last_tx']})"
     if obj == "deals":
-        return " or ".join(DEAL_STAGES[x] for x in sorted(exp["deal"])) if exp["deal"] else "Any sales stage"
+        shown = [x for x in sorted(exp["deal"]) if not (x == "1373178446" and "1373178448" in exp["deal"])]  # the old stage isn’t suggested
+        return " or ".join(DEAL_STAGES.get(x, x) for x in shown) if exp["deal"] else "Any sales stage"
     if obj == "csms":
         if exp["csm"] == "none":
             return "No CSM record yet"
