@@ -61,7 +61,7 @@ def expected(c):
     deal: allowed BD stage IDs (None = any); csm: allowed CSM stages, "none" = no CSM record yet, None = any."""
     st = (c.get("client_status") or "").upper()
     if st == "REJECTED" or c.get("date_of_amb_rejected"):
-        return {"key": "rejected", "label": "Rejected", "deal": {"1373178451", "1373178452"}, "csm": {"Customer Lost"}, "csm_needed": False}
+        return {"key": "rejected", "label": "Rejected", "deal": {"1373178452"}, "csm": {"Customer Lost"}, "csm_needed": False}
     if st == "SUSPENDED":
         return {"key": "suspended", "label": "Suspended", "deal": {"1425273529"}, "csm": None, "csm_needed": False}
     if st == "PENDING":
@@ -97,7 +97,7 @@ OBJECT_CHECKS = {
     ],
     "deals": [
         ("no_owner", "No owner", "Every deal should be assigned to a BD team member."),
-        ("stage_mismatch", "Wrong stage for the client", "A BD-pipeline deal whose stage doesn’t match what its contact has done (see the stage rules)."),
+        ("stage_mismatch", "Wrong stage for the client", "A BD-pipeline deal whose stage doesn’t match the client: a KYB-rejected client’s deal not in ANB/AML/KYB Rejected, or an ACTIVE client’s deal not in the stage its progress calls for (see the stage rules). Deals marked Close lost, and clients with any other KYB status, aren’t checked."),
         ("no_client_id", "No client ID", "From Account Created on, every deal should have its client ID (demo-stage deals aren’t checked)."),
         ("no_crn", "No CRN", "From Account Created on, every deal should have its CRN (demo-stage deals aren’t checked)."),
         ("dup_client", "Same client ID as another deal", "Each client should have exactly one BD deal."),
@@ -181,6 +181,20 @@ def evaluate_objects(hsh):
             res[rid] = {"fails": fails, "contact": cid, "expected": exp, "n_contacts": n_contacts[rid] if obj == "companies" else None}
         out[obj] = res
     return out
+
+
+CLOSE_LOST = "1373178451"
+
+
+def deal_stage_checked(r, lv, exp):
+    """Which deals the wrong-stage check looks at: never a deal a BD marked Close lost; a KYB-rejected client’s deal
+    (it belongs in ANB/AML/KYB Rejected); and a client whose KYB status is ACTIVE (by the stage rules). Every other deal is left out."""
+    if r.get("stage") == CLOSE_LOST:
+        return False
+    status = str((lv or {}).get("client_status") or "").upper()
+    if exp.get("key") == "rejected":
+        return True
+    return status == "ACTIVE"
 
 
 def expected_text(obj, exp):
@@ -878,7 +892,7 @@ def evaluate_all(hsh, owners=None, owner_teams=None, csm_teams=None):
                     fails.add("no_contact")
                 if not r.get("companies"):
                     fails.add("no_company")
-                if r.get("pipeline") == BD_PIPELINE and exp and exp["deal"] and r.get("stage") not in exp["deal"]:
+                if r.get("pipeline") == BD_PIPELINE and exp and exp["deal"] and r.get("stage") not in exp["deal"] and deal_stage_checked(r, lv, exp):
                     fails.add("stage_mismatch")
             else:  # CSM records, by the CSM workflows
                 comp = companies.get(comp_id) if comp_id else None
