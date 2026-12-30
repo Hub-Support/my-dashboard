@@ -2763,11 +2763,11 @@ def filter_csm(raw, args, today, cfg):
         "churn": (_choices(Counter(r["churn"] for r in base), "All churn reasons", "No churn reason"), "Churn reason"),
     }
     for f in filters:  # the TPV and Auth & Transactions reports are about payments, not when the record was created or assigned
-        f["hide_tabs"] = ["tpv", "atx", "cmeet", "mcc", "cards"]
+        f["hide_tabs"] = ["tpv", "atx", "cmeet", "mcc", "cards", "mqa"]
     rows = base
     for key, (opts, label) in picks.items():
         val = picked(args, key)
-        filters.append({"key": key, "label": label, "options": opts, "value": val, "multi": True, "hide_tabs": ["tpv", "atx", "cmeet", "mcc", "cards"]})
+        filters.append({"key": key, "label": label, "options": opts, "value": val, "multi": True, "hide_tabs": ["tpv", "atx", "cmeet", "mcc", "cards", "mqa"]})
         rows = [r for r in rows if _match(r[key], val)]
     return rows, filters, cpre, apre
 
@@ -3410,6 +3410,7 @@ def compute_csm(raw, args, today, cfg):
         c["tpv"] += r["tpv"]
     churn_rows = sorted(({"label": k or "No churn reason", **v, "tpv": round(v["tpv"]), "drill": D(churn=k)} for k, v in churn.items()), key=lambda x: -x["total"])
 
+    mqa_sec, mqa_summary = _demo_qa_section(raw, args, today, cfg, team="csm")
     return {
         "filters": filters,
         "summary": [("n", len(rows)), ("t", " CSM accounts match these filters. "), ("n", g["active"]), ("t", " are Active/Healthy, "), ("n", g["risk"]),
@@ -3449,8 +3450,9 @@ def compute_csm(raw, args, today, cfg):
             cmeet_sec,
             _csm_mcc_section(raw, args, today, cfg),
             _csm_cards_section(raw, args, today, cfg),
+            mqa_sec,
         ],
-        "summary_by_tab": {"tpv": [("n", len(tpv_accounts)), ("t", " CSM accounts; "), ("n", round(tpv_last)), ("t", " SAR TPV last month.")],
+        "summary_by_tab": {"mqa": mqa_summary, "tpv": [("n", len(tpv_accounts)), ("t", " CSM accounts; "), ("n", round(tpv_last)), ("t", " SAR TPV last month.")],
                            "atx": [("n", len(tpv_accounts)), ("t", " CSM accounts; "), ("n", round(atx_last)), ("t", " transactions last month.")],
                            "cmeet": cmeet_summary},
         "notes": ["Accounts are records of the CSMs object whose owner’s main HubSpot team is CSMs, created in the picked create-date range and, if picked, assigned in the assign-date range.",
@@ -8424,28 +8426,43 @@ QA_AREAS = [("opening_and_agenda", "Opening and agenda"), ("discovery", "Discove
 QA_MARKS = [("ok", "✅ Done", "ok"), ("part", "⚠️ Partly", "warn"), ("miss", "❌ Missed", "bad")]
 
 
+# Meeting QA for each team: its own filter keys per report, its meetings for coverage, and its words
+QA_TEAMS = {"bdm": {"pks": ("qa", "qp", "ql", "qc"), "mtg": "bd_mtg", "id": "qa", "title": "Demo QA", "what": "BD demos", "team_word": "BD", "unit": "demos"},
+            "csm": {"pks": ("ma", "mp", "ml", "mc"), "mtg": "csm_mtg", "id": "mqa", "title": "Meeting QA", "what": "CSM meetings", "team_word": "CSM", "unit": "meetings"}}
+QA_PK_TEAM = {pk: t for t, c in QA_TEAMS.items() for pk in c["pks"]}
+
+
+def _qa_team_of(v, cfg):
+    tid = v.get("team")
+    if not tid:
+        return "bdm"  # read before the team was kept: the bot scored BD demos only
+    return next((k for k in ("bdm", "csm") if str(cfg["teams"].get(k) or "") == tid), None)
+
+
 def _qa_mark(text):
     t = (text or "").lstrip()
     return "ok" if t.startswith("✅") else "miss" if t.startswith("❌") else "part" if t.startswith("⚠") else None
 
 
 def _qa_rows(raw, args, today, cfg, pk, prev=False):
-    opts = date_options("Demo")
+    opts = date_options("Demo" if QA_PK_TEAM.get(pk, "bdm") == "bdm" else "Meeting")
     pre = args.get(f"{pk}pre") if args.get(f"{pk}pre") in {o[0] for o in opts} else "this_month"
     rng = period(args, f"{pk}pre", pre, today, cfg)
     if prev:
         rng = _prev_range(pre, rng, today) if rng and pre not in ("custom", "any") else False
     pr, fl = picked(args, f"{pk}pr"), picked(args, f"{pk}fl")
+    team = QA_PK_TEAM.get(pk, "bdm")
     out = [(mid, v) for mid, v in (raw.get("demo_qa") or {}).items()
-           if v.get("score") is not None and rng is not False and in_range(v.get("day"), rng)
+           if v.get("score") is not None and _qa_team_of(v, cfg) == team and rng is not False and in_range(v.get("day"), rng)
            and (not pr or (v.get("presenter") or "Unknown") in pr) and (not fl or ("Yes" if v.get("flag") else "No") in fl)]
     return out, pre, opts, rng
 
 
-def _qa_filters(raw, args, pk, pre, opts):
-    qa = raw.get("demo_qa") or {}
+def _qa_filters(raw, args, pk, pre, opts, cfg=None):
+    team = QA_PK_TEAM.get(pk, "bdm")
+    qa = {k: v for k, v in (raw.get("demo_qa") or {}).items() if cfg is None or _qa_team_of(v, cfg) == team}
     pc = Counter(v.get("presenter") or "Unknown" for v in qa.values())
-    return [date_filter(f"{pk}pre", "Demo date", opts, pre, args),
+    return [date_filter(f"{pk}pre", "Demo date" if team == "bdm" else "Meeting date", opts, pre, args),
             {"key": f"{pk}pr", "label": "Presenter", "multi": True, "value": picked(args, f"{pk}pr"), "options": [_opt("", "All presenters")] + [_opt(k, k) for k, _ in pc.most_common()]},
             {"key": f"{pk}fl", "label": "Compliance flag", "multi": True, "value": picked(args, f"{pk}fl"), "options": [_opt("", "Compliance flag: any"), _opt("Yes", "For Compliance to check"), _opt("No", "No flag")]}]
 
@@ -8457,34 +8474,36 @@ def _qa_stats(xs):
             "nofu": sum(1 for _, v in xs if _qa_mark(v["areas"].get("next_step")) == "miss")}
 
 
-def _demo_qa_section(raw, args, today, cfg):
+def _demo_qa_section(raw, args, today, cfg, team="bdm"):
     meta = raw["meta"]
-    if "demo_qa" not in raw:
-        return {"id": "qa", "title": "Demo QA", "blocks": [{"type": "message", "text": "Demo QA scores are read at the next pull (Pull changes now)."}]}, [("t", "Demo QA is read at the next pull.")]
+    T_ = QA_TEAMS[team]
+    if "demo_qa" not in raw or T_["mtg"] not in raw:
+        return {"id": T_["id"], "title": T_["title"], "blocks": [{"type": "message", "text": f"{T_['title']} is read at the next pull (Pull changes now)."}]}, [("t", f"{T_['title']} is read at the next pull.")]
     groups, summary = [], None
-    for pk, title, part in (("qa", "Demo QA", "main"), ("qp", "Results by presenter", "presenter"), ("ql", "Demos to look at first", "look"), ("qc", "Demo coverage", "cover")):
+    U = T_["unit"]
+    for pk, title, part in zip(T_["pks"], (T_["title"], "Results by presenter", f"{U.capitalize()} to look at first", f"{U[:-1].capitalize()} coverage"), ("main", "presenter", "look", "cover")):
         rows, pre, opts, rng = _qa_rows(raw, args, today, cfg, pk)
         prows = _qa_rows(raw, args, today, cfg, pk, prev=True)[0]
         s, ps = _qa_stats(rows), _qa_stats(prows)
         pl = SQ_PREV.get(pre, "the previous period")
         Q = lambda **kw: D(qa="1", pk=pk, **kw)
-        mt = [v for v in (raw.get("bd_mtg") or {}).values() if in_range(v[0], rng) and v[0] <= today.isoformat() and v[3] != "CANCELED"] if rng is not False else []
+        mt = [v for v in (raw.get(T_["mtg"]) or {}).values() if in_range(v[0], rng) and v[0] <= today.isoformat() and v[3] != "CANCELED"] if rng is not False else []
         no_tr = sum(1 for v in mt if not v[2])
         top = sorted(((p, [v["score"] for _, v in rows if (v.get("presenter") or "Unknown") == p]) for p in {(v.get("presenter") or "Unknown") for _, v in rows}),
                      key=lambda kv: (-(sum(kv[1]) / len(kv[1])) if len(kv[1]) >= 5 else 99, -len(kv[1])))
-        tiles = [{"label": "Demos scored", "value": s["n"], "tone": "hero", "drill": Q(), "note": f"of {len(mt):,} BD meetings; {no_tr:,} have no transcript",
-                  "help": "BD demos the Demo QA bot scored from their transcripts, by demo date."},
+        tiles = [{"label": f"{U.capitalize()} scored", "value": s["n"], "tone": "hero", "drill": Q(), "note": f"of {len(mt):,} {T_['team_word']} meetings; {no_tr:,} have no transcript",
+                  "help": f"{T_['what']} the QA bot scored from their transcripts, by meeting date." + ("" if team == "bdm" or s["n"] else " None scored yet: the bot scores CSM meetings once it’s switched on for them.")},
                  {"label": "Average score", "value": s["avg"], "note": "out of 10" + (f" · {ps['avg']} {pl}" if ps["avg"] is not None and pre not in ("custom", "any") else "")},
                  {"label": "Dated next meeting", "value": s["dated"], "tone": "bad" if s["n"] and s["dated"] < s["n"] / 2 else "ok", "drill": Q(nx="ok"),
-                  "note": f"{_pct(s['dated'], s['n']) or 0}% of demos", "help": "Next step marked ✅: the demo ended with a dated follow-up."},
-                 {"label": "No agreed follow-up", "value": s["nofu"], "tone": "bad" if s["nofu"] else None, "drill": Q(nx="miss"), "note": f"{_pct(s['nofu'], s['n']) or 0}% of demos",
+                  "note": f"{_pct(s['dated'], s['n']) or 0}% of {U}", "help": "Next step marked ✅: the meeting ended with a dated follow-up."},
+                 {"label": "No agreed follow-up", "value": s["nofu"], "tone": "bad" if s["nofu"] else None, "drill": Q(nx="miss"), "note": f"{_pct(s['nofu'], s['n']) or 0}% of {U}",
                   "help": "Next step marked ❌: the client left with no agreed follow-up."},
-                 {"label": "For Compliance to check", "value": s["flag"], "tone": "bad" if s["flag"] else None, "drill": Q(fl="Yes"), "note": f"{_pct(s['flag'], s['n']) or 0}% of demos"}]
+                 {"label": "For Compliance to check", "value": s["flag"], "tone": "bad" if s["flag"] else None, "drill": Q(fl="Yes"), "note": f"{_pct(s['flag'], s['n']) or 0}% of {U}"}]
         if top and len(top[0][1]) >= 5:
             tiles.insert(2, {"label": "Top presenter", "value": top[0][0], "drill": Q(pr=top[0][0]),
-                             "note": f"{round(sum(top[0][1]) / len(top[0][1]), 1)} avg · {len(top[0][1])} demos", "help": "Highest average score among presenters with at least 5 demos."})
-        g = {"type": "group", "id": f"qa-{part}", "title": title, "filters": _qa_filters(raw, args, pk, pre, opts),
-             "summary": f"{s['n']:,} BD demos scored {_label(pre, '')}; average {s['avg'] if s['avg'] is not None else '—'} out of 10; {s['dated']:,} ended with a dated follow-up; {s['flag']:,} for Compliance to check."}
+                             "note": f"{round(sum(top[0][1]) / len(top[0][1]), 1)} avg · {len(top[0][1])} {U}", "help": f"Highest average score among presenters with at least 5 {U}."})
+        g = {"type": "group", "id": f"{T_['id']}-{part}", "title": title, "filters": _qa_filters(raw, args, pk, pre, opts, cfg),
+             "summary": f"{s['n']:,} {T_['what']} scored {_label(pre, '')}; average {s['avg'] if s['avg'] is not None else '—'} out of 10; {s['dated']:,} ended with a dated follow-up; {s['flag']:,} for Compliance to check."}
         if part == "main":
             summary = [("t", g["summary"])]
             stack_rows = []
@@ -8495,8 +8514,8 @@ def _demo_qa_section(raw, args, today, cfg):
             g["fold"] = "Show more"
             g["blocks"] = [{"type": "tiles", "tiles": tiles},
                            {"type": "stack", "title": "Where the points are won and lost", "legend": [list(x) for x in QA_MARKS], "part_key": "mark", "rows": stack_rows,
-                            "headline": "Areas by how many demos got them done, partly, or missed." if rows else "No scored demos match these filters.",
-                            "help": "Each demo is marked on eight areas: ✅ done, ⚠️ partly, ❌ missed. Click a part to see those demos."}]
+                            "headline": f"Areas by how many {U} got them done, partly, or missed." if rows else f"No scored {U} match these filters.",
+                            "help": f"Each {U[:-1]} is marked on eight areas: ✅ done, ⚠️ partly, ❌ missed. Click a part to see those {U}."}]
         elif part == "presenter":
             by = defaultdict(list)
             for x in rows:
@@ -8505,7 +8524,7 @@ def _demo_qa_section(raw, args, today, cfg):
             if trs:
                 trs.append({"label": "Total", "_total": True, **s, "drill": Q()})
             g["fold"] = "Show table"
-            g["blocks"] = [{"type": "tiles", "tiles": [t for t in tiles if t["label"] in ("Demos scored", "Average score", "Top presenter", "For Compliance to check")]},
+            g["blocks"] = [{"type": "tiles", "tiles": [t for t in tiles if t["label"] in (f"{U.capitalize()} scored", "Average score", "Top presenter", "For Compliance to check")]},
                            {"type": "table", "title": "Results by presenter", "rows": trs, "no_total": True,
                             "columns": [["label", "Presenter"], ["n", "Demos scored", "n", {}], ["avg", "Average score", "n"], ["dated", "Dated next meeting", "n", {"nx": "ok"}],
                                         ["nofu", "No agreed follow-up", "n", {"nx": "miss"}], ["flag", "For Compliance to check", "n", {"fl": "Yes"}]],
@@ -8515,9 +8534,9 @@ def _demo_qa_section(raw, args, today, cfg):
             trs = [{"label": v.get("title") or f"Meeting {mid}", "co": v.get("co_name") or "No company linked", "pres": v.get("presenter") or "—", "day": v.get("day") or "—", "score": v["score"],
                     "why": (v.get("flag_text") or "").lstrip("🚩 ").split(". ")[0][:160] if v.get("flag") else (v.get("coach") or "—")[:160], "drill": Q(mid=mid)} for mid, v in order[:25]]
             g["fold"] = "Show table"
-            g["blocks"] = [{"type": "tiles", "tiles": [t for t in tiles if t["label"] in ("Demos scored", "Average score", "For Compliance to check", "No agreed follow-up")]},
-                           {"type": "table", "title": "Demos to look at first", "rows": trs, "no_total": True,
-                            "headline": f"{s['flag']:,} demos for Compliance to check; the {min(25, len(rows))} to look at first are listed." if rows else "No scored demos match these filters.",
+            g["blocks"] = [{"type": "tiles", "tiles": [t for t in tiles if t["label"] in (f"{U.capitalize()} scored", "Average score", "For Compliance to check", "No agreed follow-up")]},
+                           {"type": "table", "title": f"{U.capitalize()} to look at first", "rows": trs, "no_total": True,
+                            "headline": f"{s['flag']:,} {U} for Compliance to check; the {min(25, len(rows))} to look at first are listed." if rows else "No scored demos match these filters.",
                             "columns": [["label", "Meeting"], ["co", "Company"], ["pres", "Presenter"], ["day", "Date"], ["score", "Score", "n", {}], ["why", "Why"]],
                             "help": "Compliance flags first, then the lowest scores (top 25). Why: the compliance note, or the coaching point. Click the score to open the meeting."}]
         else:
@@ -8531,16 +8550,16 @@ def _demo_qa_section(raw, args, today, cfg):
             if trs:
                 trs.append({"label": "Total", "_total": True, "n": len(mt), "tr": len(mt) - no_tr, "sc": s["n"], "notr": no_tr, "ptr": _pct(len(mt) - no_tr, len(mt))})
             g["fold"] = "Show table"
-            g["blocks"] = [{"type": "tiles", "tiles": [{"label": "Booked BD meetings", "value": len(mt), "tone": "hero", "note": "owned by the BD team, by meeting date, cancelled left out"},
+            g["blocks"] = [{"type": "tiles", "tiles": [{"label": f"Booked {T_['team_word']} meetings", "value": len(mt), "tone": "hero", "note": f"owned by the {T_['team_word']} team, by meeting date, cancelled left out"},
                                                        {"label": "With a transcript", "value": len(mt) - no_tr, "note": f"{_pct(len(mt) - no_tr, len(mt)) or 0}%"},
                                                        {"label": "Scored", "value": s["n"], "drill": Q()},
                                                        {"label": "No transcript", "value": no_tr, "tone": "bad" if no_tr else None, "note": "can’t be checked"}]},
-                           {"type": "table", "title": "Demo coverage by BD", "rows": trs, "no_total": True,
-                            "headline": f"{no_tr:,} of {len(mt):,} booked BD meetings have no transcript." if mt else "No BD meetings on these dates.",
+                           {"type": "table", "title": f"Coverage by {T_['team_word']}", "rows": trs, "no_total": True,
+                            "headline": f"{no_tr:,} of {len(mt):,} booked {T_['team_word']} meetings have no transcript." if mt else f"No {T_['team_word']} meetings on these dates.",
                             "columns": [["label", "Meeting owner"], ["n", "Booked", "n"], ["tr", "With transcript", "n"], ["ptr", "With transcript %", "pct"], ["notr", "No transcript", "n"], ["sc", "Scored", "n"]],
-                            "help": "Meetings owned by the BD team in the picked dates (cancelled ones left out), fewest transcripts first, and how many have a transcript the bot can score. Some without one may be no-shows."}]
+                            "help": f"Meetings owned by the {T_['team_word']} team in the picked dates (cancelled ones left out), fewest transcripts first, and how many have a transcript the bot can score. Some without one may be no-shows."}]
         groups.append(g)
-    return {"id": "qa", "title": "Demo QA", "blocks": groups}, summary
+    return {"id": T_["id"], "title": T_["title"], "blocks": groups}, summary
 
 
 def bdm_qa_drill(raw, args, spec, page, cfg):

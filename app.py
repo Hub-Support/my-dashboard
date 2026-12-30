@@ -403,7 +403,7 @@ def create_app(start_sync=True):
                 i["name"] = names.get(i["id"]) or f"Contact {i['id']}"
                 i["url"] = record_url("ai", i["id"], raw["meta"], g.cfg)
             return out, None
-        if dash == "bdm" and str(spec.get("qa")) == "1":  # Demo QA: scored meetings, named after the client
+        if dash in ("bdm", "csm") and str(spec.get("qa")) == "1":  # Demo / Meeting QA: scored meetings, named after the client
             return bdm_qa_drill(raw, args, {str(k): str(v) for k, v in spec.items()}, page, g.cfg), None
         if dash == "adm":
             return adm_drill(raw, args, {str(k): str(v) for k, v in spec.items()}, page, g.cfg), None
